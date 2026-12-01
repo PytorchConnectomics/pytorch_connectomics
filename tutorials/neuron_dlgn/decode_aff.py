@@ -265,7 +265,7 @@ def evaluate(a):
             an = analyze_morphology(h5_read(p), cfg)
             write_morphology_artifacts(an, ed, stem=stem)
         with open(os.path.join(ed, f"{stem}_summary.json")) as f:
-            s = json.load(f)
+            s = json.load(f)["summary"]
         with open(csv_path) as f:
             inst = list(csv.DictReader(f))
         v = np.array([float(x["volume_um3"]) for x in inst])

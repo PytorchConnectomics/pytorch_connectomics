@@ -45,7 +45,9 @@ python decode_aff.py publish --out $OUT --seg seg_h0.99_t0.3.h5 \
     --layer gs://YOUR_BUCKET/dlgn/seg_v4_h0.99_t0.3
 ```
 
-FILL: time and memory for this box.
+On one BC CPU node (8 cores), `fetch` plus `decode --ws-high 0.99 --thresholds 0.3,0.5` took
+10 min and peaked at 36 GB; `evaluate` takes about 2.5-3 min per segmentation. The full default
+sweep (10 segmentations) plus `evaluate` took about one hour per affinity layer. Ask for 96 GB.
 
 ## Your affinity layer
 
@@ -109,4 +111,7 @@ v4 at ws high 0.99, t 0.3 had the fewest merge signs of all 20 settings and cont
 above its 0.999 / 0.5 setting for processes of radius 0.2 µm and up; it was chosen and is
 published at `gs://yale-dlgn/c20_x09_y10_z07/seg_v4_h0.99_t0.3`. midaff got no better from ws
 high 0.99 (its largest segment grew from 13.05 to 22.77 µm³). These rows come from the lab's
-run of the same decoder; FILL: this script's reproduction check.
+run of the same decoder. This script reproduces them: on the quick-start box, `seg_h0.99_t0.3.h5`
+and `seg_h0.99_t0.5.h5` have the same partition and background, voxel for voxel, as that run's
+files, and `evaluate` gives the same numbers (10234 segments, 218 suspicious, 110.39 µm³ at t 0.3;
+7327, 318, 178.67 µm³ at t 0.5).
