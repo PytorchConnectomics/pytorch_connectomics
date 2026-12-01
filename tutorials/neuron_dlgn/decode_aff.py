@@ -3,6 +3,8 @@
     python decode_aff.py fetch    --aff URL --bbox X0 Y0 Z0 X1 Y1 Z1 --out DIR [--em]
     python decode_aff.py decode   --out DIR [--ws-high 0.99,0.999] [--thresholds 0.3,0.4,0.5,0.6,0.7]
     python decode_aff.py evaluate --out DIR
+    python decode_aff.py nerl     --out DIR --skeleton skeleton.pkl
+    python decode_aff.py collect  --out TABLE_DIR --runs DIR1 DIR2 ...
     python decode_aff.py publish  --out DIR --seg FILE --layer gs://BUCKET/PATH
 
 `fetch` reads the box from a 3-channel uint8 affinity layer (255 = 1.0) at --resolution (default
@@ -30,6 +32,15 @@ Merge proxy: segments flagged suspicious_geometry (more than one significant com
 multistrand profile) and their total volume; lower is better. Split proxy: length-weighted
 continuity per radius bin; higher is better. Rows on the Pareto front of (suspicious volume, mean
 continuity) are marked; the script does not pick one. Look at the front in neuroglancer and choose.
+
+`nerl` scores every DIR/seg_*.h5 against sparse skeletons of the same box (networkx skeleton.pkl,
+node `id`, `index_position` xyz voxels relative to the box start, optional `cell`; edge
+`edge_length` nm), with PyTC's nERL (`connectomics.metrics.nerl`, needs `em_erl`) plus plain counts:
+a split is a skeleton edge whose two ends lie in two different segments (ends on label 0 are
+reported as nodes_on_0, not counted), a merge is a segment holding one more traced cell (>= --min-nodes
+nodes of each). Sparse skeletons only see merges between two traced cells.
+Writes DIR/nerl.json. `collect` sums splits, merges and skeleton length over several DIRs per
+setting and ranks the settings by (splits + merges) per mm -> TABLE_DIR/collect.md.
 
 `publish` writes one segmentation as a precomputed layer at the box's position
 (`scripts/h5_to_precomputed_cloud.py`; needs write access to the bucket).
@@ -76,21 +87,27 @@ def load_box(out):
 
 # --------------------------------------------------------------------------------------- fetch
 def fetch(a):
-    from cloudvolume import CloudVolume
-
     res = [float(r) for r in a.resolution]
     bbox = np.array(a.bbox, dtype=np.int64).reshape(2, 3)
     if a.bbox_resolution:
         scale = np.array(a.bbox_resolution, dtype=float) / np.array(res)
         bbox = np.stack([np.floor(bbox[0] * scale), np.ceil(bbox[1] * scale)]).astype(np.int64)
     (x0, y0, z0), (x1, y1, z1) = bbox.tolist()
-    cv = CloudVolume(a.aff, mip=res, use_https=True, fill_missing=False, progress=True)
-    assert cv.num_channels == 3 and cv.dtype == np.uint8, (cv.num_channels, cv.dtype)
-    lo, hi = np.array(cv.voxel_offset), np.array(cv.voxel_offset) + np.array(cv.volume_size)
-    assert (bbox[0] >= lo).all() and (bbox[1] <= hi).all(), (
-        f"bbox {bbox.tolist()} outside {lo}-{hi}"
-    )
-    raw = np.asarray(cv[x0:x1, y0:y1, z0:z1]).transpose(3, 2, 1, 0)  # C Z Y X, layer order
+    if a.aff.endswith(".h5"):  # your own prediction of exactly this box: (3, Z, Y, X)
+        raw = h5_read(a.aff)
+        assert raw.shape == (3, z1 - z0, y1 - y0, x1 - x0), (raw.shape, bbox.tolist())
+        if raw.dtype != np.uint8:  # float in [0, 1]
+            raw = np.clip(np.rint(raw.astype(np.float32) * 255), 0, 255).astype(np.uint8)
+    else:
+        from cloudvolume import CloudVolume
+
+        cv = CloudVolume(a.aff, mip=res, use_https=True, fill_missing=False, progress=True)
+        assert cv.num_channels == 3 and cv.dtype == np.uint8, (cv.num_channels, cv.dtype)
+        lo, hi = np.array(cv.voxel_offset), np.array(cv.voxel_offset) + np.array(cv.volume_size)
+        assert (bbox[0] >= lo).all() and (bbox[1] <= hi).all(), (
+            f"bbox {bbox.tolist()} outside {lo}-{hi}"
+        )
+        raw = np.asarray(cv[x0:x1, y0:y1, z0:z1]).transpose(3, 2, 1, 0)  # C Z Y X, layer order
     order = [a.channel_order.index(c) for c in "xyz"]  # -> ABISS order x, y, z
     aff = raw[order].astype(np.float16) / np.float16(255)
     os.makedirs(a.out, exist_ok=True)
@@ -104,6 +121,8 @@ def fetch(a):
         "mean_xyz": [round(float(raw[i].mean()) / 255, 4) for i in order],
     }
     if a.em:
+        from cloudvolume import CloudVolume
+
         em = CloudVolume(EM, mip=res, use_https=True, fill_missing=True, progress=True)
         h5_write(
             os.path.join(a.out, "em.h5"),
@@ -328,6 +347,70 @@ def evaluate(a):
     print("\n".join(md))
 
 
+# ---------------------------------------------------------------------------------------- nerl
+def nerl(a):
+    """Score every seg_*.h5 against a sparse skeleton.pkl of the same box (nERL + split/merge counts)."""
+    import pickle
+
+    sys.path.insert(0, REPO)
+    from connectomics.metrics.nerl import compute_nerl_score_details
+
+    box = load_box(a.out)
+    res = box["resolution_xyz_nm"]
+    with open(a.skeleton, "rb") as f:
+        G = pickle.load(f)
+    nodes = list(G.nodes)
+    pos = np.array([G.nodes[n]["index_position"] for n in nodes], dtype=np.int64)  # x, y, z in the box
+    sid = np.array([G.nodes[n]["id"] for n in nodes])
+    cell = np.array([G.nodes[n].get("cell", G.nodes[n]["id"]) for n in nodes])
+    shape_xyz = np.array(box["shape_zyx"][::-1])
+    assert (pos >= 0).all() and (pos < shape_xyz).all(), "skeleton is not in this box's coordinates"
+    ix = {n: i for i, n in enumerate(nodes)}
+    eu, ev = np.array([(ix[u], ix[v]) for u, v in G.edges], dtype=np.int64).reshape(-1, 2).T
+    length_mm = sum(d["edge_length"] for _, _, d in G.edges(data=True)) / 1e6
+    rows = {}
+    for p in sorted(glob.glob(os.path.join(a.out, "seg_*.h5"))):
+        stem = os.path.basename(p)[:-3]
+        seg_xyz = np.ascontiguousarray(h5_read(p).transpose(2, 1, 0))  # skeleton positions are xyz
+        r = compute_nerl_score_details(seg_xyz, a.skeleton, resolution=res,
+                                       merge_threshold=a.merge_threshold)
+        lab = seg_xyz[pos[:, 0], pos[:, 1], pos[:, 2]]
+        lu, lv = lab[eu], lab[ev]  # split: a skeleton edge whose two ends lie in different segments
+        splits = int(((lu > 0) & (lv > 0) & (lu != lv)).sum())
+        merges = 0
+        for l_ in np.unique(lab[lab > 0]):  # merge: a segment holding >= 2 different traced cells
+            cs, n = np.unique(cell[lab == l_], return_counts=True)
+            merges += max(0, int((n >= a.min_nodes).sum()) - 1)
+        rows[stem] = {"nerl": round(r.nerl, 4), "pred_erl_um": round(r.pred_erl / 1e3, 2),
+                      "gt_erl_um": round(r.gt_erl / 1e3, 2), "voi_split": round(r.voi_split, 4),
+                      "voi_merge": round(r.voi_merge, 4), "splits": splits, "merges": merges,
+                      "skeleton_mm": round(length_mm, 4), "nodes_on_0": round(float((lab == 0).mean()), 4)}
+        print(stem, json.dumps(rows[stem]), flush=True)
+    with open(os.path.join(a.out, "nerl.json"), "w") as f:
+        json.dump({"skeleton": os.path.abspath(a.skeleton), "rows": rows}, f, indent=1)
+
+
+def collect(a):
+    """Sum split / merge counts and skeleton length over several boxes, per setting (seg file name)."""
+    tot = {}
+    for d in a.runs:
+        with open(os.path.join(d, "nerl.json")) as f:
+            for k, r in json.load(f)["rows"].items():
+                t = tot.setdefault(k, {"boxes": 0, "splits": 0, "merges": 0, "mm": 0.0, "nerl": []})
+                t["boxes"] += 1; t["splits"] += r["splits"]; t["merges"] += r["merges"]
+                t["mm"] += r["skeleton_mm"]; t["nerl"].append(r["nerl"])
+    md = ["| seg | boxes | skeleton mm | splits / mm | merges / mm | (splits + merges) / mm | mean nERL |",
+          "|---|---|---|---|---|---|---|"]
+    for k, t in sorted(tot.items(), key=lambda kv: (kv[1]["splits"] + kv[1]["merges"]) / kv[1]["mm"]):
+        md.append(f"| {k} | {t['boxes']} | {t['mm']:.3f} | {t['splits'] / t['mm']:.1f} "
+                  f"| {t['merges'] / t['mm']:.1f} | {(t['splits'] + t['merges']) / t['mm']:.1f} "
+                  f"| {np.mean(t['nerl']):.3f} |")
+    os.makedirs(a.out, exist_ok=True)
+    with open(os.path.join(a.out, "collect.md"), "w") as f:
+        f.write("\n".join(md) + "\n")
+    print("\n".join(md))
+
+
 # ------------------------------------------------------------------------------------- publish
 def publish(a):
     box = load_box(a.out)
@@ -368,7 +451,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawTextHelpFormatter)
     sp = ap.add_subparsers(dest="cmd", required=True)
     p = sp.add_parser("fetch")
-    p.add_argument("--aff", required=True, help="precomputed affinity layer URL")
+    p.add_argument("--aff", required=True, help="precomputed affinity layer URL, or an .h5 (3, Z, Y, X) of the box")
     p.add_argument(
         "--bbox", type=int, nargs=6, required=True, metavar=("X0", "Y0", "Z0", "X1", "Y1", "Z1")
     )
@@ -383,13 +466,20 @@ def main():
     p.add_argument("--abiss-home", default=os.environ.get("ABISS_HOME"), help="ABISS checkout")
     p = sp.add_parser("evaluate")
     p.add_argument("--force", action="store_true", help="re-run segmentations already scored")
+    p = sp.add_parser("nerl")
+    p.add_argument("--skeleton", required=True, help="skeleton.pkl, positions xyz relative to the box")
+    p.add_argument("--merge-threshold", type=int, default=50, help="em_erl merge threshold, nodes")
+    p.add_argument("--min-nodes", type=int, default=2, help="nodes of a cell a segment needs to count a merge")
+    p = sp.add_parser("collect")
+    p.add_argument("--runs", nargs="+", required=True, help="working directories scored by nerl")
     p = sp.add_parser("publish")
     p.add_argument("--seg", required=True, help="e.g. seg_h0.99_t0.3.h5")
     p.add_argument("--layer", required=True, help="gs://... or file://...")
     for p in sp.choices.values():
         p.add_argument("--out", required=True, help="working directory")
     a = ap.parse_args()
-    {"fetch": fetch, "decode": decode, "evaluate": evaluate, "publish": publish}[a.cmd](a)
+    {"fetch": fetch, "decode": decode, "evaluate": evaluate, "nerl": nerl, "collect": collect,
+     "publish": publish}[a.cmd](a)
 
 
 if __name__ == "__main__":

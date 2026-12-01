@@ -115,3 +115,34 @@ run of the same decoder. This script reproduces them: on the quick-start box, `s
 and `seg_h0.99_t0.5.h5` have the same partition and background, voxel for voxel, as that run's
 files, and `evaluate` gives the same numbers (10234 segments, 218 suspicious, 110.39 µm³ at t 0.3;
 7327, 318, 178.67 µm³ at t 0.5).
+
+## Model selection on the tune crops (sparse skeletons)
+
+The tune set is 8 boxes of 512 x 512 x 128 voxels at 8 x 8 x 30 nm where the Kuan lab's sparse
+tracing holds many cells (`tune_crops/` in the shared Dropbox folder: per crop `em.h5`,
+`skeleton.pkl`, `crop.json` with the box). For each model:
+
+1. Predict affinities on each crop's `em.h5` and save them as `aff_tNN.h5`: dataset `main`,
+   shape (3, 128, 512, 512), uint8 or float in [0, 1], same box as the crop. Mind the edge
+   convention above (`--channel-order`, destination storage).
+2. Decode, sweep and score each crop, then pool the crops:
+
+```bash
+pip install git+https://github.com/PytorchConnectomics/em_erl     # for nerl
+T=/path/to/tune_crops; M=mymodel
+for c in t01 t02 t03 t04 t05 t06 t07 t08; do
+  B=$(python -c "import json;b=json.load(open('$T/$c/crop.json'))['bbox_8nm'];print(*[v[0] for v in b],*[v[1] for v in b])")
+  python decode_aff.py fetch    --aff aff_$c.h5 --bbox $B --out runs/$M/$c
+  python decode_aff.py decode   --out runs/$M/$c
+  python decode_aff.py evaluate --out runs/$M/$c                      # no-GT merge / split proxies
+  python decode_aff.py nerl     --out runs/$M/$c --skeleton $T/$c/skeleton.pkl
+done
+python decode_aff.py collect --out runs/$M --runs runs/$M/t0*         # runs/$M/collect.md
+```
+
+`collect.md` ranks the decode settings by (splits + merges) per mm of skeleton summed over the
+crops, with mean nERL; compare models by their best row. In 4 µm boxes cells are cut short, so
+nERL saturates and the per-mm counts are the more useful number. Only merges between two traced
+cells are visible. Checked on crop t01 with synthetic controls (2026-12-01): segments painted from
+the skeleton ids give nERL 1.0 and 0 errors; one segment for everything gives 19 merges; one segment
+per node gives 616 splits (every edge).
