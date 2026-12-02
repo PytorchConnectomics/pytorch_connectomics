@@ -135,14 +135,22 @@ for c in t01 t02 t03 t04 t05 t06 t07 t08; do
   python decode_aff.py fetch    --aff aff_$c.h5 --bbox $B --out runs/$M/$c
   python decode_aff.py decode   --out runs/$M/$c
   python decode_aff.py evaluate --out runs/$M/$c                      # no-GT merge / split proxies
-  python decode_aff.py nerl     --out runs/$M/$c --skeleton $T/$c/skeleton.pkl
+  python decode_aff.py nerl     --out runs/$M/$c --skeleton $T/$c/skeleton.pkl --merge-threshold 0
 done
 python decode_aff.py collect --out runs/$M --runs runs/$M/t0*         # runs/$M/collect.md
 ```
 
-`collect.md` ranks the decode settings by (splits + merges) per mm of skeleton summed over the
-crops, with mean nERL; compare models by their best row. In 4 µm boxes cells are cut short, so
-nERL saturates and the per-mm counts are the more useful number. Only merges between two traced
-cells are visible. Checked on crop t01 with synthetic controls (2026-12-01): segments painted from
+**Use `--merge-threshold 0` on these crops.** em_erl's default (50 nodes, set for whole-volume
+skeletons) counts a merge only when a segment holds at least 50 nodes of each of two skeletons; a
+skeleton piece inside a 4 µm crop has about 5 to 12 nodes, so at the default nERL almost never sees
+a merge. Measured on the 8 crops (2026-12-01): one segment for the whole crop scored mean nERL 0.750
+at the default, above every real decode (0.646 best), and 0 at threshold 0. At 0 (same as 1) a
+segment touching nodes of two skeleton pieces is a merge. Pieces of one cell cut apart by the crop
+are separate skeletons here, so joining them through untraced tissue also counts as a merge.
+
+`collect.md` lists (splits + merges) per mm of skeleton summed over the crops, sorted on it, with
+mean nERL. Compare models and settings by mean nERL: the per-mm sum weighs one merge like one
+split edge (splits are counted per skeleton edge, merges once per extra cell), so merging
+everything also scores well on it. Only merges between two traced cells are visible. Checked on crop t01 with synthetic controls (2026-12-01): segments painted from
 the skeleton ids give nERL 1.0 and 0 errors; one segment for everything gives 19 merges; one segment
 per node gives 616 splits (every edge).
