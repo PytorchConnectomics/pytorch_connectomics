@@ -1,6 +1,6 @@
-# Marmoset dLGN: decode an affinity prediction with ABISS and tune it without ground truth
+# Mouse dLGN: decode an affinity prediction with ABISS and tune it without ground truth
 
-Turn a precomputed affinity layer of the Morgan et al. (2020) marmoset LGN volume
+Turn a precomputed affinity layer of the Morgan et al. (2020) mouse LGN volume
 ([BossDB `morgan2020/lgn`](https://bossdb.org/project/morgan2020)) into a neuron segmentation,
 sweep the decoder thresholds, score each result with PyTC's no-ground-truth morphology metric,
 and publish the setting you choose as a neuroglancer layer.
@@ -116,33 +116,61 @@ and `seg_h0.99_t0.5.h5` have the same partition and background, voxel for voxel,
 files, and `evaluate` gives the same numbers (10234 segments, 218 suspicious, 110.39 µm³ at t 0.3;
 7327, 318, 178.67 µm³ at t 0.5).
 
-## Model selection on the tune crops (sparse skeletons)
+## Reproduce the 20k checkpoint evaluation on the dLGN tuning crops
 
-The tune set is 8 boxes of 512 x 512 x 128 voxels at 8 x 8 x 30 nm where the Kuan lab's sparse
-tracing holds many cells (`tune_crops/` in the shared Dropbox folder: per crop `em.h5`,
-`skeleton.pkl`, `crop.json` with the box). For each model:
+The eight shared tuning crops have ZYX shape `(128, 512, 512)` at 8×8×30 nm in XYZ.
+In the shared `tune_crops/` folder, `tNN/em.h5` is the crop image, `tNN/crop.json` gives its
+absolute voxel bounds, and `gt_reviewed_v1/tNN/skeleton.pkl` is the reviewed reference.
+The checkpoint is `models/snft_8nm_20k.ckpt`. The ready-to-score decode directory is
+`decoding_8nm/step_020000/`.
 
-1. Predict affinities on each crop's `em.h5` and save them as `aff_tNN.h5`: dataset `main`,
-   shape (3, 128, 512, 512), uint8 or float in [0, 1], same box as the crop. Mind the edge
-   convention above (`--channel-order`, destination storage).
-2. Decode, sweep and score each crop, then pool the crops:
+### Score the supplied decodes
+
+Run from the PyTC checkout in its configured environment. Install the pinned optional ERL
+evaluator if needed.
 
 ```bash
-pip install git+https://github.com/PytorchConnectomics/em_erl     # for nerl
-T=/path/to/tune_crops; M=mymodel
-for c in t01 t02 t03 t04 t05 t06 t07 t08; do
-  B=$(python -c "import json;b=json.load(open('$T/$c/crop.json'))['bbox_8nm'];print(*[v[0] for v in b],*[v[1] for v in b])")
-  python decode_aff.py fetch    --aff aff_$c.h5 --bbox $B --out runs/$M/$c
-  python decode_aff.py decode   --out runs/$M/$c
-  python decode_aff.py evaluate --out runs/$M/$c                      # no-GT merge / split proxies
-  python decode_aff.py nerl     --out runs/$M/$c --skeleton $T/$c/skeleton.pkl
-done
-python decode_aff.py collect --out runs/$M --runs runs/$M/t0*         # runs/$M/collect.md
+pip install 'git+https://github.com/PytorchConnectomics/em_erl.git@b1504f2c3edbece34efc417c395432692d54e14d'
+T=/path/to/tune_crops
+python tutorials/neuron_dlgn/score_tune_crops.py \
+  --gt "$T/gt_reviewed_v1" --decodes "$T/decoding_8nm/step_020000" \
+  --merge-threshold 3 --out runs/dlgn_20k/evaluation_mt3.json
 ```
 
-`collect.md` ranks the decode settings by (splits + merges) per mm of skeleton summed over the
-crops, with mean nERL; compare models by their best row. In 4 µm boxes cells are cut short, so
-nERL saturates and the per-mm counts are the more useful number. Only merges between two traced
-cells are visible. Checked on crop t01 with synthetic controls (2026-12-01): segments painted from
-the skeleton ids give nERL 1.0 and 0 errors; one segment for everything gives 19 merges; one segment
-per node gives 616 splits (every edge).
+A predicted segment counts as merged when it contains at least three sampled vertices from
+each of two distinct biological cells. ERL still measures runs within connected skeleton
+pieces. The win criterion is highest mean nERL over the eight crops, with at most 1% of GT
+vertices on background in every crop. The same `h=0.999` sweep from `t=0.3` to `t=0.7`
+is scored for each model. The supplied 20k decode peaks at **0.71818** at **`t=0.6`** with
+zero sampled background. The score applies to the reviewed subset of the sparse tracing.
+
+### Regenerate affinities and decodes
+
+For the original inference and decode implementation, use PyTC commit
+`1598f3a19f89f9ffd95bd5f063534959cb026a5d` in a separate checkout with its dependencies,
+a GPU, and the ABISS build described above. The first block runs in that checkout.
+Use the updated tutorial checkout for scoring.
+
+```bash
+T=/path/to/tune_crops
+RUN="$(realpath -m runs/dlgn_20k_replay)"
+export ABISS_HOME=/path/to/abiss
+mkdir -p "$RUN/input"
+for c in t01 t02 t03 t04 t05 t06 t07 t08; do
+  ln -s "$T/$c/em.h5" "$RUN/input/${c}_img.h5"
+done
+TTA=0 GPUS=1 DECODER=abiss MERGE=0.6 bash tutorials/neuron_segneuron/predict.sh \
+  "$T/models/snft_8nm_20k.ckpt" "$RUN/input" "$RUN/pred"
+
+for c in t01 t02 t03 t04 t05 t06 t07 t08; do
+  read -r -a bbox <<< "$(python -c 'import json,sys; b=json.load(open(sys.argv[1]))["bbox_8nm"]; print(*(lo for lo,hi in b), *(hi for lo,hi in b))' "$T/$c/crop.json")"
+  python tutorials/neuron_dlgn/decode_aff.py fetch --aff "$RUN/pred/${c}_aff.h5" \
+    --channel-order xyz --bbox "${bbox[@]}" --out "$RUN/sweep/$c"
+  python tutorials/neuron_dlgn/decode_aff.py decode --out "$RUN/sweep/$c" \
+    --ws-high 0.999 --thresholds 0.3,0.4,0.5,0.6,0.7
+done
+```
+
+From the updated PyTC checkout, set `RUN` to that same output path and rerun the score command
+with `--decodes "$RUN/sweep"`. The sweep uses the XYZ destination-stored affinities emitted
+by `predict.sh`. Its `*_seg.h5` files are a separate ABISS decode.
