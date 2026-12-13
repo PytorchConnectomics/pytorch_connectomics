@@ -106,6 +106,25 @@ def test_emit_gt_seg_runtime_end_to_end_train_transform():
     assert tuple(out["label"].shape) == (3, 6, 8, 8)
 
 
+def test_erosion_pre_augment_emits_per_axis_eroded_label():
+    from connectomics.data.processing.segment import seg_erosion_instance
+
+    cfg = _cfg_with_gt_seg_label_transform()
+    cfg.data.label_transform.erosion = 0
+    cfg.data.label_transform.erosion_pre_augment = [2, 2, 0]
+    transforms = build_train_transforms(cfg, keys=["image", "label"], skip_loading=True)
+
+    label = np.zeros((1, 12, 12, 7), dtype=np.uint64)
+    label[:, 1:7, 1:9, 1:6] = 7
+    label[:, 7:11, 3:11, 2:7] = 9
+    expected = seg_erosion_instance(label[0].copy(), (2, 2, 0))
+    assert not np.array_equal(expected, seg_erosion_instance(label[0].copy(), 2))
+
+    out = transforms({"image": np.zeros_like(label, dtype=np.float32), "label": label})
+
+    np.testing.assert_array_equal(np.asarray(out["gt_seg"])[0], expected)
+
+
 def test_build_test_transforms_derives_scale_factors_from_patch_resize():
     cfg = Config()
     cfg.data.dataloader.patch_size = [32, 128, 128]

@@ -112,6 +112,13 @@ def _append_banis_pre_target_transforms(transforms: list, label_cfg) -> None:
                 connectivity=int(getattr(label_cfg, "relabel_connectivity", 6)),
             )
         )
+    pre_erosion = getattr(label_cfg, "erosion_pre_augment", None)
+    if pre_erosion:
+        from ..processing.transforms import SegErosionInstanced
+
+        transforms.append(
+            SegErosionInstanced(keys=["label"], tsz_h=tuple(int(v) for v in pre_erosion))
+        )
 
 
 def _label_transform_emits_mask(label_cfg) -> bool:
