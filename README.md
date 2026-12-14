@@ -178,7 +178,7 @@ PyTC stands on the work of many open-source projects. Organized by what they ena
 
 - **High-performance pipeline** — [PyTorch Lightning](https://lightning.ai/), [MONAI](https://monai.io/), [Zarr](https://zarr.dev/), [HDF5](https://www.h5py.org/)
 - **State-of-the-art models** — [Swin UNETR](https://docs.monai.io/en/stable/networks.html#swinunetr), [MedNeXt](https://github.com/PytorchConnectomics/MedNeXt), [nnU-Net](https://github.com/MIC-DKFZ/nnUNet), [Cellpose](https://github.com/MouseLand/cellpose), [BANIS](https://github.com/StructuralNeurobiologyLab/banis)
-- **Effective decoding** — [cc3d](https://github.com/seung-lab/connected-components-3d), [waterz](https://github.com/funkey/waterz), [abiss](https://github.com/seung-lab/abiss)
+- **Effective decoding** — [cc3d](https://github.com/seung-lab/connected-components-3d), [waterz](https://github.com/funkey/waterz), [abiss](https://github.com/PytorchConnectomics/abiss) (fork of [seung-lab/abiss](https://github.com/seung-lab/abiss))
 - **Reproducible experiments** — [Hydra](https://hydra.cc/), [Optuna](https://optuna.org/)
 - **Agent-driven development** — [Claude Code](https://claude.com/claude-code), [Codex](https://github.com/openai/codex), orchestrated via [ccc-agent-flow](https://github.com/donglaiw/ccc-agent-flow)
 

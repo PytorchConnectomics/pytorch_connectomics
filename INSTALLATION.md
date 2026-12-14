@@ -168,7 +168,7 @@ Install these separately only for workflows that use them.
 | affogato | Install from `https://github.com/constantinpape/affogato`; imported as `affogato`. |
 | em_erl | Install an `em_erl` distribution into the active environment for NERL evaluation. |
 | MedNeXt | `pip install git+https://github.com/PytorchConnectomics/MedNeXt.git` |
-| ABISS | Build `https://github.com/seung-lab/abiss`; set decoder `abiss_home` or `PYTC_ABISS_HOME` to the checkout containing `build/ws`. The packaged `connectomics.decoding.abiss_runner` module runs it. |
+| ABISS | Build the PytorchConnectomics fork `https://github.com/PytorchConnectomics/abiss`; set decoder `abiss_home` or `PYTC_ABISS_HOME` to the checkout containing `build/ws`. The packaged `connectomics.decoding.abiss_runner` module runs it. |
 
 ---
 
