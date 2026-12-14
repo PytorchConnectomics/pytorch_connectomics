@@ -17,12 +17,17 @@ Everything runs on CPU in one script, [`decode_aff.py`](decode_aff.py):
 ## Install
 
 The `pytc` environment (see the top-level README) plus `waterz`, `cloud-volume` and a built
-[ABISS](https://github.com/seung-lab/abiss) checkout (`build/ws` inside it):
+checkout of the PytorchConnectomics [ABISS fork](https://github.com/PytorchConnectomics/abiss)
+(`build/ws` inside it). The reference decodes were made with this fork at `4f484fc`. Use
+it to reproduce them. A replay with seung-lab/abiss produced more fragments and a lower score.
 
 ```bash
 conda activate pytc
 pip install waterz cloud-volume
-export ABISS_HOME=/path/to/abiss          # or pass --abiss-home to decode
+git clone https://github.com/PytorchConnectomics/abiss && cd abiss
+git checkout 4f484fce8698735b5b7ffb0c64cc7b65baa8f3c4
+mkdir build && cd build && cmake .. && make && cd ../..
+export ABISS_HOME=$(realpath abiss)       # or pass --abiss-home to decode
 ```
 
 Run the script from this directory inside the PyTC checkout, or set `PYTC_ROOT` to the checkout.
@@ -148,7 +153,7 @@ zero sampled background. The score applies to the reviewed subset of the sparse 
 
 For the original inference and decode implementation, use PyTC commit
 `1598f3a19f89f9ffd95bd5f063534959cb026a5d` in a separate checkout with its dependencies,
-a GPU, and the ABISS build described above. The first block runs in that checkout.
+a GPU, and the ABISS fork build at `4f484fc` described above. The first block runs in that checkout.
 Use the updated tutorial checkout for scoring.
 
 ```bash
