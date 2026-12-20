@@ -3,6 +3,8 @@
 Subpackages:
     decoders/    - Segmentation decoder implementations
     postprocess.py - Post-processing utilities for segmentation refinement
+    morph_celltype.py - Axon / dendrite / glia calls from physical geometry
+    morph_celltype_ec.py - Class-specific error correction on those calls
     tuning/      - Hyperparameter tuning for decoding parameters
 """
 
@@ -10,6 +12,17 @@ from importlib import import_module
 
 # --- Framework / Infrastructure ---
 from .base import DecodeStep
+from .morph_celltype import (
+    CELL_TYPES,
+    MorphCellTypeConfig,
+    SegmentMorphology,
+    classify_segments,
+)
+from .morph_celltype_ec import (
+    CellTypeECConfig,
+    CellTypeECReport,
+    correct_by_cell_type,
+)
 from .output import write_decoded_outputs
 from .pipeline import (
     apply_decode_mode,
@@ -111,6 +124,14 @@ __all__ = [
     "stitch_3d",
     "intersection_over_union",
     "apply_binary_postprocessing",
+    # Cell-type classification and class-specific error correction
+    "CELL_TYPES",
+    "MorphCellTypeConfig",
+    "SegmentMorphology",
+    "classify_segments",
+    "CellTypeECConfig",
+    "CellTypeECReport",
+    "correct_by_cell_type",
     # Utilities
     "cast2dtype",
     "remove_small_instances",
