@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from functools import wraps
-from typing import Dict, List
 
 from .base import DecodeFunction, GraphOp
 
@@ -42,7 +41,7 @@ class DecoderRegistry:
     """Name -> decoder function registry."""
 
     def __init__(self) -> None:
-        self._decoders: Dict[str, GraphOp] = {}
+        self._decoders: dict[str, GraphOp] = {}
 
     def register(self, name: str, fn: DecodeFunction, *, overwrite: bool = False) -> None:
         """Register a decoder function."""
@@ -70,7 +69,7 @@ class DecoderRegistry:
             available = ", ".join(sorted(self._decoders))
             raise KeyError(f"Unknown decoder '{name}'. Available decoders: [{available}]") from exc
 
-    def available(self) -> List[str]:
+    def available(self) -> list[str]:
         """Return registered decoder names."""
         return sorted(self._decoders.keys())
 
@@ -95,7 +94,7 @@ def get_decoder(name: str) -> GraphOp:
     return DEFAULT_DECODER_REGISTRY.get(name)
 
 
-def list_decoders() -> List[str]:
+def list_decoders() -> list[str]:
     """List names in the default registry."""
     ensure_builtin_decoders_registered()
     return DEFAULT_DECODER_REGISTRY.available()
@@ -128,6 +127,7 @@ def register_builtin_decoders() -> None:
     from .decoders.synapse import polarity2instance
     from .decoders.transforms import channel_gate, select_channels
     from .decoders.waterz import decode_waterz, naive_waterz
+    from .morph_celltype_ec import decode_cell_type_correction
 
     register_decoder("channel_gate", channel_gate, overwrite=True)
     register_decoder("select_channels", select_channels, overwrite=True)
@@ -173,6 +173,7 @@ def register_builtin_decoders() -> None:
     register_decoder("segmentation_grow", segmentation_grow, overwrite=True)
     register_decoder("segmentation_merge", segmentation_merge, overwrite=True)
     register_decoder("shape_smooth", shape_smooth, overwrite=True)
+    register_decoder("correct_by_cell_type", decode_cell_type_correction, overwrite=True)
     register_decoder("decode_abiss", decode_abiss, overwrite=True)
     register_decoder("polarity2instance", polarity2instance, overwrite=True)
     register_graph_op("combine_split", combine_split, overwrite=True)

@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 from collections import Counter
-from typing import Any, Iterable, List, Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
+from typing import Any
 
 import numpy as np
 
@@ -84,7 +85,7 @@ def normalize_graph(cfg: Any) -> DecodeGraph:
 def steps_to_graph(steps: Iterable[Any]) -> DecodeGraph:
     """Lower a linear decode step list into a chain-shaped graph."""
     normalized = [step for step in normalize_decode_modes(steps) if step.enabled]
-    nodes: List[DecodeNode] = []
+    nodes: list[DecodeNode] = []
     previous = RAW_REF
     for idx, step in enumerate(normalized):
         name = f"node_{idx}"
@@ -121,11 +122,11 @@ def _validate_input_ref(ref: str, kept_names: set[str], disabled_names: set[str]
     raise ValueError(f"Graph input reference {ref!r} is unknown.")
 
 
-def _toposort(nodes: Sequence[DecodeNode]) -> List[DecodeNode]:
+def _toposort(nodes: Sequence[DecodeNode]) -> list[DecodeNode]:
     by_name = {node.name: node for node in nodes}
     deps = {node.name: [ref for ref in node.inputs if ref in by_name] for node in nodes}
     state: dict[str, str] = {}
-    ordered: List[DecodeNode] = []
+    ordered: list[DecodeNode] = []
 
     def visit(name: str, stack: list[str]) -> None:
         marker = state.get(name)
@@ -293,7 +294,7 @@ def run_decode_graph(
             except KeyError as exc:
                 available = ", ".join(registry.available())
                 raise ValueError(
-                    f"Unknown decode function '{node.op}'. " f"Available functions: [{available}]."
+                    f"Unknown decode function '{node.op}'. Available functions: [{available}]."
                 ) from exc
 
             try:
@@ -336,6 +337,25 @@ def run_decode_graph(
 
     if len(results) == 1:
         return results[0]
+    return _stack_batch_outputs(results)
+
+
+def _stack_batch_outputs(results: list[Any]) -> np.ndarray:
+    """Stack per-sample outputs while preserving lossless integer label dtypes."""
+    if all(
+        isinstance(r, np.ndarray) and (r.dtype == bool or np.issubdtype(r.dtype, np.integer))
+        for r in results
+    ) and any(r.dtype != bool for r in results):
+        common = np.result_type(*(r.dtype for r in results))
+        if not np.issubdtype(common, np.integer):
+            if any(
+                np.issubdtype(r.dtype, np.signedinteger) and r.size and int(r.min()) < 0
+                for r in results
+            ):
+                raise OverflowError(
+                    "Cannot stack signed negative integer labels with uint64 without precision loss"
+                )
+            return np.stack([r.astype(np.uint64, copy=False) for r in results], axis=0)
     return np.stack(results, axis=0)
 
 
