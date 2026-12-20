@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 from glob import glob
 from pathlib import Path
-from typing import Any, List, Optional
+from typing import Any, Optional
 
 from monai.transforms import Compose
 
@@ -17,7 +17,7 @@ from ...data.augmentation.build import (
 )
 from ...data.datasets import create_data_dicts_from_paths
 from ...data.io import get_vol_shape, volume_exists
-from .data import ConnectomicsDataModule, SimpleDataModule
+from .data import ConnectomicsDataModule, SimpleDataModule, _seed_dataloader_worker
 from .path_utils import expand_file_paths
 
 logger = logging.getLogger(__name__)
@@ -52,7 +52,7 @@ def _effective_patch_size(cfg: Config) -> tuple[int, ...]:
     return tuple(patch_size[i] + pre[i] + post[i] for i in range(len(patch_size)))
 
 
-def _volume_crop(cfg: Config, split: str) -> Optional[List[int]]:
+def _volume_crop(cfg: Config, split: str) -> Optional[list[int]]:
     """``data.<split>.crop`` as a plain list of ints, or None."""
     crop = getattr(getattr(cfg.data, split), "crop", None)
     return None if crop is None else [int(v) for v in crop]
@@ -143,10 +143,10 @@ def _validation_dataset_mode(cfg: Config) -> str:
 def _maybe_precompute_label_aux(
     cfg: Config,
     split_cfg: Any,
-    label_paths: Optional[List[str]],
+    label_paths: Optional[list[str]],
     *,
     split_name: str,
-) -> Optional[List[str]]:
+) -> Optional[list[str]]:
     """Auto-precompute label_aux if label_transform includes ``skeleton_aware_edt``.
 
     Reads ``data.<split>.label_aux_type`` to decide mode:
@@ -301,8 +301,8 @@ def _maybe_prepare_random_data(cfg: Config, mode: str) -> None:
 
 
 def _calculate_validation_steps_per_epoch(
-    val_data_dicts: List[dict],
-    patch_size: tuple[int, int, int],
+    val_data_dicts: list[dict],
+    patch_size: tuple[int, ...],
     min_steps: int = 50,
     max_steps: Optional[int] = 200,
     default_steps: int = 100,
@@ -453,9 +453,11 @@ def create_datamodule(
                     else:
                         logger.warning("Download cancelled. Please download manually.")
                         raise FileNotFoundError(f"Training data not found: {cfg.data.train.image}")
-                except KeyboardInterrupt:
+                except KeyboardInterrupt as exc:
                     logger.warning("Download cancelled by user")
-                    raise FileNotFoundError(f"Training data not found: {cfg.data.train.image}")
+                    raise FileNotFoundError(
+                        f"Training data not found: {cfg.data.train.image}"
+                    ) from exc
             else:
                 logger.info("Available datasets:")
                 from ...data.download import list_datasets
@@ -966,6 +968,7 @@ def create_datamodule(
             num_workers=preloaded_num_workers,
             pin_memory=cfg.data.dataloader.pin_memory,
             persistent_workers=preloaded_num_workers > 0,
+            worker_init_fn=_seed_dataloader_worker,
         )
 
         logger.info(f"Preload policy: train={train_preload_cfg}, val={val_preload_cfg}")
@@ -1052,6 +1055,7 @@ def create_datamodule(
                 num_workers=preloaded_num_workers,
                 pin_memory=cfg.data.dataloader.pin_memory,
                 persistent_workers=preloaded_num_workers > 0,
+                worker_init_fn=_seed_dataloader_worker,
             )
             logger.info(f"Validation dataloader created with {val_steps_per_epoch} steps")
 
@@ -1122,6 +1126,7 @@ def create_datamodule(
             num_workers=lazy_num_workers,
             pin_memory=cfg.data.dataloader.pin_memory,
             persistent_workers=lazy_num_workers > 0,
+            worker_init_fn=_seed_dataloader_worker,
         )
 
         val_loader = None
@@ -1170,6 +1175,7 @@ def create_datamodule(
                 num_workers=lazy_num_workers,
                 pin_memory=cfg.data.dataloader.pin_memory,
                 persistent_workers=lazy_num_workers > 0,
+                worker_init_fn=_seed_dataloader_worker,
             )
             logger.info(f"Validation dataloader created with {val_steps_per_epoch} steps")
 
@@ -1204,6 +1210,7 @@ def create_datamodule(
             num_workers=num_workers,
             pin_memory=cfg.data.dataloader.pin_memory,
             persistent_workers=persistent_workers_cfg and num_workers > 0,
+            worker_init_fn=_seed_dataloader_worker,
         )
 
         val_loader = None
@@ -1215,6 +1222,7 @@ def create_datamodule(
                 num_workers=num_workers,
                 pin_memory=cfg.data.dataloader.pin_memory,
                 persistent_workers=persistent_workers_cfg and num_workers > 0,
+                worker_init_fn=_seed_dataloader_worker,
             )
 
         datamodule = SimpleDataModule(train_loader, val_loader)
