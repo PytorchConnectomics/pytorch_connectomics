@@ -2,12 +2,13 @@ from __future__ import annotations
 
 import numpy as np
 import scipy.sparse as sparse
+from pytc_bench.metrics.rand import adapted_rand
 from scipy.optimize import linear_sum_assignment
 from skimage.segmentation import relabel_sequential
 
 from connectomics.utils.label_overlap import compute_label_overlap
 
-matching_criteria = dict()
+matching_criteria = {}
 
 __all__ = [
     "adapted_rand",
@@ -52,17 +53,15 @@ def adapted_rand_oracle(seg, gt, gt_ids=None):
 
     # Build contingency table: p_ij[gt_label, pred_label] = count
     ones_data = np.ones(n, int)
-    p_ij = sparse.csr_matrix(
-        (ones_data, (segA, segB)), shape=(n_labels_A, n_labels_B)
-    )
+    p_ij = sparse.csr_matrix((ones_data, (segA, segB)), shape=(n_labels_A, n_labels_B))
 
     # Baseline quantities (exclude GT background row 0)
-    a = p_ij[1:n_labels_A, :]           # all pred cols including bg
+    a = p_ij[1:n_labels_A, :]  # all pred cols including bg
     b = p_ij[1:n_labels_A, 1:n_labels_B]  # exclude pred bg col
     c = np.asarray(p_ij[1:n_labels_A, 0].todense()).ravel()  # pred bg col
 
-    a_i = np.asarray(a.sum(1)).ravel()   # GT row sums
-    b_i = np.asarray(b.sum(0)).ravel()   # pred col sums (excl bg)
+    a_i = np.asarray(a.sum(1)).ravel()  # GT row sums
+    b_i = np.asarray(b.sum(0)).ravel()  # pred col sums (excl bg)
 
     sum_c = np.sum(c)
     sumA = np.sum(a_i * a_i)
@@ -71,7 +70,9 @@ def adapted_rand_oracle(seg, gt, gt_ids=None):
 
     prec_base = sumAB / sumB if sumB > 0 else 0
     rec_base = sumAB / sumA if sumA > 0 else 0
-    f_base = 2.0 * prec_base * rec_base / (prec_base + rec_base) if (prec_base + rec_base) > 0 else 0
+    f_base = (
+        2.0 * prec_base * rec_base / (prec_base + rec_base) if (prec_base + rec_base) > 0 else 0
+    )
     are_base = 1.0 - f_base
 
     if gt_ids is None:
@@ -80,7 +81,6 @@ def adapted_rand_oracle(seg, gt, gt_ids=None):
         gt_ids = np.asarray(gt_ids)
 
     # New pred label ID (beyond any existing)
-    new_label = n_labels_B  # 0-indexed in the b matrix → col index = new_label - 1
 
     results = []
     for g_id in gt_ids:
@@ -120,7 +120,6 @@ def adapted_rand_oracle(seg, gt, gt_ids=None):
         new_sumB = sumB - old_c_val / n
         # Update affected columns
         for j in range(len(row_cols)):
-            col = row_cols[j]
             val = row_data[j]
             old_sq = old_bi_affected[j] ** 2
             new_bi = old_bi_affected[j] - val
@@ -138,79 +137,6 @@ def adapted_rand_oracle(seg, gt, gt_ids=None):
 
     results.sort(key=lambda x: -x[2])
     return results, are_base
-
-
-def adapted_rand(seg, gt, all_stats=False):
-    """Compute Adapted Rand error as defined by the SNEMI3D contest [1]
-
-    Formula is given as 1 - the maximal F-score of the Rand index
-    (excluding the zero component of the original labels). Adapted
-    from the SNEMI3D MATLAB script, hence the strange style.
-
-    Parameters
-    ----------
-    seg : np.ndarray
-        the segmentation to score, where each value is the label at that point
-    gt : np.ndarray, same shape as seg
-        the groundtruth to score against, where each value is a label
-    all_stats : boolean, optional
-        whether to also return precision and recall as a 3-tuple with rand_error
-
-    Returns
-    -------
-    are : float
-        The adapted Rand error; equal to $1 - \frac{2pr}{p + r}$,
-        where $p$ and $r$ are the precision and recall described below.
-    prec : float, optional
-        The adapted Rand precision. (Only returned when `all_stats` is ``True``.)
-    rec : float, optional
-        The adapted Rand recall.  (Only returned when `all_stats` is ``True``.)
-
-    References
-    ----------
-    [1]: http://brainiac2.mit.edu/SNEMI3D/evaluation
-    """
-    # Validate shapes match
-    if seg.shape != gt.shape:
-        raise ValueError(
-            f"seg and gt must have the same shape. "
-            f"Got seg.shape={seg.shape}, gt.shape={gt.shape}"
-        )
-
-    # segA is truth, segB is query
-    segA = np.ravel(gt)
-    segB = np.ravel(seg)
-    n = segA.size
-
-    n_labels_A = int(np.amax(segA)) + 1
-    n_labels_B = int(np.amax(segB)) + 1
-
-    ones_data = np.ones(n, int)
-
-    p_ij = sparse.csr_matrix((ones_data, (segA[:], segB[:])), shape=(n_labels_A, n_labels_B))
-
-    a = p_ij[1:n_labels_A, :]
-    b = p_ij[1:n_labels_A, 1:n_labels_B]
-    c = p_ij[1:n_labels_A, 0].todense()
-    d = b.multiply(b)
-
-    a_i = np.array(a.sum(1))
-    b_i = np.array(b.sum(0))
-
-    sumA = np.sum(a_i * a_i)
-    sumB = np.sum(b_i * b_i) + (np.sum(c) / n)
-    sumAB = np.sum(d) + (np.sum(c) / n)
-
-    precision = sumAB / sumB
-    recall = sumAB / sumA
-
-    fScore = 2.0 * precision * recall / (precision + recall)
-    are = 1.0 - fScore
-
-    if all_stats:
-        return (are, precision, recall)
-    else:
-        return are
 
 
 # Evaluation code courtesy of Juan Nunez-Iglesias, taken from
@@ -670,14 +596,10 @@ def instance_matching(y_true, y_pred, thresh=0.5, criterion="iou", report_matche
     _check_label_array(y_true, "y_true")
     _check_label_array(y_pred, "y_pred")
     y_true.shape == y_pred.shape or _raise(
-        ValueError(
-            "y_true ({y_true.shape}) and y_pred ({y_pred.shape}) have different shapes".format(
-                y_true=y_true, y_pred=y_pred
-            )
-        )
+        ValueError(f"y_true ({y_true.shape}) and y_pred ({y_pred.shape}) have different shapes")
     )
     criterion in matching_criteria or _raise(
-        ValueError("Matching criterion '%s' not supported." % criterion)
+        ValueError(f"Matching criterion '{criterion}' not supported.")
     )
     if thresh is None:
         thresh = 0
@@ -724,22 +646,22 @@ def instance_matching(y_true, y_pred, thresh=0.5, criterion="iou", report_matche
         mean_true_score = _safe_divide(sum_matched_score, n_true)
         panoptic_quality = _safe_divide(sum_matched_score, tp + fp / 2 + fn / 2)
 
-        stats_dict = dict(
-            criterion=criterion,
-            thresh=thr,
-            fp=fp,
-            tp=tp,
-            fn=fn,
-            precision=precision(tp, fp, fn),
-            recall=recall(tp, fp, fn),
-            accuracy=accuracy(tp, fp, fn),
-            f1=f1(tp, fp, fn),
-            n_true=n_true,
-            n_pred=n_pred,
-            mean_true_score=mean_true_score,
-            mean_matched_score=mean_matched_score,
-            panoptic_quality=panoptic_quality,
-        )
+        stats_dict = {
+            "criterion": criterion,
+            "thresh": thr,
+            "fp": fp,
+            "tp": tp,
+            "fn": fn,
+            "precision": precision(tp, fp, fn),
+            "recall": recall(tp, fp, fn),
+            "accuracy": accuracy(tp, fp, fn),
+            "f1": f1(tp, fp, fn),
+            "n_true": n_true,
+            "n_pred": n_pred,
+            "mean_true_score": mean_true_score,
+            "mean_matched_score": mean_matched_score,
+            "panoptic_quality": panoptic_quality,
+        }
         if bool(report_matches):
             if not_trivial:
                 stats_dict.update(
@@ -808,14 +730,10 @@ def instance_matching_simple(y_true, y_pred, thresh=0.5, criterion="iou"):
     _check_label_array(y_true, "y_true")
     _check_label_array(y_pred, "y_pred")
     y_true.shape == y_pred.shape or _raise(
-        ValueError(
-            "y_true ({y_true.shape}) and y_pred ({y_pred.shape}) have different shapes".format(
-                y_true=y_true, y_pred=y_pred
-            )
-        )
+        ValueError(f"y_true ({y_true.shape}) and y_pred ({y_pred.shape}) have different shapes")
     )
     criterion in matching_criteria or _raise(
-        ValueError("Matching criterion '%s' not supported." % criterion)
+        ValueError(f"Matching criterion '{criterion}' not supported.")
     )
 
     thresh = float(thresh)
@@ -840,18 +758,18 @@ def instance_matching_simple(y_true, y_pred, thresh=0.5, criterion="iou"):
     fp = n_pred - tp
     fn = n_true - tp
 
-    stats_dict = dict(
-        criterion=criterion,
-        thresh=thresh,
-        fp=fp,
-        tp=tp,
-        fn=fn,
-        precision=precision(tp, fp, fn),
-        recall=recall(tp, fp, fn),
-        accuracy=accuracy(tp, fp, fn),
-        f1=f1(tp, fp, fn),
-        n_true=n_true,
-        n_pred=n_pred,
-    )
+    stats_dict = {
+        "criterion": criterion,
+        "thresh": thresh,
+        "fp": fp,
+        "tp": tp,
+        "fn": fn,
+        "precision": precision(tp, fp, fn),
+        "recall": recall(tp, fp, fn),
+        "accuracy": accuracy(tp, fp, fn),
+        "f1": f1(tp, fp, fn),
+        "n_true": n_true,
+        "n_pred": n_pred,
+    }
 
     return stats_dict

@@ -74,6 +74,8 @@ dependencies = [
     "crackle-codec>=0.1.0",
     "mahotas>=1.4.0",
     "fastmorph>=1.0.0",
+    # Shared evaluation metrics
+    "pytc-bench>=0.1.0",
 ]
 
 [project.optional-dependencies]
