@@ -37,6 +37,7 @@ jobs:
         run: |
           package_venv="$RUNNER_TEMP/pytc-wheel-venv"
           python -m venv "$package_venv"
+          "$package_venv/bin/python" -m pip install "pytc-bench @ git+https://github.com/PytorchConnectomics/pytc-bench@135be7d4eed1aa3dc720098ea5e8b96d4ea71441"
           "$package_venv/bin/python" -m pip install dist/*.whl --extra-index-url https://download.pytorch.org/whl/cpu
           expected_version=$(python -c 'import tomllib; print(tomllib.load(open("pyproject.toml", "rb"))["project"]["version"])')
           cd "$RUNNER_TEMP"

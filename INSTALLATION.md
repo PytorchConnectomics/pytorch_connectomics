@@ -4,11 +4,19 @@ PyTorch Connectomics (PyTC) installs into its own conda environment
 (default name `pytc`, Python 3.11). A typical install takes 2–5 minutes
 and about 6 GB of disk, most of it the PyTorch CUDA wheel.
 
+PyTC requires `pytc-bench` for Adapted Rand and NERL evaluation. Until
+`pytc-bench` is on PyPI, install the pinned revision below in the target
+environment before installing PyTC. Skip the `conda create` step if the
+environment already exists. Maintainers must publish `pytc-bench` to PyPI
+before PyTC's first PyPI release.
+
 ```bash
 git clone https://github.com/PytorchConnectomics/pytorch_connectomics.git
 cd pytorch_connectomics
-python install.py                    # creates env "pytc", picks the right PyTorch
+conda create -n pytc -c conda-forge python=3.11 -y
 conda activate pytc
+python -m pip install "pytc-bench @ git+https://github.com/PytorchConnectomics/pytc-bench@135be7d4eed1aa3dc720098ea5e8b96d4ea71441"
+python install.py                    # reuses env "pytc", picks the right PyTorch
 python scripts/check_install.py      # must end with "PASS"
 python scripts/main.py --demo        # ~30 s; ends with "DEMO COMPLETED SUCCESSFULLY"
 ```
@@ -142,6 +150,7 @@ conda install -c conda-forge numpy h5py cython connected-components-3d just -y
 # PyTorch: pick the index from the table above (cu130, cu128, cu126, cu118, cpu).
 pip install torch torchvision --index-url https://download.pytorch.org/whl/cu130
 
+python -m pip install "pytc-bench @ git+https://github.com/PytorchConnectomics/pytc-bench@135be7d4eed1aa3dc720098ea5e8b96d4ea71441"
 pip install -e .            # or: pip install -e ".[full,dev]"
 python scripts/check_install.py
 ```
@@ -166,7 +175,7 @@ Install these separately only for workflows that use them.
 |---|---|
 | waterz | Install from `https://github.com/funkey/waterz`; imported as `waterz`. |
 | affogato | Install from `https://github.com/constantinpape/affogato`; imported as `affogato`. |
-| em_erl | Install an `em_erl` distribution into the active environment for NERL evaluation. |
+| em_erl | Install with `pip install 'pytc-bench[erl]'` (pins em_erl) or install an `em_erl` distribution directly. |
 | MedNeXt | `pip install git+https://github.com/PytorchConnectomics/MedNeXt.git` |
 | ABISS | Build the PytorchConnectomics fork `https://github.com/PytorchConnectomics/abiss`; set decoder `abiss_home` or `PYTC_ABISS_HOME` to the checkout containing `build/ws`. The packaged `connectomics.decoding.abiss_runner` module runs it. |
 
