@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 import random
 from abc import abstractmethod
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Optional
 
 import torch.utils.data
 from monai.transforms import Compose
@@ -34,7 +34,7 @@ class PatchDataset(torch.utils.data.Dataset):
 
     def __init__(
         self,
-        patch_size: Tuple[int, ...],
+        patch_size: tuple[int, ...],
         iter_num: int = 500,
         transforms: Optional[Compose] = None,
         mode: str = "train",
@@ -58,14 +58,14 @@ class PatchDataset(torch.utils.data.Dataset):
         self.current_epoch = 0
 
         # Subclass must populate this during __init__
-        self.volume_sizes: List[Tuple[int, ...]] = []
+        self.volume_sizes: list[tuple[int, ...]] = []
 
     @property
     def num_volumes(self) -> int:
         return len(self.volume_sizes)
 
     @abstractmethod
-    def _crop_volumes(self, vol_idx: int, pos: Tuple[int, ...]) -> Dict[str, Any]:
+    def _crop_volumes(self, vol_idx: int, pos: tuple[int, ...]) -> dict[str, Any]:
         """
         Crop image/label/mask from volume at given position.
 
@@ -82,7 +82,7 @@ class PatchDataset(torch.utils.data.Dataset):
     def __len__(self) -> int:
         return self.iter_num
 
-    def __getitem__(self, index: int) -> Dict[str, Any]:
+    def __getitem__(self, index: int) -> dict[str, Any]:
         vol_idx = random.randint(0, self.num_volumes - 1)
 
         use_fg = (
@@ -122,17 +122,20 @@ class PatchDataset(torch.utils.data.Dataset):
         # Remove None values so downstream code doesn't see phantom entries
         data = {k: v for k, v in data.items() if v is not None}
 
-        if self.transforms:
+        # Use explicit `is not None`: truthiness on MONAI `Compose` calls
+        # `Compose.__len__() -> flatten() -> Compose.__init__()`, which calls
+        # `set_random_state(get_seed())` and wipes Randomizable RNG state per sample.
+        if self.transforms is not None:
             data = self.transforms(data)
 
         return data
 
     # -- Crop position helpers (overridable by subclasses) --
 
-    def _get_random_crop_position(self, vol_idx: int) -> Tuple[int, ...]:
+    def _get_random_crop_position(self, vol_idx: int) -> tuple[int, ...]:
         return random_crop_position(self.volume_sizes[vol_idx], self.patch_size, rng=random)
 
-    def _get_center_crop_position(self, vol_idx: int) -> Tuple[int, ...]:
+    def _get_center_crop_position(self, vol_idx: int) -> tuple[int, ...]:
         return center_crop_position(self.volume_sizes[vol_idx], self.patch_size)
 
     # -- Validation reseeding --
