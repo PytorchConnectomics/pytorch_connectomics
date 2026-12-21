@@ -10,12 +10,15 @@ consumes. The output is RAW LOGITS: the activation named by the config
 (``inference.channel_activations``, e.g. ``scale_sigmoid``) is applied downstream by the
 inference stage, not inside the model, and an ONNX consumer has to apply it too.
 
-Spatial dims are FIXED at the training window (``model.input_size`` unless ``--window``
-overrides it); only the batch axis is dynamic. This is deliberate for normalization layers
-that carry no running statistics -- MedNeXt uses ``GroupNorm(num_groups=C, num_channels=C)``,
-so its statistics are computed over the window's spatial extent and the forward pass is
-window-size dependent. A dynamic spatial axis would export cleanly and then return silently
-wrong output at any other size.
+Weights default to ``inference.checkpoint_weights`` from the config (``raw`` or ``ema``),
+matching Lightning inference; override with ``--weights raw|ema``.
+
+Spatial dims are FIXED at the training window (``model.input_size`` — ``[H, W]`` for 2D or
+``[D, H, W]`` for 3D — unless ``--window`` overrides it); only the batch axis is dynamic.
+This is deliberate for normalization layers that carry no running statistics -- MedNeXt uses
+``GroupNorm(num_groups=C, num_channels=C)``, so its statistics are computed over the window's
+spatial extent and the forward pass is window-size dependent. A dynamic spatial axis would
+export cleanly and then return silently wrong output at any other size.
 
 ``--check`` verifies the export by running onnxruntime against PyTorch on the same input and
 reporting the difference; it is skipped with a warning when onnxruntime is not installed.
@@ -32,9 +35,11 @@ venv over it::
 from __future__ import annotations
 
 import argparse
+import inspect
 import logging
 import sys
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import torch
@@ -50,20 +55,26 @@ from connectomics.config.pipeline.stage_resolver import resolve_default_profiles
 from connectomics.models import build_model  # noqa: E402
 
 
-def parse_args() -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description=(__doc__ or "").splitlines()[0])
     parser.add_argument(
         "--config", required=True, help="config YAML the checkpoint was trained with"
     )
     parser.add_argument("--checkpoint", required=True, help="Lightning .ckpt to export")
     parser.add_argument("--output", required=True, help="destination .onnx path")
     parser.add_argument(
+        "--weights",
+        choices=("auto", "raw", "ema"),
+        default="auto",
+        help="checkpoint weights to export ('auto' follows inference.checkpoint_weights)",
+    )
+    parser.add_argument(
         "--window",
         type=int,
-        nargs=3,
+        nargs="+",
         default=None,
-        metavar=("D", "H", "W"),
-        help="fixed spatial input size; defaults to model.input_size from the config",
+        metavar="DIM",
+        help="fixed spatial input size (H W for 2D or D H W for 3D); defaults to model.input_size",
     )
     parser.add_argument("--opset", type=int, default=17, help="ONNX opset version")
     parser.add_argument(
@@ -82,17 +93,69 @@ def parse_args() -> argparse.Namespace:
         default=1e-4,
         help="max RELATIVE difference accepted by --check (|diff|max / |reference|max)",
     )
-    return parser.parse_args()
+    return parser.parse_args(argv)
 
 
-def load_checkpoint_into(model: torch.nn.Module, checkpoint_path: str) -> None:
-    """Load a Lightning checkpoint's model weights, strictly.
+def resolve_weights_source(cfg: Any, weights_arg: str) -> str:
+    source = cfg.inference.checkpoint_weights if weights_arg == "auto" else weights_arg
+    if source not in {"raw", "ema"}:
+        raise ValueError(f"weights source must be 'raw' or 'ema', got {source!r}")
+    return str(source)
+
+
+def resolve_window(cfg: Any, window_arg: list[int] | None) -> tuple[int, ...]:
+    expected = tuple(int(v) for v in cfg.model.input_size)
+    window = tuple(int(v) for v in window_arg) if window_arg is not None else expected
+    if len(window) not in (2, 3) or any(v <= 0 for v in window):
+        raise ValueError(
+            f"spatial window must contain 2 or 3 positive integers, got {list(window)}"
+        )
+    if expected and len(window) != len(expected):
+        raise ValueError(
+            f"--window expects {len(expected)} spatial dims to match "
+            f"model.input_size={list(expected)}, got {list(window)}"
+        )
+    return window
+
+
+def _extract_ema_state_dict(checkpoint: dict[str, Any]) -> dict[str, torch.Tensor] | None:
+    # Matches EMAWeightsCallback.EMA_STATE_KEY without importing Lightning/evaluation stacks.
+    for key, state in (checkpoint.get("callbacks") or {}).items():
+        if isinstance(state, dict) and str(key).startswith("EMAWeightsCallback"):
+            ema = state.get("ema_state")
+            if ema:
+                return dict(ema)
+    return None
+
+
+def load_checkpoint_into(
+    model: torch.nn.Module, checkpoint_path: str, weights: str = "raw"
+) -> None:
+    """Load a Lightning checkpoint's raw or EMA model weights, strictly.
 
     Lightning stores the module under ``model.``; the wrapper this function receives is that
-    submodule, so exactly one prefix is stripped. Strict loading is the point -- a silently
+    submodule, so exactly one prefix is stripped for raw weights, while EMA weights are
+    already keyed like ``model.state_dict()``. Strict loading is the point -- a silently
     partial load exports an ONNX file full of freshly initialized weights.
     """
-    state_dict = torch.load(checkpoint_path, map_location="cpu", weights_only=False)["state_dict"]
+    if weights not in {"raw", "ema"}:
+        raise ValueError(f"weights must be 'raw' or 'ema', got {weights!r}")
+    checkpoint = torch.load(checkpoint_path, map_location="cpu", weights_only=False)
+    if not isinstance(checkpoint, dict):
+        raise ValueError(f"{checkpoint_path} is not a checkpoint dictionary")
+    if weights == "ema":
+        ema_state = _extract_ema_state_dict(checkpoint)
+        if ema_state is None:
+            raise ValueError(
+                f"{checkpoint_path} has no saved EMA state; pass --weights raw to export "
+                "training weights"
+            )
+        model.load_state_dict(ema_state, strict=True)
+        return
+
+    state_dict = checkpoint.get("state_dict")
+    if not isinstance(state_dict, dict):
+        raise ValueError(f"{checkpoint_path} has no 'state_dict' mapping")
     stripped = {k[len("model.") :]: v for k, v in state_dict.items() if k.startswith("model.")}
     if not stripped:
         raise ValueError(f"{checkpoint_path} has no 'model.'-prefixed weights in its state_dict")
@@ -117,20 +180,37 @@ def disable_deep_supervision(model: torch.nn.Module) -> None:
             module.do_checkpointing = False
 
 
-def main() -> None:
-    args = parse_args()
+def export_onnx_model(
+    model: torch.nn.Module, dummy: torch.Tensor, output: Path, opset: int
+) -> None:
+    export_kwargs: dict[str, Any] = {
+        "input_names": ["image"],
+        "output_names": ["logits"],
+        "dynamic_axes": {"image": {0: "batch"}, "logits": {0: "batch"}},
+        "opset_version": opset,
+        "do_constant_folding": True,
+    }
+    # Legacy exporter supports dynamic_axes and needs only onnx (not onnxscript) on PyTorch >=2.9.
+    if "dynamo" in inspect.signature(torch.onnx.export).parameters:
+        export_kwargs["dynamo"] = False
+    torch.onnx.export(model, (dummy,), str(output), **export_kwargs)
+
+
+def main(argv: list[str] | None = None) -> None:
+    args = parse_args(argv)
     output = Path(args.output)
     output.parent.mkdir(parents=True, exist_ok=True)
 
     cfg = resolve_default_profiles(load_config(args.config), mode="test")
-    window = tuple(args.window) if args.window else tuple(cfg.model.input_size)
+    window = resolve_window(cfg, args.window)
+    weights = resolve_weights_source(cfg, args.weights)
     print(
         f"arch={cfg.model.arch.type} in={cfg.model.in_channels} "
-        f"out={cfg.model.out_channels} window={list(window)}"
+        f"out={cfg.model.out_channels} window={list(window)} weights={weights}"
     )
 
     model = build_model(cfg)
-    load_checkpoint_into(model, args.checkpoint)
+    load_checkpoint_into(model, args.checkpoint, weights=weights)
     model.eval()
     disable_deep_supervision(model)
 
@@ -147,16 +227,7 @@ def main() -> None:
         f"range [{reference.min():.4f}, {reference.max():.4f}]"
     )
 
-    torch.onnx.export(
-        model,
-        (dummy,),
-        str(output),
-        input_names=["image"],
-        output_names=["logits"],
-        dynamic_axes={"image": {0: "batch"}, "logits": {0: "batch"}},
-        opset_version=args.opset,
-        do_constant_folding=True,
-    )
+    export_onnx_model(model, dummy, output, opset=args.opset)
     print(f"wrote {output} ({output.stat().st_size / 1e6:.1f} MB, opset {args.opset})")
 
     if args.reference:

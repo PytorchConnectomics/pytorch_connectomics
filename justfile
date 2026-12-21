@@ -101,6 +101,10 @@ test-with-params dataset ckpt params *ARGS='':
 infer dataset ckpt *ARGS='':
     python scripts/main.py --config tutorials/{{dataset}}.yaml --mode test --checkpoint {{ckpt}} {{ARGS}}
 
+# Export a trained checkpoint to ONNX (e.g., just export-onnx mito_lucchi++/mito_lucchi++ ckpt.ckpt model.onnx)
+export-onnx dataset ckpt output *ARGS='':
+    python scripts/export_onnx.py --config tutorials/{{dataset}}.yaml --checkpoint {{ckpt}} --output {{output}} {{ARGS}}
+
 # ============================================================================
 # Monitoring Commands
 # ============================================================================

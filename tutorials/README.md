@@ -6,22 +6,28 @@ Run a workflow from the repository root after installing PyTC and obtaining its 
 python scripts/main.py --config tutorials/mito_lucchi++/mito_lucchi++.yaml
 ```
 
-| Workflow | Config |
-|---|---|
-| Synthetic CPU demo | `tutorials/minimal.yaml` (`pytc --demo`) |
-| Lucchi++ mitochondria | `tutorials/mito_lucchi++/mito_lucchi++.yaml` |
-| MitoEM human, rat, joint | `tutorials/mitoEM/H.yaml`, `tutorials/mitoEM/R.yaml`, `tutorials/mitoEM/HR.yaml` |
-| MitoLab mitochondria | `tutorials/mito_mitolab.yaml` |
-| BetaSeg mitochondria | `tutorials/mito_betaseg.yaml` |
-| SNEMI3D neurons | `tutorials/neuron_snemi/neuron_snemi.yaml` |
-| NISB neurons | `tutorials/neuron_nisb/base_banis.yaml`, `tutorials/neuron_nisb/base_banis+.yaml` |
-| EMNeuron neurons (SegNeuron split) | `tutorials/neuron_segneuron/banis+.yaml` |
-| Marmoset dLGN: decode and tune a precomputed affinity layer | `tutorials/neuron_dlgn/decode_aff.py` (script, see its README) |
-| NucMM nuclei | `tutorials/nuc_nucmm-z.yaml` |
-| CREMI synapses | `tutorials/syn_cremi.yaml` |
-| Vesicles | `tutorials/vesicle_xm.yaml` |
-| External ABISS decoding | `tutorials/basics/decoding_abiss.yaml` |
-| waterz decoding | `tutorials/waterz_decoding.yaml` |
+| Workflow | Config | Model upload (`pytc/tutorial`) |
+|---|---|---|
+| Synthetic CPU demo | `tutorials/minimal.yaml` (`pytc --demo`) | — (demo) |
+| Lucchi++ mitochondria | `tutorials/mito_lucchi++/mito_lucchi++.yaml` | [`mito_lucchi++/`](https://huggingface.co/pytc/tutorial/tree/main/mito_lucchi%2B%2B) (uploaded) |
+| MitoEM human, rat, joint | `tutorials/mitoEM/H.yaml`, `tutorials/mitoEM/R.yaml`, `tutorials/mitoEM/HR.yaml` | `mitoEM/` (pending) |
+| MitoLab mitochondria | `tutorials/mito_mitolab.yaml` | `mito_mitolab/` (pending) |
+| BetaSeg mitochondria | `tutorials/mito_betaseg.yaml` | `mito_betaseg/` (pending) |
+| SNEMI3D neurons | `tutorials/neuron_snemi/neuron_snemi.yaml` | `neuron_snemi/` (pending) |
+| NISB neurons | `tutorials/neuron_nisb/base_banis.yaml`, `tutorials/neuron_nisb/base_banis+.yaml` | [`neuron_nisb/`](https://huggingface.co/pytc/tutorial/tree/main/neuron_nisb) (uploaded) |
+| EMNeuron neurons (SegNeuron split) | `tutorials/neuron_segneuron/banis+.yaml` | [`neuron_segneuron/`](https://huggingface.co/pytc/tutorial/tree/main/neuron_segneuron) (uploaded) |
+| Marmoset dLGN: decode and tune a precomputed affinity layer | `tutorials/neuron_dlgn/decode_aff.py` (script, see its README) | — (decode-only) |
+| NucMM nuclei | `tutorials/nuc_nucmm-z.yaml` | `nuc_nucmm-z/` (pending) |
+| CREMI synapses | `tutorials/syn_cremi.yaml` | `syn_cremi/` (pending) |
+| Vesicles | `tutorials/vesicle_xm.yaml` | `vesicle_xm/` (pending) |
+| External ABISS decoding | `tutorials/basics/decoding_abiss.yaml` | — (decode-only) |
+| waterz decoding | `tutorials/waterz_decoding.yaml` | — (decode-only) |
+
+- **Model uploads:** Upload trained tutorial checkpoints to
+  [`https://huggingface.co/pytc/tutorial/tree/main`](https://huggingface.co/pytc/tutorial/tree/main)
+  under the matching tutorial folder above.
+- **Data & evaluation management:** Managed in
+  [`pytc-bench`](https://github.com/PytorchConnectomics/pytc-bench).
 
 Use `python scripts/download_data.py --list` for available public downloads.
 Downloader layouts are relative to `datasets/`; replace `/path/to/` placeholders

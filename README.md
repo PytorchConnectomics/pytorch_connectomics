@@ -40,6 +40,10 @@ pre-specified default; see the tutorial README).
 
 <!-- Maintainer TODO: replace "—" with scores of released checkpoints and published SOTA. -->
 
+- **Tutorial model uploads:** [`huggingface.co/pytc/tutorial`](https://huggingface.co/pytc/tutorial/tree/main)
+  (one folder per tutorial; upload targets and status in [`tutorials/README.md`](tutorials/README.md)).
+- **Data & evaluation management:** [`pytc-bench`](https://github.com/PytorchConnectomics/pytc-bench).
+
 Download sample data for `lucchi++`, `snemi`, `mitoem`, or `cremi` with
 `just download <name>`.
 
@@ -139,7 +143,15 @@ python scripts/main.py --config tutorials/mito_lucchi++/mito_lucchi++.yaml \
     --mode tune --checkpoint <ckpt>
 ```
 
-**6. Drive a workflow with a coding agent** — agent reads a prompt
+**6. Export a trained checkpoint to ONNX:**
+
+```bash
+just export-onnx mito_lucchi++/mito_lucchi++ <ckpt> model.onnx --check
+```
+
+See [`scripts/export_onnx.py`](scripts/export_onnx.py) for `--weights`, `--window`, and optional `onnx`/`onnxruntime` setup.
+
+**7. Drive a workflow with a coding agent** — agent reads a prompt
 and runs the steps for you (interactive):
 
 ```bash
