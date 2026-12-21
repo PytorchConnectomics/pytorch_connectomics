@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import csv
+import sys
 
 import h5py
 import numpy as np
@@ -8,6 +9,7 @@ import numpy as np
 from scripts.evaluate_snemi3d import (
     evaluate_candidate,
     full_volume_crop,
+    main,
     snemi3d_gc_crop,
     write_results,
 )
@@ -69,7 +71,7 @@ def test_write_results_orders_scores_before_skips(tmp_path):
     rows = [
         {"status": "skipped", "adapted_rand_error": "", "path": "skip"},
         {"status": "ok", "adapted_rand_error": "0.2", "path": "worse"},
-        {"status": "ok", "adapted_rand_error": "0.1", "path": "best"},
+        {"status": "ok", "adapted_rand_error": "9e-06", "path": "best"},
     ]
     complete_rows = []
     for row in rows:
@@ -94,3 +96,25 @@ def test_write_results_orders_scores_before_skips(tmp_path):
     with output.open(newline="") as handle:
         saved = list(csv.DictReader(handle, delimiter="\t"))
     assert [row["path"] for row in saved] == ["best", "worse", "skip"]
+
+
+def test_cli_prints_score_and_writes_challenge_crop(tmp_path, monkeypatch, capsys):
+    truth = tmp_path / "truth.h5"
+    pred = tmp_path / "prediction.h5"
+    output = tmp_path / "scores.tsv"
+    data = np.ones((10, 16, 16), dtype=np.uint32)
+    data[:, :, 8:] = 2
+    _write_h5(truth, data)
+    _write_h5(pred, data)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["evaluate_snemi3d.py", str(pred), "--ground-truth", str(truth), "--output", str(output)],
+    )
+    assert main() == 0
+    assert f"0.000000\t{pred}" in capsys.readouterr().out
+    with output.open(newline="") as handle:
+        (row,) = csv.DictReader(handle, delimiter="\t")
+    assert row["status"] == "ok"
+    assert row["crop"] == str(snemi3d_gc_crop(data.shape))
+    assert float(row["adapted_rand_error"]) == 0.0
