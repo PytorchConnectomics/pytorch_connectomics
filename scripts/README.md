@@ -20,6 +20,7 @@ loader profiler. Paths below are examples to replace with your own files.
 | `scripts/uncrop.py` | Pad a cropped HDF5 volume. | `python scripts/uncrop.py cropped.h5 padded.h5 --k 1` |
 | `scripts/apply_volume_function.py` | Apply a named function to a volume. | `python scripts/apply_volume_function.py --help` |
 | `scripts/evaluate_prediction.py` | Evaluate a saved prediction against labels or skeletons. | `python scripts/evaluate_prediction.py prediction.h5 labels.h5 adapted_rand` |
+| `scripts/reproduce_snemi.py` | [Predict and segment SNEMI3D with XY E1 and ABISS + R6](../docs/source/tutorials/neuron/snemi3d.rst). | `python scripts/reproduce_snemi.py --config tutorials/neuron_snemi/neuron_snemi.yaml --checkpoint neuron_snemi.ckpt --abiss-build abiss/build --output-dir outputs/snemi-xy` |
 | `scripts/evaluate_snemi3d.py` | Score instance predictions using the SNEMI3D convention. | `python scripts/evaluate_snemi3d.py segmentation.h5 --output scores.tsv` |
 | `scripts/export_onnx.py` | Export a configured checkpoint as ONNX. | `python scripts/export_onnx.py --config tutorials/neuron_snemi/neuron_snemi.yaml --checkpoint model.ckpt --output model.onnx` |
 | `scripts/checkpoint_conversion.py` | Convert checkpoint serialization. | `python scripts/checkpoint_conversion.py model.ckpt --help` |

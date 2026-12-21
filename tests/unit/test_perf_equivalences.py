@@ -357,12 +357,14 @@ class _Linear12ChModel(nn.Module):
 
 
 @pytest.mark.parametrize("tta_enabled,patch_first", [(False, False), (True, False), (True, True)])
+@pytest.mark.parametrize("channels", [[0, 1, 2], [0, 1, 2, 6, 9, 4]])
 def test_inference_early_channel_selection_matches_full_channel_reference(
-    monkeypatch, tta_enabled, patch_first
+    monkeypatch, tta_enabled, patch_first, channels
 ):
     cfg = resolve_default_profiles(
         load_config("tutorials/neuron_snemi/neuron_snemi.yaml"), mode="test"
     )
+    cfg.inference.model.select_channel = channels
     cfg.inference.window.window_size = [8, 16, 16]
     cfg.inference.window.sw_batch_size = 4
     cfg.inference.window.keep_input_on_cpu = True
@@ -381,7 +383,7 @@ def test_inference_early_channel_selection_matches_full_channel_reference(
     monkeypatch.setattr(ref_mgr.tta, "_resolve_early_channel_selection", lambda _n: None)
     ref_out = ref_mgr.predict_with_tta(vol)
 
-    assert fast_out.shape == ref_out.shape == (1, 3, 12, 24, 24)
+    assert fast_out.shape == ref_out.shape == (1, len(channels), 12, 24, 24)
     torch.testing.assert_close(fast_out, ref_out, atol=1e-5, rtol=1e-5)
     assert fast_mgr.tta.channel_activation_types == ref_mgr.tta.channel_activation_types
 

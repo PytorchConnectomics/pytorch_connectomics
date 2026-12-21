@@ -258,6 +258,8 @@ def build_dual_view_mednext(cfg) -> DualViewMedNeXt:
             "MedNeXt is not installed. Install the repository's MedNeXt dependency with:\n"
             "    pip install git+https://github.com/PytorchConnectomics/MedNeXt.git"
         )
+    if cfg.model.mednext.xy_levels:
+        raise ValueError("model.mednext.xy_levels requires a single-view mednext preset")
     if int(cfg.model.in_channels) != 2:
         raise ValueError("mednext_dual_view requires model.in_channels=2")
 

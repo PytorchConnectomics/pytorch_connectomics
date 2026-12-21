@@ -368,6 +368,46 @@ def _apply_mednext_depthwise_impl(model: nn.Module, cfg) -> None:
     logger.info("MedNeXt: %d depthwise convs use the shift-sum implementation", swapped)
 
 
+class _MedNeXtXYBlock(nn.Module):
+    """Run a 2D MedNeXt block on each section, including its normalization."""
+
+    def __init__(self, original: Any) -> None:
+        super().__init__()
+        channels = original.conv1.in_channels
+        if not isinstance(original.norm, nn.GroupNorm) or original.conv2.out_channels % channels:
+            raise ValueError("xy_levels requires group normalization and integer expansion")
+        # Preserve the preset's residual path, including strided resampling, and
+        # the 'block' submodule name used in XY checkpoints.
+        self.block = type(original)(
+            in_channels=channels,
+            out_channels=original.conv3.out_channels,
+            exp_r=original.conv2.out_channels // channels,
+            kernel_size=original.conv1.kernel_size[-1],
+            do_res=getattr(original, "resample_do_res", original.do_res),
+            norm_type="group",
+            dim="2d",
+            grn=original.grn,
+        )
+
+    def forward(self, x: torch.Tensor, dummy_tensor: torch.Tensor | None = None) -> torch.Tensor:
+        # The optional second argument is passed by MedNeXt activation checkpointing.
+        b, c, z, y, w = x.shape
+        out = self.block(x.transpose(1, 2).reshape(b * z, c, y, w))
+        return out.reshape(b, z, *out.shape[1:]).transpose(1, 2)
+
+
+def _apply_xy_levels(model: nn.Module, levels: int) -> None:
+    """Replace fine-scale blocks before loading any checkpoint weights."""
+    for i in range(levels):
+        for kind in ("enc_block", "dec_block"):
+            blocks = getattr(model, f"{kind}_{i}")
+            for k, block in enumerate(blocks):
+                blocks[k] = _MedNeXtXYBlock(block)
+        for kind in ("down", "up"):
+            name = f"{kind}_{i}"
+            setattr(model, name, _MedNeXtXYBlock(getattr(model, name)))
+
+
 @register_architecture("mednext")
 def build_mednext(cfg) -> ConnectomicsModel:
     """
@@ -384,6 +424,8 @@ def build_mednext(cfg) -> ConnectomicsModel:
         - model.out_channels: Number of output classes (required)
         - model.mednext.size: Model size 'S', 'B', 'M', or 'L' (default: 'S')
         - model.mednext.kernel_size: Kernel size 3, 5, or 7 (default: 3)
+        - model.mednext.xy_levels: 0 (3D) or 2 (two independent in-plane levels,
+          single head without deep supervision)
         - model.mednext.checkpoint_style: None disables checkpointing for every size;
           'outside_block' enables it (default: None)
         - model.loss.deep_supervision: Enable deep supervision (default: False, RECOMMENDED: True)
@@ -447,6 +489,14 @@ def build_mednext(cfg) -> ConnectomicsModel:
             f"got: {checkpoint_style!r}"
         )
 
+    xy_levels = cfg.model.mednext.xy_levels
+    if xy_levels not in (0, 2):
+        raise ValueError(f"model.mednext.xy_levels must be 0 or 2, got {xy_levels}")
+    if xy_levels and (cfg.model.mednext.dim != "3d" or deep_supervision or head_cfg):
+        raise ValueError(
+            "model.mednext.xy_levels requires a single-head 3D preset without deep supervision"
+        )
+
     # Build model using factory function
     model = create_mednext_v1(
         num_input_channels=in_channels,
@@ -455,6 +505,8 @@ def build_mednext(cfg) -> ConnectomicsModel:
         kernel_size=kernel_size,
         deep_supervision=deep_supervision,
     )
+
+    _apply_xy_levels(model, xy_levels)
 
     # Override the upstream M/L presets so the schema controls every model size.
     model.outside_block_checkpointing = checkpoint_style == "outside_block"
@@ -515,6 +567,9 @@ def build_mednext_custom(cfg) -> ConnectomicsModel:
     """
     _check_mednext_available()
     head_cfg, primary_head = _get_mednext_heads_cfg(cfg)
+
+    if cfg.model.mednext.xy_levels:
+        raise ValueError("model.mednext.xy_levels requires a mednext preset, not mednext_custom")
 
     # Extract all custom parameters (OmegaConf only)
     params = {

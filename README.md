@@ -41,7 +41,7 @@ checkpoints live in **[`docs/benchmarks/`](docs/benchmarks/)**.
 |-----------|-------------------------|--------------------|-----------------|-------|
 | Lucchi++  | Mito — semantic         | MedNeXt-S          | Jaccard ↑       | [0.935](https://huggingface.co/pytc/tutorial/tree/main/mito_lucchi%2B%2B) |
 | MitoEM-R  | Mito — instance         | MedNeXt-L + waterz | AP ↑            | —     |
-| SNEMI3D   | Neurons — instance      | MedNeXt-S + waterz | adapted Rand ↓  | —     |
+| SNEMI3D   | Neurons — instance      | [MedNeXt-S XY + ABISS + R6](docs/source/tutorials/neuron/snemi3d.rst) | adapted Rand error ↓ | [0.027302 (retrospective test crop)](https://github.com/PytorchConnectomics/pytc-bench/blob/2a1285cac5748e5852f8967422a1848605eda1ad/README.md#recorded-snemi3d-result-2026-12-19) |
 | BANIS     | Neurons — instance      | MedNeXt-L + cc3d   | NERL ↑          | [0.601](https://huggingface.co/pytc/tutorial/tree/main/neuron_nisb) |
 | EMNeuron (SegNeuron) | Neurons — instance | MedNeXt-L + agglo | VI ↓          | [**0.821**](https://huggingface.co/pytc/tutorial/tree/main/neuron_segneuron) |
 | CREMI     | Synapse — semantic      | MONAI U-Net        | F1 ↑            | —     |

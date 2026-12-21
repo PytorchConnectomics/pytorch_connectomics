@@ -1,17 +1,20 @@
-experiment_name: mednext_s_snemi_deepem
-description: >
-  SNEMI3D neuron affinity learning using the DeepEM 12-affinity target setup
-  with MedNeXt-S, DeepEM-style EM augmentation, AdamW warmup/cosine training,
-  BANIS+ balanced BCE and EMA, bf16 mixed precision, full-volume training,
-  and ABISS-ready XYZ affinity inference.
-
+# SNEMI3D XY E1. Trained for 16,000 steps on the full labeled training volume.
+# EMA checkpoint and ONNX network (12 logits, N x 1 x 32 x 160 x 160 input)
+# https://huggingface.co/pytc/tutorial/tree/d30a3e9b212a59fc219bf2a72e727f0c48365a7c/neuron_snemi
+# For per-window normalization, endpoint-aware stitching, ABISS and R6 merging,
+# run scripts/reproduce_snemi.py with this config and the EMA checkpoint.
+experiment_name: snemi-e1-xy2
+description: MedNeXt-S with two in-plane levels, DeepEM affinities and EMA.
 _base_:
-- ../../connectomics/config/all_profiles.yaml
+  - ../../connectomics/config/all_profiles.yaml
 
 default:
   pipeline_profile: aff12
   system:
-    profile: all-gpu-cpu
+    num_gpus: 2
+    num_workers: 6
+    seed: 42
+    accelerator: cuda
   model:
     arch:
       profile: mednext_s
@@ -22,17 +25,16 @@ default:
       kernel_size: 3
       dim: 3d
       checkpoint_style: outside_block
+      xy_levels: 2
     loss:
       deep_supervision: false
       losses:
-      - function: PerChannelBCEWithLogitsLoss
-        weight: 1.0
-        kwargs:
-          auto_pos_weight: true
-          max_pos_weight: 10.0
+        - function: PerChannelBCEWithLogitsLoss
+          weight: 1.0
+          kwargs:
+            auto_pos_weight: true
+            max_pos_weight: 10.0
   data:
-    # Use all 100 labeled z-slices for training. SNEMI3D has no separate
-    # validation volume, so model selection uses the training loss.
     split_enabled: false
     image_transform:
       normalize: "0-1"
@@ -42,90 +44,48 @@ default:
       resolution: [30, 6, 6]
       erosion: 1
       targets:
-      - name: affinity
-        kwargs:
-          # DeepEM: 3 nearest-neighbor affinities plus 9 long-range auxiliary edges.
-          offsets:
-          - "0-0-1"
-          - "0-1-0"
-          - "1-0-0"
-          - "2-0-0"
-          - "3-0-0"
-          - "4-0-0"
-          - "0-0-3"
-          - "0-0-9"
-          - "0-0-27"
-          - "0-3-0"
-          - "0-9-0"
-          - "0-27-0"
-          affinity_mode: deepem
+        - name: affinity
+          kwargs:
+            # Offsets in Z-Y-X order. The first three are nearest-neighbor X, Y and Z.
+            offsets: ["0-0-1", "0-1-0", "1-0-0", "2-0-0", "3-0-0", "4-0-0",
+                      "0-0-3", "0-0-9", "0-0-27", "0-3-0", "0-9-0", "0-27-0"]
+            affinity_mode: deepem
     dataloader:
       profile: cached
       patch_size: [32, 160, 160]
-      batch_size: 12
+      batch_size: 20
     data_transform:
-      # Half-window context padding. Inference crop below accounts for the
-      # additional destination-index crop required by affinity_mode=deepem.
-      pad_size: [16, 80, 80]
+      pad_size: [0, 0, 0]
     augmentation:
       profile: aug_em_neuron
   inference:
     checkpoint_weights: ema
     model:
-      # DeepEM uses long-range affinities as training auxiliaries; decode from
-      # nearest-neighbor affinities only.
-      select_channel: [0, 1, 2]
-      # crop_pad + selected-channel deepem affinity_crop[(1,0),(1,0),(1,0)]
-      # equals data_transform.pad_size [16,80,80]:
-      #   Z: 15+1=16, 16+0=16 | Y: 79+1=80, 80+0=80 | X: 79+1=80, 80+0=80
-      crop_pad: [15, 16, 79, 80, 79, 80]
+      # X1, Y1, Z1, X3, Y3, Z3 in destination storage. DeepEM crops three
+      # leading voxels per axis in addition to the explicit crop below.
+      select_channel: [0, 1, 2, 6, 9, 4]
+      crop_pad: [13, 16, 77, 80, 77, 80]
     window:
       window_size: [32, 160, 160]
-      sw_batch_size: 1
+      sw_batch_size: 4
       overlap: 0.5
       blending: bump
       keep_input_on_cpu: true
     test_time_augmentation:
       enabled: true
       patch_first_local: false
-      flip_axes: all
+      flip_axes: [[2], [0], [0, 2]]
       rotation90_axes: [[1, 2]]
       rotate90_k: [0, 1, 2, 3]
       ensemble_mode: mean
     save_results: true
     save_dtype: float32
-
   decoding:
-    steps:
-    - name: decode_abiss
-      kwargs:
-        command:
-        - "{python_exe}"
-        - -m
-        - connectomics.decoding.abiss_runner
-        - "{abiss_home_arg}"
-        - --input
-        - "{input_h5}"
-        - --output
-        - "{output_h5}"
-        input_dataset: main
-        output_dataset: main
-        channels: [0, 1, 2]  # CZYX ch0=X, ch1=Y, ch2=Z; DeepEM destination edges.
-        timeout_sec: 7200
-        cli_args:
-          edge_storage: destination
-          ws_high_threshold: 0.965
-          ws_low_threshold: 0.001
-          ws_size_threshold: 100
-          ws_dust_threshold: 50
-          ws_merge_threshold: 0.02
-          ws_merge_function: max
+    steps: []
     postprocessing:
       enabled: false
   evaluation:
-    enabled: true
-    metrics: [adapted_rand]
-
+    enabled: false
 
 train:
   data:
@@ -133,24 +93,24 @@ train:
       image: datasets/SNEMI/train-input.tif
       label: datasets/SNEMI/train-labels.tif
       resolution: [30, 6, 6]
-
   optimization:
     profile: warmup_cosine_lr
     max_epochs: 80
     n_steps_per_epoch: 200
     accumulate_grad_batches: 1
-    precision: "bf16-mixed"
+    precision: bf16-mixed
     gradient_clip_val: 1.0
     ema:
       enabled: true
       decay: 0.999
       warmup_steps: 500
       validate_with_ema: false
+    num_sanity_val_steps: 0
   monitor:
     logging:
       images:
-        log_every_n_epochs: 10
-        max_images: 8
+        log_every_n_epochs: 20
+        max_images: 2
         num_slices: 2
         channel_mode: all
     checkpoint:
@@ -159,16 +119,16 @@ train:
       monitor: train_loss_total_epoch
       mode: min
       save_every_n_epochs: 1
-      # Retain step=00002000.ckpt ... step=00016000.ckpt beside the rolling last.ckpt.
       save_every_n_steps: 2000
 
 test:
   system:
-    num_gpus: 0
-    accelerator: cpu
+    num_gpus: 1
+    accelerator: cuda
   data:
+    data_transform:
+      # Half-window context at inference only.
+      pad_size: [16, 80, 80]
     test:
-      path: datasets/SNEMI/
-      image: test-input.tif
-      label: test-labels.h5
+      image: datasets/SNEMI/test-input.tif
       resolution: [30, 6, 6]

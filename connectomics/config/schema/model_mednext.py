@@ -19,3 +19,5 @@ class MedNeXtConfig:
     norm: str = "group"
     dim: str = "3d"
     grn: bool = False
+    # 0 keeps the 3D preset. 2 processes the two finest scales per section.
+    xy_levels: int = 0
