@@ -9,6 +9,7 @@ loader profiler. Paths below are examples to replace with your own files.
 | `scripts/main.py` | Run training or a stage workflow. | `python scripts/main.py --demo` |
 | `scripts/check_install.py` | Report installed packages and accelerator support. | `python scripts/check_install.py` |
 | `scripts/validate_tutorial_configs.py` | Validate every tutorial YAML and its paths. | `python scripts/validate_tutorial_configs.py` |
+| `scripts/tutorial.py` | [Print tutorial commands or a prompt for one stage](../tutorials/README.md#print-a-command-or-an-agent-prompt). | `python scripts/tutorial.py lucchi++ test --prompt` |
 | `scripts/visualize_neuroglancer.py` | Inspect image and segmentation volumes. | `python -i scripts/visualize_neuroglancer.py --image /path/to/image.h5` |
 | `scripts/download_data.py` | Download public tutorial datasets. | `python scripts/download_data.py --list` |
 | `scripts/images_to_h5.py` | Stack image files into an HDF5 volume. | `python scripts/images_to_h5.py '/path/to/images/*.png' volume.h5 image main` |
@@ -20,7 +21,7 @@ loader profiler. Paths below are examples to replace with your own files.
 | `scripts/uncrop.py` | Pad a cropped HDF5 volume. | `python scripts/uncrop.py cropped.h5 padded.h5 --k 1` |
 | `scripts/apply_volume_function.py` | Apply a named function to a volume. | `python scripts/apply_volume_function.py --help` |
 | `scripts/evaluate_prediction.py` | Evaluate a saved prediction against labels or skeletons. | `python scripts/evaluate_prediction.py prediction.h5 labels.h5 adapted_rand` |
-| `scripts/reproduce_snemi.py` | [Predict and segment SNEMI3D with XY E1 and ABISS + R6](../docs/source/tutorials/neuron/snemi3d.rst). | `python scripts/reproduce_snemi.py --config tutorials/neuron_snemi/neuron_snemi.yaml --checkpoint neuron_snemi.ckpt --abiss-build abiss/build --output-dir outputs/snemi-xy` |
+| `scripts/reproduce_snemi.py` | [Predict and segment SNEMI3D with XY E1 and ABISS + R6](../tutorials/neuron_snemi/README.md). | Print the full command with `python scripts/tutorial.py snemi test`. |
 | `scripts/evaluate_snemi3d.py` | Score instance predictions using the SNEMI3D convention. | `python scripts/evaluate_snemi3d.py segmentation.h5 --output scores.tsv` |
 | `scripts/export_onnx.py` | Export a configured checkpoint as ONNX. | `python scripts/export_onnx.py --config tutorials/neuron_snemi/neuron_snemi.yaml --checkpoint model.ckpt --output model.onnx` |
 | `scripts/checkpoint_conversion.py` | Convert checkpoint serialization. | `python scripts/checkpoint_conversion.py model.ckpt --help` |

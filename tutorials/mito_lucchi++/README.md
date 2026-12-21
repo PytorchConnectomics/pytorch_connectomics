@@ -1,117 +1,79 @@
 # Lucchi++ mitochondria segmentation
 
-This tutorial reproduces binary mitochondria segmentation on the Lucchi++ EM
-benchmark. It treats the task as semantic segmentation: a 3D encoder-decoder
-predicts the mitochondria foreground mask, and evaluation reports Jaccard/IoU.
+[mito_lucchi++.yaml](mito_lucchi++.yaml) trains a 3D MedNeXt-S to predict
+mitochondria in 5 nm isotropic electron microscopy images. The test command
+reports Jaccard (intersection over union) for the foreground mask.
 
-Lucchi++ is isotropic at 5 nm along all three axes, so the recipe uses a fully
-3D MedNeXt with isotropic 112³ patches.
+| Stage | What to expect |
+|---|---|
+| Data | `datasets/lucchi++/` contains `train_im.h5`, `train_mito.h5`, `test_im.h5` and `test_mito.h5`. |
+| Training | All visible GPUs, four 112³ patches per GPU, 150 epochs × 1,000 steps. |
+| Testing | The [released model](https://huggingface.co/pytc/tutorial/tree/d30a3e9b212a59fc219bf2a72e727f0c48365a7c/mito_lucchi%2B%2B) is a step 49,000 checkpoint. A new full training run will produce different weights. |
 
-## Goal
+Check the [GPU prerequisites](../../INSTALLATION.md#gpu-training-and-raw-inference),
+then set up PyTC, get the data and choose **A or B**.
 
-The configuration in [`mito_lucchi++.yaml`](mito_lucchi++.yaml) uses:
+<!-- Begin steps from scripts/tutorial.py -->
 
-- 112 × 112 × 112 input patches at 5 × 5 × 5 nm.
-- MedNeXt-S with kernel size 3 and no deep supervision.
-- The `binary` pipeline profile with one foreground channel.
-- Cached loading, batch size 4, and the `aug_strong` augmentation profile.
-- AdamW at `lr=1e-3` and `weight_decay=0.01`, with linear warmup followed by
-  cosine decay for 150 epochs × 1000 steps.
-- Mixed-precision training and gradient clipping at 1.0.
-- 112³ sliding-window inference with 50% overlap, bump blending, and all-axis
-  flip test-time augmentation.
-- Jaccard/IoU evaluation.
+## Set up Lucchi++ on a GPU
 
-## 1. Get the data
-
-Download and extract the archive from the
-[PyTC Hugging Face tutorial repository](https://huggingface.co/pytc/tutorial/tree/main/mito_lucchi%2B%2B):
+Run from the repository root. If you already have PyTC with MedNeXt and pytc-bench, activate that environment and run the final check.
 
 ```bash
-just download lucchi++
+python install.py --install-type gpu --env-name pytc-gpu
+conda activate pytc-gpu
+python -m pip install "pytc-bench @ git+https://github.com/PytorchConnectomics/pytc-bench@5648fc9a6130a7373943ee6ee894ea44840d46c4"
+python scripts/check_install.py --gpu
 ```
 
-The 211 MiB download has SHA-256
-`d6c29c25db29780f068b40edf27918ad4af8a1ce7d699f043ed91c6b012a0637`.
-After extraction, the repository should contain:
+## Get the Lucchi++ data
 
-```text
-datasets/lucchi++/
-├── train_im.h5
-├── train_mito.h5
-├── test_im.h5
-└── test_mito.h5
-```
-
-To download the archive manually:
+The downloader extracts the public archive under `datasets/`.
 
 ```bash
-mkdir -p datasets/lucchi++
-curl -L \
-  'https://huggingface.co/pytc/tutorial/resolve/main/mito_lucchi%2B%2B/lucchi%2B%2B.zip?download=true' \
-  -o datasets/lucchi++/lucchi++.zip
-unzip datasets/lucchi++/lucchi++.zip -d datasets/lucchi++
+python scripts/validate_tutorial_configs.py --glob 'tutorials/mito_lucchi++/mito_lucchi++.yaml'
+python scripts/download_data.py lucchi++
 ```
 
-Lucchi++ is the relabeled version of the original Lucchi 2012 dataset released
-by Casser et al. See the
-[EPFL CVLab dataset page](https://www.epfl.ch/labs/cvlab/data/data-em/) for the
-upstream description.
+## Option A — download the Lucchi++ checkpoint
 
-## 2. Run training
-
-From the repository root:
+For testing without training, download the checkpoint and confirm the checksum prints `OK`.
 
 ```bash
-conda activate pytc
-python scripts/main.py \
-  --config tutorials/mito_lucchi++/mito_lucchi++.yaml
+mkdir -p outputs/pretrained
+curl -fL 'https://huggingface.co/pytc/tutorial/resolve/d30a3e9b212a59fc219bf2a72e727f0c48365a7c/mito_lucchi%2B%2B/mednext-S_jaccard0.935.ckpt' \
+  -o outputs/pretrained/mito_lucchi++.ckpt
+echo '1bcaf85ed79e9becf21bfba255d1777e74513c3ee08eac6ea30eae7aa7d9a2dd  outputs/pretrained/mito_lucchi++.ckpt' | sha256sum -c -
 ```
 
-The config uses all visible GPUs by default. Override the GPU count or per-GPU
-batch size as needed:
+## Option B — train on Lucchi++ from scratch
+
+Training saves `outputs/mito_lucchi++/<timestamp>/checkpoints/last.ckpt`. To test your model, use that file as `--checkpoint` in the test command.
 
 ```bash
-python scripts/main.py \
-  --config tutorials/mito_lucchi++/mito_lucchi++.yaml \
-  system.num_gpus=4 data.dataloader.batch_size=4
+python scripts/main.py --config tutorials/mito_lucchi++/mito_lucchi++.yaml --mode train
 ```
 
-Training runs for 150 epochs of 1000 steps. Checkpoints and logs are written
-under `outputs/mito_lucchi++/<timestamp>/`. Monitor them with:
+## Test the model
+
+PyTC runs the configured inference and evaluation stages. See the printed output directory for results.
 
 ```bash
-just tensorboard mito_lucchi++
+python scripts/main.py --config tutorials/mito_lucchi++/mito_lucchi++.yaml \
+  --mode test --checkpoint outputs/pretrained/mito_lucchi++.ckpt
 ```
 
-## 3. Run inference, decoding, and evaluation
+To [use a coding agent](../README.md#print-a-command-or-an-agent-prompt), print a prompt with `python scripts/tutorial.py lucchi++ test --prompt`.
 
-Run the combined `test` mode with a trained checkpoint:
+<!-- End tutorial steps -->
 
-```bash
-python scripts/main.py \
-  --config tutorials/mito_lucchi++/mito_lucchi++.yaml \
-  --mode test \
-  --checkpoint outputs/mito_lucchi++/<timestamp>/checkpoints/last.ckpt
-```
+## Check the outputs
 
-The pipeline first averages eight all-axis flip predictions, then applies the
-binary decoding pipeline and evaluates the result against
-`datasets/lucchi++/test_mito.h5`. To disable test-time augmentation:
+The test command averages eight flipped views and compares the prediction
+with `test_mito.h5`. Look for `test_jaccard` in the terminal and
+`test_im/eval_prediction_x8.txt` in the printed test directory. A local
+`last.ckpt` puts the results in `test_last/` inside its training run.
 
-```bash
-python scripts/main.py \
-  --config tutorials/mito_lucchi++/mito_lucchi++.yaml \
-  --mode test \
-  --checkpoint <ckpt> \
-  inference.test_time_augmentation.enabled=false
-```
-
-## 4. Reference behavior
-
-- Training loss should fall sharply during warmup and then decline more slowly
-  through cosine decay.
-- Inference on the 165 × 1024 × 768 test volume takes tens of seconds on an
-  A100/H100 and a few minutes on an L40S when test-time augmentation is enabled.
-- Jaccard/IoU should be in the same range as published Lucchi++ benchmarks; the
-  most consequential inference-time option is test-time augmentation.
+See the [Lucchi++ method notes](https://pytorchconnectomics.github.io/pytorch_connectomics/tutorials/mito/lucchi.html)
+for the dataset source, archive checksum, optimizer, GPU overrides and
+monitoring commands.

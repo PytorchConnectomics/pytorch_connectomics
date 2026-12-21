@@ -109,7 +109,9 @@ Quick Start
     # Train
     trainer.fit(model, datamodule=datamodule)
 
-See the :ref:`installation guide <Installation>` and :ref:`tutorials <Tutorials>` for more details.
+See the :ref:`installation guide <Installation>` or
+:doc:`run a tutorial <tutorials/running>` with the released
+:doc:`SNEMI3D <tutorials/neuron/snemi3d>` or :doc:`Lucchi++ <tutorials/mito/lucchi>` checkpoint.
 
 Documentation
 -------------
@@ -131,6 +133,7 @@ Documentation
    :maxdepth: 2
    :caption: Tutorials
 
+   tutorials/running
    tutorials/neuron/index
    tutorials/mito/index
    tutorials/synapse/index

@@ -62,7 +62,9 @@ Keep diffs narrow (no repo-wide format churn). Preserve user edits in dirty work
 
 ## Agent Prompts & Extension Hooks
 
-Interactive `just` recipes (`claude` / `codex` on PATH):
+Use `prompts/RUN_TUTORIAL.md` via `scripts/tutorial.py`.
+
+Interactive `just` recipes:
 - `prompts/INSTALL.md`: `just install-claude` / `just install-codex`
 - `prompts/ADD_DATASET.md`: `just add-dataset-claude` / `just add-dataset-codex`
 - `prompts/ADD_ARCH.md`: `just add-arch-claude` / `just add-arch-codex`
