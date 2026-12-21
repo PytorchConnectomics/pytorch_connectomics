@@ -1,7 +1,7 @@
 """Per-volume alignment of raw fluorescence to a shared intensity profile.
 
-``r = (x - offset) / (flat_field(y, x) * tissue_median)``: 0 is no light (the
-camera offset from the shot-noise fit), 1 is the median of tissue pixels, and
+``r = (x - offset) / (flat_field(y, x) * tissue_median)``: 0 is the fitted
+effective offset (not necessarily the measured dark level), 1 is the tissue reference, and
 the smooth illumination falloff across the field of view is divided out. This
 is the only per-volume step; the uint8 code table (``codec``) and the display
 curve (``display``) are fixed for every volume, so data acquired with different
@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import numpy as np
 
-from .codec import codec_attrs, quantization_report
+from .codec import CODEC_R_MAX, codec_attrs, quantization_report
 from .display import display_attrs
 from .noise import estimate_noise_model
 
@@ -26,6 +26,8 @@ __all__ = [
     "to_aligned",
     "alignment_attrs",
 ]
+
+PREPROCESSING_VERSION = "aligned_u8_v1"
 
 # Flat field: exp(quadratic in normalized (y, x)) fitted to per-block medians
 # of tissue signal. Vignetting is smooth, so six terms suffice and cell-scale
@@ -87,6 +89,8 @@ def _fit_flat_field(block_medians: np.ndarray, tissue: np.ndarray, block: int, s
     n_rows, n_cols = medians.shape
     centers_u = (np.arange(n_rows) + 0.5) * block / rows * 2.0 - 1.0
     centers_v = (np.arange(n_cols) + 0.5) * block / cols * 2.0 - 1.0
+    u: np.ndarray
+    v: np.ndarray
     u, v = np.meshgrid(centers_u, centers_v, indexing="ij")
     terms = _quadratic_terms(u, v)
     # A block is used for the fit when it is tissue in most sampled planes.
@@ -124,6 +128,8 @@ def flat_field_image(alignment: dict, shape_yx: tuple[int, int]) -> np.ndarray:
         return np.ones(shape_yx, dtype=np.float32)
     if flat["model"] != _FLAT_FIELD_MODEL:
         raise ValueError(f"Unknown flat-field model {flat['model']!r}.")
+    u: np.ndarray
+    v: np.ndarray
     u, v = np.meshgrid(
         _normalized_coords(shape_yx[0]), _normalized_coords(shape_yx[1]), indexing="ij"
     )
@@ -169,7 +175,7 @@ def fit_alignment(
     block = _block_size(shape)
     block_medians = np.stack([_block_medians(signal, block) for signal in signals])
     tissue = block_medians > _tissue_threshold(block_medians, block, gain, tissue_snr)
-    alignment = {
+    alignment: dict[str, object] = {
         "flat_field": _fit_flat_field(block_medians, tissue, block, shape) if flat_field else None
     }
     flat = flat_field_image(alignment, shape)
@@ -241,6 +247,10 @@ def alignment_attrs(alignment: dict) -> dict:
     """Flat JSON-ready metadata: alignment fit, fixed code table and display."""
     flat = alignment["flat_field"]
     attrs = {
+        "preprocessing_version": PREPROCESSING_VERSION,
+        "model_input_normalize": "aligned-u8",
+        "model_input_range": [0.0, 1.0],
+        "model_input_divisor": CODEC_R_MAX,
         "intensity_mode": "aligned",
         "aligned_definition": "r = (x - offset) / (flat_field(y, x) * tissue_median_signal)",
         "noise_model": "variance = gain * (x - offset)",

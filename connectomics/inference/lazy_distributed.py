@@ -14,7 +14,7 @@ def distributed_context() -> tuple[bool, int, int]:
 
 
 def is_distributed_window_sharding_enabled(cfg) -> bool:
-    sliding_cfg = getattr(getattr(cfg, "inference", None), "sliding_window", None)
+    sliding_cfg = getattr(getattr(cfg, "inference", None), "window", None)
     if sliding_cfg is None:
         return False
     is_dist, _rank, world_size = distributed_context()
@@ -99,10 +99,10 @@ def reduce_cpu_tensor_to_rank_zero(
         end = min(start + elems_per_chunk, flat_tensor.numel())
         reduced_chunk = flat_tensor[start:end].to(device=reduction_device, non_blocking=False)
         torch.distributed.reduce(reduced_chunk, dst=0, op=op)
-        if rank == 0:
+        if reduced_flat is not None:
             reduced_flat[start:end].copy_(reduced_chunk.cpu())
 
-    if rank == 0:
+    if reduced_flat is not None:
         return reduced_flat.view_as(tensor)
     return None
 
@@ -125,7 +125,7 @@ def validate_distributed_patch_shard(
         raise RuntimeError(
             "Distributed lazy sliding-window sharding assigned an empty window shard "
             f"(total_windows={total_count}, per_rank={counts}). Use fewer GPUs or a "
-            "smaller inference.sliding_window.window_size."
+            "smaller inference.window.window_size."
         )
 
 
@@ -145,6 +145,7 @@ def make_accumulator_reduce_hook(
     case from ``reduce_cpu_tensor_to_rank_zero`` into a single ``None``
     — see ``plan_v2_review`` finding 1.
     """
+
     def _hook(
         value: torch.Tensor, weight: torch.Tensor
     ) -> Optional[tuple[torch.Tensor, torch.Tensor]]:

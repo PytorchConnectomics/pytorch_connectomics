@@ -79,7 +79,7 @@ environment — legacy `libtbb.so.2` or Boost 1.85 fail in mean-edge agglomerati
 | 5 | eval | `scripts/evaluate_j0126.py` | `output_root/eval/nerl.json` exists |
 
 Keep the step YAMLs' thresholds unchanged to reproduce the reference recipe. Planning
-figures: [RESOURCE](./RESOURCE.md). Disk cleanup mid-run: [CLEANUP](./CLEANUP.md).
+figures: [resource estimates](./RESOURCE.md). Disk cleanup mid-run: [cleanup instructions](./CLEANUP.md).
 
 ### Step 0 — data and exclusion mask
 
@@ -89,9 +89,7 @@ the grid the reference runs used.
 
 The exclusion mask is FFN's own `tissue_classification` thresholded to
 `NOT(blood vessel | myelin | out-of-bounds)`, combined with the 0/255 border ring of the
-aligned EM. Because it comes from FFN's CNN it weakens a "we beat FFN" comparison;
-`dev/zebrafinch/build_bv_border_mask.py` is the alternative built from a vessel volume we
-own (no myelin masked, 1.38% removed).
+aligned EM. Because it comes from FFN's CNN it weakens a "we beat FFN" comparison.
 
 The thresholds are FFN's published ones, per channel and not interchangeable: blood vessel
 ≥ 252, myelin ≥ 252, out-of-bounds ≥ 25. Verified against FFN's own `tissue_mask` layer —
@@ -165,7 +163,7 @@ Resubmit interrupted runs with the same geometry to reuse per-chunk DONE flags.
 When changing `BBOX` or `CHUNK_SIZE`, use a new output root: existing chunk descriptors
 are not regenerated, and `--force abiss` does not invalidate them.
 
-`AGG_THRESHOLD 0.3` with `WS_HIGH 0.99999` / `WS_LOW 0.00001` is the historical reference
+`AGG_THRESHOLD 0.20` with `WS_HIGH 0.9` / `WS_LOW 0.1` is the historical reference
 recipe, not a guarantee of its scores with a retrained model or corrected mask.
 The pipeline deliberately under-agglomerates here and attempts to repair splits in
 step 4 using morphology and, when supplied, nucleus identities.
@@ -221,7 +219,7 @@ score the intended layer explicitly.
 
 ## Reproduction status
 
-Audited against the local reproduction report
+Audited against the report `projects/2026_mpi_j0126/retrospectives/agent/j0126/reproduction.md` (dw-research)
 and the current shared driver in `connectomics/playbooks/cube_decode.py`.
 Documentation corrections are not a new full-volume validation.
 

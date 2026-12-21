@@ -1,5 +1,3 @@
-from __future__ import annotations
-
 import argparse
 import subprocess
 import sys
@@ -12,7 +10,10 @@ from connectomics.config import Config, save_config
 from connectomics.config.schema.stages import TuneConfig
 from connectomics.runtime.cache_resolver import resolve_cached_prediction_files
 from connectomics.runtime.cli import setup_config
-from connectomics.runtime.output_naming import (
+from connectomics.training.lightning import utils as lightning_utils
+from connectomics.training.lightning.data_builders import _calculate_validation_steps_per_epoch
+from connectomics.training.lightning.utils import extract_best_score_from_checkpoint
+from connectomics.utils.output_naming import (
     final_prediction_output_tag,
     format_checkpoint_name_tag,
     format_decode_tag,
@@ -25,10 +26,7 @@ from connectomics.runtime.output_naming import (
     tuning_best_params_filename,
     tuning_best_params_filename_candidates,
 )
-from connectomics.training.lightning import utils as lightning_utils
-from connectomics.training.lightning.data_factory import _calculate_validation_steps_per_epoch
-from connectomics.training.lightning.path_utils import expand_file_paths
-from connectomics.training.lightning.utils import extract_best_score_from_checkpoint
+from connectomics.utils.path_utils import expand_file_paths
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
@@ -91,7 +89,7 @@ def test_setup_config_applies_overrides_and_fast_dev_run(tmp_path):
 def test_output_naming_import_does_not_import_lightning():
     code = (
         "import sys\n"
-        "import connectomics.runtime.output_naming\n"
+        "import connectomics.utils.output_naming\n"
         "print(any(name.startswith('connectomics.training.lightning') for name in sys.modules))\n"
     )
 
@@ -330,7 +328,7 @@ def test_format_checkpoint_name_tag_canonicalizes_lightning_inserted_metric_name
 def test_chunked_raw_intermediate_suffix_does_not_collide_with_whole_volume_cache():
     cfg = Config()
     cfg.inference.model.select_channel = [0, 1, 2]
-    cfg.inference.strategy = "chunked"
+    cfg.inference.execution.strategy = "chunked"
     cfg.inference.chunking.enabled = True
     cfg.inference.chunking.output_mode = "raw_prediction"
     cfg.inference.chunking.chunk_size = [1000, 1000, 1350]
@@ -354,7 +352,7 @@ def test_cache_resolver_ignores_whole_volume_raw_for_chunked_raw_config(tmp_path
     h5py = pytest.importorskip("h5py")
     cfg = Config()
     cfg.inference.model.select_channel = [0, 1, 2]
-    cfg.inference.strategy = "chunked"
+    cfg.inference.execution.strategy = "chunked"
     cfg.inference.chunking.enabled = True
     cfg.inference.chunking.output_mode = "raw_prediction"
     cfg.inference.chunking.chunk_size = [1000, 1000, 1350]

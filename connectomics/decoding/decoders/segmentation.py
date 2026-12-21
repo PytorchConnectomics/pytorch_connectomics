@@ -24,12 +24,13 @@ import mahotas
 import numpy as np
 from skimage.segmentation import watershed
 
-from connectomics.data.processing.distance import edt_semantic as seg_to_semantic_edt
+from connectomics.data.processing.edt import edt_semantic as seg_to_semantic_edt
 
 from ..utils import cast2dtype
 from .segmentation_kernels import (
     CUPY_AVAILABLE,
     NUMBA_AVAILABLE,
+    connected_components_affinity_graph,
 )
 from .segmentation_kernels import compute_edt as _compute_edt
 from .segmentation_kernels import (
@@ -56,9 +57,10 @@ def _reduce_selected_channels(
     reduction: str,
     context: str,
 ) -> np.ndarray:
-    selected = predictions[channels]
-    if len(channels) == 1:
-        return selected[0]
+    channel_list = [int(ch) for ch in channels]
+    if len(channel_list) == 1:
+        return predictions[channel_list[0]]
+    selected = predictions[channel_list]
 
     reduction_name = reduction.lower()
     if reduction_name == "mean":
@@ -258,9 +260,9 @@ def decode_instance_binary_contour_distance(
             if min_seed_size > 0:
                 seed = cc3d.dust(seed, threshold=min_seed_size, in_place=True)
 
-        # step 3: compute the segmentation mask
-        distance[distance < 0] = 0
-        segmentation = mahotas.cwatershed(-distance.astype(np.float64), seed)
+        # step 3: compute the segmentation mask (avoid mutating caller's predictions array)
+        distance_nonneg = np.maximum(distance, 0)
+        segmentation = mahotas.cwatershed(-distance_nonneg.astype(np.float64), seed)
         segmentation[~foreground] = (
             0  # Apply mask manually (mahotas 1.4.18 doesn't support mask parameter)
         )
@@ -654,12 +656,12 @@ def decode_affinity_cc(
     elif backend_normalized in ("numba", "numba_serial", "slab"):
         if not NUMBA_AVAILABLE:
             warnings.warn(
-                "Numba backend requested but numba is not available; falling back to cc3d. "
-                "Install numba>=0.60.0 or set backend='cc3d'.",
+                "Numba backend requested but numba is unavailable, falling back to "
+                "cc3d's affinity graph. Install pytorch-connectomics[fast] for JIT acceleration.",
                 UserWarning,
                 stacklevel=2,
             )
-            segmentation = cc3d.connected_components(hard_aff.any(axis=0))
+            segmentation = connected_components_affinity_graph(hard_aff, int(edge_offset))
         elif backend_normalized == "numba_serial":
             segmentation = _connected_components_affinity_3d_numba(
                 hard_aff, edge_offset=int(edge_offset)
@@ -677,6 +679,13 @@ def decode_affinity_cc(
         )
     elif backend_normalized == "cc3d":
         # Fast fallback used historically when numba was unavailable.
+        warnings.warn(
+            "decode_affinity_cc(backend='cc3d') merges foreground via undirected "
+            "hard_aff.any(axis=0), which can merge touching objects across zero-affinity "
+            "boundaries. Use backend='numba', 'slab', or 'cupy' for directed affinity edges.",
+            UserWarning,
+            stacklevel=2,
+        )
         segmentation = cc3d.connected_components(hard_aff.any(axis=0))
     else:
         raise ValueError(
@@ -698,11 +707,6 @@ def decode_affinity_cc(
                     segmentation[missing_mask] = missing_labels[missing_mask] + segmentation.max()
 
     segmentation = fastremap.refit(segmentation)
-
-    # Ensure background label (0) is present
-    if segmentation.size > 0 and not np.any(segmentation == 0):
-        segmentation = segmentation.copy()
-        segmentation[0, 0, 0] = 0
 
     # Cast to compact integer dtype
     return cast2dtype(segmentation)

@@ -23,7 +23,7 @@ def test_unsupervised_package_does_not_add_facade_exports():
 def test_unsupervised_readme_examples():
     readme = Path(__file__).resolve().parents[2] / "connectomics/metrics/unsupervised/README.md"
     namespace = {}
-    examples = readme.read_text().split("```python\n")[1:]
+    examples = readme.read_text(encoding="utf-8").split("```python\n")[1:]
     assert len(examples) == 2
     for block in examples:
         exec(compile(block.split("```")[0], str(readme), "exec"), namespace)

@@ -14,7 +14,7 @@ from connectomics.data.augmentation.build import (
     build_train_transforms,
     build_val_transforms,
 )
-from connectomics.data.augmentation.transforms import ResizeByFactord
+from connectomics.data.augmentation.spatial import ResizeByFactord
 from connectomics.data.processing.transforms import SegErosionInstanced
 from connectomics.training.lightning.data_factory import create_datamodule
 
@@ -125,6 +125,42 @@ def test_erosion_pre_augment_emits_per_axis_eroded_label():
     np.testing.assert_array_equal(np.asarray(out["gt_seg"])[0], expected)
 
 
+def test_patch_size_pad_reflects_image_and_zeros_mask_including_deep_pad():
+    from connectomics.data.augmentation.build import _PatchSizePadd
+
+    # Thin axis (size 2) padded to 8 forces pad width (3, 3) > axis size (2),
+    # exercising the repeated-reflect numpy fallback while keeping mask zero-padded.
+    pad = _PatchSizePadd(keys=["image", "label", "mask"], patch_size=(8, 4, 4), pad_mode="reflect")
+    image = np.arange(1 * 2 * 4 * 4, dtype=np.float32).reshape(1, 2, 4, 4)
+    label = np.arange(1 * 2 * 4 * 4, dtype=np.int64).reshape(1, 2, 4, 4) + 1
+    mask = np.ones((1, 2, 4, 4), dtype=np.float32)
+
+    out = pad({"image": image, "label": label, "mask": mask})
+
+    assert out["image"].shape == (1, 8, 4, 4)
+    assert out["label"].shape == (1, 8, 4, 4)
+    assert out["mask"].shape == (1, 8, 4, 4)
+    np.testing.assert_array_equal(
+        out["image"], np.pad(image, [(0, 0), (3, 3), (0, 0), (0, 0)], mode="reflect")
+    )
+    np.testing.assert_array_equal(
+        out["label"], np.pad(label, [(0, 0), (3, 3), (0, 0), (0, 0)], mode="reflect")
+    )
+    np.testing.assert_array_equal(out["mask"][:, :3], 0.0)
+    np.testing.assert_array_equal(out["mask"][:, 3:5], 1.0)
+    np.testing.assert_array_equal(out["mask"][:, 5:], 0.0)
+
+
+def test_native_backend_rejects_erosion_pre_augment():
+    from connectomics.data.augmentation.native_adapter import validate_native_backend_config
+
+    cfg = Config()
+    cfg.data.dataloader.patch_size = [16, 16, 16]
+    cfg.data.label_transform.erosion_pre_augment = [1, 1, 0]
+    with pytest.raises(ValueError, match="erosion_pre_augment"):
+        validate_native_backend_config(cfg, loader_kind="preloaded")
+
+
 def test_build_test_transforms_derives_scale_factors_from_patch_resize():
     cfg = Config()
     cfg.data.dataloader.patch_size = [32, 128, 128]
@@ -179,7 +215,7 @@ def test_create_datamodule_test_tile_uses_json_as_lazy_image(tmp_path):
     cfg.data.test.dataset_type = "tile"
     cfg.data.test.json = str(metadata_path)
     cfg.data.test.name = "im_align_10nm"
-    cfg.inference.strategy = "chunked"
+    cfg.inference.execution.strategy = "chunked"
     cfg.inference.chunking.enabled = True
     cfg.inference.chunking.output_mode = "raw_prediction"
     cfg.system.num_workers = 0
@@ -192,19 +228,24 @@ def test_create_datamodule_test_tile_uses_json_as_lazy_image(tmp_path):
     assert datamodule.distributed_chunked_raw_sharding is True
 
 
+@pytest.mark.parametrize(
+    "strategy,enabled", [("chunked", True), ("chunked", False), ("whole_volume", True)]
+)
 def test_create_datamodule_chunked_raw_replicates_single_test_volume_without_window_sharding(
-    tmp_path,
+    tmp_path, strategy, enabled
 ):
+    """Either switch runs chunked raw inference, which shards chunks by rank and then
+    waits at a barrier: every rank needs the volume, or rank 0 waits forever."""
     image_path = tmp_path / "lazy_input.h5"
     image_path.touch()
 
     cfg = Config()
-    cfg.inference.strategy = "chunked"
-    cfg.inference.chunking.enabled = True
+    cfg.inference.execution.strategy = strategy
+    cfg.inference.chunking.enabled = enabled
     cfg.inference.chunking.output_mode = "raw_prediction"
     cfg.data.dataloader.use_lazy_zarr = True
     cfg.data.dataloader.use_lazy_h5 = True
-    cfg.inference.sliding_window.distributed_sharding = False
+    cfg.inference.window.distributed_sharding = False
     cfg.data.test.image = str(image_path)
     cfg.system.num_workers = 0
     cfg.data.dataloader.batch_size = 1
@@ -271,11 +312,11 @@ def test_create_datamodule_auto_populates_val_label_aux(monkeypatch, tmp_path):
         return [sample]
 
     monkeypatch.setattr(
-        "connectomics.training.lightning.data_factory._maybe_precompute_label_aux",
+        "connectomics.training.lightning.aux_precompute._maybe_precompute_label_aux",
         fake_precompute,
     )
     monkeypatch.setattr(
-        "connectomics.training.lightning.data_factory.create_data_dicts_from_paths",
+        "connectomics.training.lightning.split_wiring.create_data_dicts_from_paths",
         fake_create_data_dicts,
     )
     monkeypatch.setattr(
@@ -293,3 +334,18 @@ def test_create_datamodule_auto_populates_val_label_aux(monkeypatch, tmp_path):
     assert cfg.data.val.label_aux == str(tmp_path / "val_aux.h5")
     assert captured[0][2] == [str(tmp_path / "train_aux.h5")]
     assert captured[1][2] == [str(tmp_path / "val_aux.h5")]
+
+
+def test_val_resize_also_resizes_label_aux():
+    cfg = Config()
+    cfg.data.data_transform.resize = [8, 16, 16]
+
+    transforms = build_val_transforms(cfg, keys=["image", "label", "label_aux"], skip_loading=True)
+
+    resized_keys = [
+        key
+        for transform in transforms.transforms
+        if type(transform).__name__ == "Resized"
+        for key in transform.keys
+    ]
+    assert sorted(resized_keys) == ["image", "label", "label_aux"]

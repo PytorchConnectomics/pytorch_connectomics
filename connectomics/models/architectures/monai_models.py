@@ -4,7 +4,7 @@ MONAI model wrappers with standard interface.
 Provides wrappers for MONAI native models (BasicUNet, UNet, UNETR, SwinUNETR)
 that conform to the ConnectomicsModel interface.
 
-Uses Hydra/OmegaConf configuration.
+Uses OmegaConf configuration.
 """
 
 from __future__ import annotations
@@ -12,13 +12,16 @@ from __future__ import annotations
 import torch
 import torch.nn as nn
 
-try:
+from ...utils.monai_compat import HAS_MONAI as MONAI_AVAILABLE
+from ...utils.monai_compat import require_monai
+
+if MONAI_AVAILABLE:
     from monai.networks.blocks import ResidualUnit, UpSample
     from monai.networks.nets import UNETR, BasicUNet, SwinUNETR, UNet
 
-    MONAI_AVAILABLE = True
-except ImportError:
-    MONAI_AVAILABLE = False
+else:
+    UNet = nn.Module
+    BasicUNet = UNETR = SwinUNETR = None
     UpSample = None  # type: ignore
     ResidualUnit = None  # type: ignore
 
@@ -58,11 +61,7 @@ class MONAIModelWrapper(ConnectomicsModel):
 
 def _check_monai_available():
     """Check if MONAI is installed."""
-    if not MONAI_AVAILABLE:
-        raise ImportError(
-            "MONAI is not installed. Install with: pip install monai\n"
-            "Or: pip install 'monai[all]' for full functionality"
-        )
+    require_monai("MONAI architecture")
 
 
 def _infer_spatial_dims(cfg) -> int:
@@ -175,7 +174,7 @@ def build_basic_unet(cfg) -> ConnectomicsModel:
             - 'pixelshuffle': Pixel shuffle upsampling
 
     Args:
-        cfg: Hydra config object
+        cfg: OmegaConf config object
 
     Returns:
         MONAIModelWrapper containing BasicUNet
@@ -230,7 +229,7 @@ def build_monai_unet(cfg) -> ConnectomicsModel:
         - model.monai.upsample_align_corners: align_corners for nontrainable upsample
 
     Args:
-        cfg: Hydra config object
+        cfg: OmegaConf config object
 
     Returns:
         MONAIModelWrapper containing UNet
@@ -284,7 +283,7 @@ def build_unetr(cfg) -> ConnectomicsModel:
         - model.transformer.dropout: Dropout rate
 
     Args:
-        cfg: Hydra config object
+        cfg: OmegaConf config object
 
     Returns:
         MONAIModelWrapper containing UNETR
@@ -329,7 +328,7 @@ def build_swin_unetr(cfg) -> ConnectomicsModel:
         - model.transformer.dropout_path_rate: Stochastic depth rate
 
     Args:
-        cfg: Hydra config object
+        cfg: OmegaConf config object
 
     Returns:
         MONAIModelWrapper containing SwinUNETR

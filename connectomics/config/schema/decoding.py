@@ -36,18 +36,6 @@ class PostprocessingConfig:
 
 
 @dataclass
-class DecodeBinaryContourDistanceWatershedConfig:
-    """Parameters for binary+contour+distance watershed decoding."""
-
-    binary_threshold: Tuple[float, float] = (0.9, 0.8)
-    contour_threshold: Tuple[float, float] = (0.5, 0.5)
-    distance_threshold: Tuple[float, float] = (0.5, -0.5)
-    min_instance_size: int = 10
-    min_seed_size: int = 10
-    seed_distance_scale: float = 1.0
-
-
-@dataclass
 class DecodeModeConfig:
     """Single decode mode configuration."""
 
@@ -86,6 +74,8 @@ class TuningParameterConfig:
     log: bool = False
     param_group: Optional[str] = None
     tuple_index: Optional[int] = None
+    # Dict key of ``defaults`` this parameter lives under (e.g. ``cli_args``).
+    nest_under: Optional[str] = None
     description: Optional[str] = None
 
 
@@ -129,7 +119,7 @@ class AffinityQCConfig:
     enabled: bool = False
     # ``post_save`` scans the in-memory prediction inside the decoding stage.
     # ``streaming`` accumulates per-Z stats inline during chunked inference
-    # stitching (requires ``inference.strategy == "chunked"``); the mask is
+    # stitching (requires ``inference.execution.strategy == "chunked"``); the mask is
     # built right after stitching and ``decoding.affinity_mask_path`` is wired
     # automatically, so the decoding stage's QC step becomes a no-op.
     mode: str = "post_save"

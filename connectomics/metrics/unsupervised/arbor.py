@@ -404,7 +404,9 @@ def analyze_arbor(
         diameter_fraction_of_retained_length=(
             None
             if cyclic_count
-            else min(1.0, diameter / retained_length) if retained_length else 0.0
+            else min(1.0, diameter / retained_length)
+            if retained_length
+            else 0.0
         ),
         retained_edge_indices=tuple(int(index) for index in np.flatnonzero(active)),
         retained_vertex_indices=tuple(int(index) for index in retained_vertices),

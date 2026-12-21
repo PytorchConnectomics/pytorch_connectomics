@@ -1,20 +1,17 @@
 """Noise-stabilizing intensity normalization for shot-noise-limited fluorescence.
 
-Photon-counting microscopy (e.g. ExM expansion light microscopy) has noise
+Photon-counting microscopy (e.g. microscopy expansion light microscopy) has noise
 variance that grows linearly with signal, ``variance = gain * (x - offset)``.
 The generalized Anscombe transform ``2 * sqrt((x - offset) / gain + 3/8)``
 turns that into ~unit noise at every brightness, so dim neuropil and bright
 synaptic puncta are weighted alike by pixel losses. A per-volume affine stretch
 then maps the transformed intensities to the full uint8 range.
 
-Legacy: retained for ``gat`` mode; the aligned codec (``alignment`` / ``codec``) is
-the default.
 """
 
 from __future__ import annotations
 
 import numpy as np
-from scipy import ndimage
 
 __all__ = [
     "anscombe_to_uint8",
@@ -44,6 +41,11 @@ def estimate_noise_model(planes: list[np.ndarray]) -> tuple[float, float]:
     Returns ``(gain, offset)`` in raw intensity units. Raises when the planes
     hold too little flat signal to fit, or the fit is not shot-noise-like.
     """
+    from connectomics.utils.monai_compat import require_optional_packages
+
+    require_optional_packages("estimate_noise_model", [("scipy", "scipy")])
+    from scipy import ndimage
+
     means, variances, gradients = [], [], []
     for plane in planes:
         plane = np.asarray(plane, dtype=np.float64)
@@ -54,7 +56,7 @@ def estimate_noise_model(planes: list[np.ndarray]) -> tuple[float, float]:
         smooth = ndimage.gaussian_filter(plane, _NOISE_SMOOTH_SIGMA)
         gradient = ndimage.gaussian_gradient_magnitude(plane, _NOISE_GRADIENT_SIGMA)
 
-        def blocks(image: np.ndarray) -> np.ndarray:
+        def blocks(image: np.ndarray, rows: int = rows, cols: int = cols) -> np.ndarray:
             return (
                 image[:rows, :cols]
                 .reshape(rows // _NOISE_BLOCK, _NOISE_BLOCK, cols // _NOISE_BLOCK, _NOISE_BLOCK)

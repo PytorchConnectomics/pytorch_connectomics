@@ -4,7 +4,7 @@
 CUE LADDER — what to trust when deciding "is this one label actually 2 neurons,
 and where does the boundary go?"
 ===============================================================================
-Ordered MOST → LEAST robust, from measurements on MIT-ExM DL288B. Splitting
+Ordered MOST → LEAST robust, from measurements on a reference volume. Splitting
 is ORACLE-SAFE (cutting can only raise the false-merge-free ceiling om), so be
 braver here than when merging — but a bad *boundary* still leaks voxels into a
 long neuron, and that costs more than the split gains.
@@ -322,19 +322,19 @@ def detect_confident(seg, zr, sizes, verbose=False, host_both=False):
                 if not (ok_lo and ok_hi):
                     continue
                 found.append(
-                    dict(
-                        H=H,
-                        S1=S1,
-                        S2=S2,
-                        z1=z1,
-                        z2=z2,
-                        c1=c1,
-                        c2=c2,
-                        a1=a1,
-                        a2=a2,
-                        off=off,
-                        cal=cal,
-                    )
+                    {
+                        "H": H,
+                        "S1": S1,
+                        "S2": S2,
+                        "z1": z1,
+                        "z2": z2,
+                        "c1": c1,
+                        "c2": c2,
+                        "a1": a1,
+                        "a2": a2,
+                        "off": off,
+                        "cal": cal,
+                    }
                 )
     best = {}
     for f in found:

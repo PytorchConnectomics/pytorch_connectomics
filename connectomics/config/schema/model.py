@@ -94,6 +94,7 @@ class ModelConfig:
     # Architecture
     arch: ModelArchConfig = field(default_factory=ModelArchConfig)
 
+    channels_last_3d: bool = False
     compile: bool = False
     compile_mode: Optional[str] = None
     mednext_freeze_dummy_tensor: bool = False
@@ -127,3 +128,4 @@ class ModelConfig:
     # For loading pretrained weights from external checkpoints (e.g., BANIS, nnUNet)
     external_weights_path: Optional[str] = None  # Path to external checkpoint file
     external_weights_key_prefix: str = "model."  # Prefix to strip from state_dict keys
+    external_weights_strict: bool = True  # Raise on any missing/unexpected key after stripping

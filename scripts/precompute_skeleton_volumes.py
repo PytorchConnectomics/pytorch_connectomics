@@ -2,7 +2,7 @@
 """Precompute kimimaro skeleton volumes for label_aux_type=skeleton training.
 
 For each label path, writes a sibling ``*_skeleton`` array (zarr sub-key or
-``*_skeleton.h5``) matching ``connectomics.data.processing.distance``'s
+``*_skeleton.h5``) matching ``connectomics.data.processing.skeleton_edt``'s
 ``sdt_path_for_label`` convention, so training picks it up as a cache hit
 instead of recomputing in-process on the GPU node.
 
@@ -32,10 +32,11 @@ from pathlib import Path
 
 from connectomics.chunked import SkeletonVolumeConfig, SkeletonVolumeProcessor
 from connectomics.data.io.io import volume_exists
-from connectomics.data.processing.distance import (
+from connectomics.data.processing.skeleton_edt import (
     precompute_skeleton_volume,
     sdt_path_for_label,
 )
+from connectomics.utils.coordinates import triple
 
 
 def parse_args() -> argparse.Namespace:
@@ -177,11 +178,11 @@ def main() -> int:
                 cfg = SkeletonVolumeConfig(
                     input_path=lp,
                     output_path=sp,
-                    chunk_shape=tuple(int(v) for v in args.chunk_shape),
+                    chunk_shape=triple(int(v) for v in args.chunk_shape),
                     parallel=int(args.parallel),
                     overlap=int(args.overlap),
                     overwrite=bool(args.overwrite),
-                    resolution=tuple(float(v) for v in args.resolution),
+                    resolution=triple(float(v) for v in args.resolution),
                 )
                 SkeletonVolumeProcessor(cfg).run()
             else:

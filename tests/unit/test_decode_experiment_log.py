@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
-from connectomics.decoding.experiment_log import log_decode_experiment
+from connectomics.evaluation.experiment_log import log_decode_experiment
 
 
 def test_graph_decode_is_recorded_with_pruned_operation_chain(tmp_path):

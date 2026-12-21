@@ -122,9 +122,6 @@ train:
     gradient_clip_val: 1.0
   monitor:
     logging:
-      scalar:
-        loss: [train_loss_total_epoch]
-        loss_every_n_steps: 50
       images:
         log_every_n_epochs: 10
         max_images: 8

@@ -14,7 +14,7 @@ from connectomics.decoding import abiss_runner, decode_abiss
 from connectomics.decoding.decoders.abiss import _resolve_python_script_path
 
 
-def test_decode_abiss_with_list_command_writes_npy_output(tmp_path):
+def test_decode_abiss_with_list_command_writes_npy_output():
     pred = np.zeros((3, 6, 8, 10), dtype=np.float32)
     pred[0, 1:4, 2:6, 3:8] = 0.9
 
@@ -29,14 +29,14 @@ def test_decode_abiss_with_list_command_writes_npy_output(tmp_path):
         ),
     ]
 
-    seg = decode_abiss(pred, command=command, abiss_home=str(tmp_path))
+    seg = decode_abiss(pred, command=command)
     assert seg.shape == (6, 8, 10)
     assert np.issubdtype(seg.dtype, np.integer)
     assert seg.max() == 1
     assert seg[2, 3, 4] == 1
 
 
-def test_decode_abiss_with_string_command_writes_h5_output(tmp_path):
+def test_decode_abiss_with_string_command_writes_h5_output():
     pred = np.zeros((3, 5, 7, 9), dtype=np.float32)
     pred[1, 1:4, 2:5, 3:7] = 1.0
 
@@ -50,25 +50,97 @@ def test_decode_abiss_with_string_command_writes_h5_output(tmp_path):
         'f.close()"'
     )
 
-    seg = decode_abiss(pred, command=command, abiss_home=str(tmp_path))
+    seg = decode_abiss(pred, command=command)
     assert seg.shape == (5, 7, 9)
     assert seg.max() == 1
     assert seg[2, 3, 4] == 1
 
 
-def test_decode_abiss_raises_if_output_missing(tmp_path):
+def test_decode_abiss_raises_if_output_missing():
     pred = np.zeros((3, 4, 4, 4), dtype=np.float32)
 
     command = [sys.executable, "-c", "print('no output written')"]
 
     with pytest.raises(FileNotFoundError, match="did not produce output file"):
-        decode_abiss(pred, command=command, abiss_home=str(tmp_path))
+        decode_abiss(pred, command=command)
 
 
-def test_decode_abiss_requires_explicit_installation(monkeypatch):
+def test_decode_abiss_requires_abiss_home_only_when_placeholder_used(monkeypatch, tmp_path):
+    pred = np.zeros((3, 4, 4, 4), dtype=np.float32)
     monkeypatch.delenv("PYTC_ABISS_HOME", raising=False)
-    with pytest.raises(RuntimeError, match="abiss_home or PYTC_ABISS_HOME"):
-        decode_abiss(np.zeros((3, 2, 2, 2)), command=[sys.executable, "-c", "pass"])
+
+    # Missing abiss_home raises when {abiss_home} is in command.
+    with pytest.raises(RuntimeError, match="abiss_home"):
+        decode_abiss(pred, command=[sys.executable, "-c", "print('{abiss_home}')"])
+
+    # Explicit abiss_home renders {abiss_home}.
+    marker = tmp_path / "explicit_home"
+    marker.mkdir()
+    cmd = [
+        sys.executable,
+        "-c",
+        (
+            "import numpy as np; "
+            f"assert '{{abiss_home}}' == {marker.resolve().as_posix()!r}; "
+            "np.save('{output_npy}', np.ones((4, 4, 4), dtype=np.uint32))"
+        ),
+    ]
+    seg = decode_abiss(pred, command=cmd, abiss_home=str(marker))
+    assert seg.shape == (4, 4, 4) and seg.max() == 1
+
+    # PYTC_ABISS_HOME env fallback renders {abiss_home}.
+    monkeypatch.setenv("PYTC_ABISS_HOME", str(marker))
+    seg_env = decode_abiss(pred, command=cmd)
+    assert seg_env.shape == (4, 4, 4) and seg_env.max() == 1
+
+
+def test_decode_abiss_conditional_abiss_home_arg_and_default_template(monkeypatch, tmp_path):
+    import yaml
+
+    from connectomics.decoding.decoders.abiss import _format_command
+
+    templates_path = (
+        Path(__file__).resolve().parents[2]
+        / "connectomics/config/templates/decoding_templates.yaml"
+    )
+    templates = yaml.safe_load(templates_path.read_text(encoding="utf-8"))
+    default_cmd = templates["decoding_templates"]["decoding_abiss"]["steps"][0]["kwargs"]["command"]
+    assert "{abiss_home_arg}" in default_cmd
+
+    mapping = {
+        "python_exe": sys.executable,
+        "input_h5": "/tmp/in.h5",
+        "output_h5": "/tmp/out.h5",
+    }
+    # Omitted abiss_home renders no --abiss-home flag.
+    rendered_none, use_shell = _format_command(default_cmd, mapping, abiss_home_path=None)
+    assert use_shell and isinstance(rendered_none, str)
+    assert "--abiss-home" not in rendered_none
+    assert "  " not in rendered_none
+
+    # Explicit / env abiss_home renders --abiss-home <path>.
+    home = tmp_path / "abiss checkout"
+    home.mkdir()
+    rendered_set, _ = _format_command(default_cmd, mapping, abiss_home_path=home)
+    assert isinstance(rendered_set, str)
+    assert "--abiss-home" in rendered_set and home.as_posix() in rendered_set
+
+    # End-to-end decode_abiss with {abiss_home_arg}: omitted, env, and explicit.
+    pred = np.zeros((3, 4, 4, 4), dtype=np.float32)
+    monkeypatch.delenv("PYTC_ABISS_HOME", raising=False)
+    list_cmd = [
+        sys.executable,
+        "-c",
+        (
+            "import numpy as np, sys; "
+            "np.save('{output_npy}', np.full((4, 4, 4), len(sys.argv[1:]), dtype=np.uint32))"
+        ),
+        "{abiss_home_arg}",
+    ]
+    assert decode_abiss(pred, command=list_cmd).max() == 0
+    assert decode_abiss(pred, command=list_cmd, abiss_home=str(home)).max() == 2
+    monkeypatch.setenv("PYTC_ABISS_HOME", str(home))
+    assert decode_abiss(pred, command=list_cmd).max() == 2
 
 
 def test_decode_abiss_with_relative_script_command_outside_repo_cwd(monkeypatch, tmp_path):
@@ -108,7 +180,8 @@ def test_python_module_command_is_not_rewritten(tmp_path, as_string):
     assert _resolve_python_script_path(command, [tmp_path]) == command
 
 
-def test_default_template_invokes_packaged_abiss_runner(monkeypatch, tmp_path):
+@pytest.mark.parametrize("source", ["path", "env", "explicit"])
+def test_default_template_invokes_packaged_abiss_runner(monkeypatch, tmp_path, source):
     templates = (
         Path(__file__).resolve().parents[2]
         / "connectomics/config/templates/decoding_templates.yaml"
@@ -124,10 +197,18 @@ def test_default_template_invokes_packaged_abiss_runner(monkeypatch, tmp_path):
     cfg = resolve_default_profiles(load_config(config_path), mode="test")
     step = cfg.decoding.steps[0]
     assert step.name == "decode_abiss"
-    installation = tmp_path / "abiss"
+    installation = tmp_path / "abiss  {checkout}'s home"
     binary = installation / "build/ws"
     binary.parent.mkdir(parents=True)
     binary.touch()
+    monkeypatch.delenv("PYTC_ABISS_HOME", raising=False)
+    if source == "path":
+        monkeypatch.setenv("PATH", str(binary.parent))
+        binary.chmod(0o755)
+    elif source == "env":
+        monkeypatch.setenv("PYTC_ABISS_HOME", str(installation))
+    else:
+        monkeypatch.setenv("PYTC_ABISS_HOME", str(tmp_path / "other"))
     predictions = np.ones((3, 2, 3, 4), dtype=np.float32)
     expected = np.arange(24, dtype=np.uint64).reshape(2, 3, 4)
     commands = []
@@ -142,7 +223,10 @@ def test_default_template_invokes_packaged_abiss_runner(monkeypatch, tmp_path):
         assert shell and check
         tokens = shlex.split(command)
         assert tokens[:3] == [sys.executable, "-m", "connectomics.decoding.abiss_runner"]
-        assert tokens[3:5] == ["--abiss-home", str(installation)]
+        if source == "path":
+            assert "--abiss-home" not in tokens
+        else:
+            assert tokens[3:5] == ["--abiss-home", str(installation)]
         commands.append(tokens)
         # Exercise the module's real argument parser and HDF5 IO, substituting
         # only the unavailable external watershed binary.
@@ -151,7 +235,9 @@ def test_default_template_invokes_packaged_abiss_runner(monkeypatch, tmp_path):
 
     monkeypatch.setattr(abiss_runner, "_run_abiss_ws", fake_ws)
     monkeypatch.setattr("connectomics.decoding.decoders.abiss.subprocess.run", run_packaged_module)
-    actual = decode_abiss(predictions, abiss_home=str(installation), **step.kwargs)
+    actual = decode_abiss(
+        predictions, abiss_home=str(installation) if source == "explicit" else None, **step.kwargs
+    )
     assert len(commands) == 1
     np.testing.assert_array_equal(actual, expected)
 

@@ -8,15 +8,16 @@ evaluation are separate stages.
 from __future__ import annotations
 
 import logging
-from typing import Optional
+from typing import Callable, Optional
 
 import torch
 import torch.nn as nn
 from omegaconf import DictConfig
 
 from ..config import Config
-from .window import build_sliding_inferer, is_2d_inference_mode
+from ..models.memory_format import apply_channels_last_3d
 from .tta import TTAPredictor
+from .window import build_sliding_inferer, is_2d_inference_mode
 
 logger = logging.getLogger(__name__)
 
@@ -28,10 +29,12 @@ class InferenceManager:
         self,
         cfg: Config | DictConfig,
         model: nn.Module,
-        forward_fn: callable,
+        forward_fn: Callable,
     ):
         self.cfg = cfg
         self.model = model
+        if getattr(getattr(cfg, "model", None), "channels_last_3d", False):
+            apply_channels_last_3d(self.model)
         self.forward_fn = forward_fn
 
         if is_2d_inference_mode(cfg):
@@ -69,16 +72,18 @@ class InferenceManager:
         mask: Optional[torch.Tensor] = None,
         mask_align_to_image: bool = False,
     ) -> dict[str, torch.Tensor]:
-        """Run prediction once per requested head and return a mapping of tensors."""
-        predictions: dict[str, torch.Tensor] = {}
-        for head_name in heads:
-            predictions[head_name] = self.predict_with_tta(
-                images,
-                mask=mask,
-                mask_align_to_image=mask_align_to_image,
-                requested_head=head_name,
-            )
-        return predictions
+        """Predict every requested head and return a mapping of tensors.
+
+        Direct inference shares the network forwards between the heads; see
+        ``TTAPredictor.predict_heads``.
+        """
+        predictions = self.tta.predict_heads(
+            images,
+            heads,
+            mask=mask,
+            mask_align_to_image=mask_align_to_image,
+        )
+        return dict(zip(heads, predictions))
 
     def is_distributed_tta_sharding_enabled(self) -> bool:
         """Return whether distributed TTA sharding is active for this process."""
@@ -87,13 +92,13 @@ class InferenceManager:
     def is_distributed_window_sharding_enabled(self) -> bool:
         """Return whether lazy sliding-window sharding is active for this process.
 
-        Gated on (a) ``inference.sliding_window.distributed_sharding=True``,
+        Gated on (a) ``inference.window.distributed_sharding=True``,
         (b) DDP active with ``world_size > 1``, and (c) the data path being
         lazy (``data.dataloader.use_lazy_zarr`` or ``use_lazy_h5``). Eager
         test data must never trip this gate; otherwise ranks would skip
         postprocessing without ever having reduced an accumulator.
         """
-        sliding_cfg = getattr(getattr(self.cfg, "inference", None), "sliding_window", None)
+        sliding_cfg = getattr(getattr(self.cfg, "inference", None), "window", None)
         if sliding_cfg is None:
             return False
         dataloader_cfg = getattr(getattr(self.cfg, "data", None), "dataloader", None)

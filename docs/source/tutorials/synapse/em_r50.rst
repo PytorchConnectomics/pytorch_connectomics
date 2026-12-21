@@ -105,12 +105,7 @@ over.
 
             data:
               dataloader:
-                reject_sampling:
-                  size_thres: 1000
-                  p: 0.95
-
-        This is what ``syn_cremi.yaml`` already does for cleft
-        detection; keep it for polarity training.
+                cached_sampling_foreground_threshold: 0.02
 
 3 - Run training
 ^^^^^^^^^^^^^^^^

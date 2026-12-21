@@ -1,15 +1,29 @@
 """Evaluation stage orchestration."""
 
+from importlib import import_module
+
 from .context import EvaluationContext
-from .curvilinear import evaluate_directory, evaluate_file_pair
-from .report import (
-    compute_test_metrics,
-    configured_evaluation_metrics,
-    evaluation_metric_requested,
-    log_test_epoch_metrics,
-    save_metrics_to_file,
-)
-from .stage import EvaluationStageResult, run_evaluation_stage
+
+_LAZY_EXPORTS = {
+    "evaluate_directory": "connectomics.evaluation.curvilinear",
+    "evaluate_file_pair": "connectomics.evaluation.curvilinear",
+    "compute_test_metrics": "connectomics.evaluation.report",
+    "configured_evaluation_metrics": "connectomics.evaluation.report",
+    "evaluation_metric_requested": "connectomics.evaluation.report",
+    "save_metrics_to_file": "connectomics.evaluation.report",
+    "EvaluationStageResult": "connectomics.evaluation.stage",
+    "run_evaluation_stage": "connectomics.evaluation.stage",
+}
+
+
+def __getattr__(name: str):
+    module_name = _LAZY_EXPORTS.get(name)
+    if module_name is None:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    value = getattr(import_module(module_name), name)
+    globals()[name] = value
+    return value
+
 
 __all__ = [
     "EvaluationContext",
@@ -17,7 +31,6 @@ __all__ = [
     "compute_test_metrics",
     "configured_evaluation_metrics",
     "evaluation_metric_requested",
-    "log_test_epoch_metrics",
     "run_evaluation_stage",
     "save_metrics_to_file",
     "evaluate_file_pair",

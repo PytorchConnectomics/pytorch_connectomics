@@ -9,7 +9,7 @@ SegNeuron's ``Train_and_Inference/supervised_provider.py``:
 * ignore regions become ``-1``, which PyTC's affinity target masks out of the loss:
   label 10000 in J0126-sbem and Mira-scn, labels 121 and 122 in Kasthuri-atum volume 0;
 * SegNeuron's multi-z-ratio augmentation becomes precomputed copies: Hemi-brain-fib and
-  Fib-25-fib also at z-stride 2 and 3 (SegNeuron also strides J0126 by 1-2; not done here);
+  Fib-25-fib also at z-stride 2 and 3 (SegNeuron also strides J0126-sbem by 1-2; not done here);
 * SegNeuron samples a source uniformly, then a volume uniformly. PyTC's cached dataset
   samples a volume uniformly, so each source volume is tiled into the same number of
   chunks within its source, and the chunk counts per source are kept near-equal (24-36).
@@ -35,8 +35,9 @@ import numpy as np
 import tifffile
 
 # source dir -> (short name, z-strides, per-volume tiling (nz, ny, nx))
+SBEM_SOURCE = "J0126-sbem"
 PLAN = {
-    "J0126-sbem": ("j0126", [1], (1, 1, 1)),
+    SBEM_SOURCE: (SBEM_SOURCE.partition("-")[0].lower(), [1], (1, 1, 1)),
     "Kasthuri-atum": ("kasthuri", [1], (1, 4, 4)),
     "Hemi-brain-fib": ("hemibrain", [1, 2, 3], (1, 1, 2)),
     "CREMI-sstem": ("cremi", [1], (2, 2, 2)),
@@ -61,7 +62,7 @@ VAL = {
 
 
 def ignore_ids(source: str, vol: int) -> list[int]:
-    if source in ("J0126-sbem", "Mira-scn"):
+    if source in (SBEM_SOURCE, "Mira-scn"):
         return [10000]
     if source == "Kasthuri-atum" and vol == 0:
         return [121, 122]
@@ -73,7 +74,7 @@ def to_int32_labels(lab: np.ndarray, ignore: list[int]) -> np.ndarray:
         raise ValueError("non-integer float labels")
     if lab.min() < 0 or lab.max() > np.iinfo(np.int32).max:
         raise ValueError(f"label range {lab.min()}..{lab.max()} does not fit int32 >= 0")
-    out = lab.astype(np.int32)
+    out: np.ndarray = lab.astype(np.int32)
     for i in ignore:
         out[out == i] = -1
     return out

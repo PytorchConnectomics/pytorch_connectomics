@@ -5,7 +5,8 @@ import pytest
 import torch
 
 from connectomics.config import Config
-from connectomics.data.augmentation.build import _build_augmentations, build_train_transforms
+from connectomics.data.augmentation.build import build_train_transforms
+from connectomics.data.augmentation.build_augmentations import _build_augmentations
 from connectomics.data.processing.transforms import RelabelConnectedComponentsd
 
 
@@ -57,7 +58,6 @@ def test_target_context_supports_asymmetric_pre_post_extension():
     ]
 
     transforms = build_train_transforms(cfg, keys=["image", "label"], skip_loading=True)
-    leading = np.arange(6 * 4 * 6, dtype=np.float32).reshape(6, 4, 6) * 0 + 1
     sample = {
         "image": np.ones((1, 6, 4, 6), dtype=np.float32),
         "label": np.ones((1, 6, 4, 6), dtype=np.int32),

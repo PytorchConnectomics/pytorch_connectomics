@@ -81,9 +81,6 @@ train:
     n_steps_per_epoch: 1000
   monitor:
     logging:
-      scalar:
-        loss: [train_loss_total_epoch, train_loss_affinity_total, train_loss_sdt_total]
-        loss_every_n_steps: 50
       images:
         log_every_n_epochs: 10
         max_images: 8

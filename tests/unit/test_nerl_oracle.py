@@ -3,7 +3,6 @@ from __future__ import annotations
 from types import SimpleNamespace
 
 import numpy as np
-import torch
 
 from connectomics.config import Config
 from connectomics.evaluation.context import EvaluationContext
@@ -246,7 +245,7 @@ def test_oracle_merge_can_be_requested_without_base_nerl(monkeypatch):
     compute_test_metrics(
         context,
         np.zeros((2, 2), dtype=np.uint32),
-        torch.zeros((2, 2), dtype=torch.uint32),
+        np.zeros((2, 2), dtype=np.uint32),
         volume_name="sample",
     )
 

@@ -6,7 +6,7 @@ import os
 import sys
 from copy import deepcopy
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import torch
 
@@ -19,16 +19,18 @@ from ..training.lightning import (
     modify_checkpoint_state,
     setup_seed_everything,
 )
+from ..training.lightning.callbacks import ResyncLRToSchedulerCallback
+from ..utils.output_naming import resolve_prediction_cache_suffix
 from .cache_resolver import (
     create_decode_only_datamodule,
     handle_test_cache_hit,
+    has_cached_final_predictions,
     has_cached_predictions_in_output_dir,
     has_tta_prediction_file,
     preflight_test_cache_hit,
     try_cache_only_test_execution,
 )
 from .checkpoint_dispatch import setup_runtime_directories
-from .output_naming import resolve_prediction_cache_suffix
 from .sharding import (
     has_assigned_test_shard,
     maybe_enable_independent_test_sharding,
@@ -37,26 +39,30 @@ from .sharding import (
     resolve_test_stage_runtime,
     shard_test_datamodule,
 )
+from .test_context import PredictionReplayModule
+from .test_runner import attach_test_runner, run_prediction_replay
 
 _RANK_STDOUT_REDIRECT = None
 seed_everything = setup_seed_everything()
 
 
 def suppress_nonzero_rank_stdout() -> None:
-    """Silence duplicate stdout from non-zero DDP subprocesses."""
+    """Silence duplicate stdout from non-zero DDP/Slurm subprocesses."""
     global _RANK_STDOUT_REDIRECT
     local_rank = os.environ.get("LOCAL_RANK")
+    if local_rank is None:
+        local_rank = os.environ.get("SLURM_LOCALID")
     if local_rank is None or local_rank == "0":
         return
     _RANK_STDOUT_REDIRECT = open(os.devnull, "w")
     sys.stdout = _RANK_STDOUT_REDIRECT
 
 
-def prepare_cli_args(args: Any, demo_config: Path) -> None:
+def prepare_cli_args(args: Any) -> None:
     """Apply CLI-only defaults before config resolution."""
     if args.demo:
         if not args.config:
-            args.config = str(demo_config)
+            args.config = "pkg://connectomics/config/minimal_demo.yaml"
         if args.fast_dev_run == 0:
             args.fast_dev_run = 1
         if args.mode != "train":
@@ -66,8 +72,8 @@ def prepare_cli_args(args: Any, demo_config: Path) -> None:
     if not args.config:
         print("Error: --config is required (or use --demo for a quick test)")
         print("\nUsage:")
-        print("  python scripts/main.py --config tutorials/mito_lucchi++/mito_lucchi++.yaml")
-        print("  python scripts/main.py --demo")
+        print("  pytc --config tutorials/mito_lucchi++/mito_lucchi++.yaml")
+        print("  pytc --demo")
         sys.exit(1)
 
 
@@ -102,7 +108,7 @@ def _create_runtime_model(
     has_saved_prediction: bool,
     saved_prediction_path: str,
     tta_cached: bool,
-) -> tuple[ConnectomicsModule, str | None]:
+) -> tuple[ConnectomicsModule | PredictionReplayModule, str | None]:
     if (
         args.mode != "train"
         and cfg.inference.checkpoint_weights == "ema"
@@ -114,20 +120,18 @@ def _create_runtime_model(
     if has_saved_prediction:
         print(f"  Decode-only mode: loading predictions from {saved_prediction_path}")
         print("  Skipping model build entirely.")
-        model = ConnectomicsModule(cfg, model=torch.nn.Identity(), skip_loss=True)
-        model._skip_inference = True
+        model = PredictionReplayModule(cfg)
         ckpt_path = None
     elif tta_cached:
         print(
-            f"  Cached intermediate predictions found; "
+            f"  Cached predictions found; "
             f"creating lightweight module (skipping {cfg.model.arch.type} build)."
         )
-        model = ConnectomicsModule(cfg, model=torch.nn.Identity())
-        model._skip_inference = True
+        model = PredictionReplayModule(cfg)
         ckpt_path = None
     elif args.external_prefix:
         print(f"Creating model: {cfg.model.arch.type}")
-        model = ConnectomicsModule(cfg)
+        model = ConnectomicsModule(cfg, skip_loss=args.mode != "train")
         print(
             "   WARNING: External weights loaded - checkpoint path will not "
             "be used for training/testing"
@@ -135,7 +139,7 @@ def _create_runtime_model(
         ckpt_path = None
     else:
         print(f"Creating model: {cfg.model.arch.type}")
-        model = ConnectomicsModule(cfg)
+        model = ConnectomicsModule(cfg, skip_loss=args.mode != "train")
         num_params = sum(p.numel() for p in model.parameters() if p.requires_grad)
         print(f"  Model parameters: {num_params:,}")
         ckpt_path = modify_checkpoint_state(
@@ -147,6 +151,7 @@ def _create_runtime_model(
             reset_early_stopping=args.reset_early_stopping,
         )
 
+    attach_test_runner(model)
     model._prediction_checkpoint_path = args.checkpoint or getattr(
         getattr(cfg, "model", None),
         "external_weights_path",
@@ -158,6 +163,9 @@ def _create_runtime_model(
 def _run_training(
     args: Any, cfg: Config, model: ConnectomicsModule, trainer: Any, ckpt_path
 ) -> None:
+    if ckpt_path and (args.reset_scheduler or args.reset_optimizer):
+        trainer.callbacks.append(ResyncLRToSchedulerCallback())
+
     print("Loading training data...")
     datamodule = create_datamodule(cfg, mode=args.mode, fast_dev_run=bool(args.fast_dev_run))
     print("\n" + "=" * 60)
@@ -175,7 +183,7 @@ def _run_training(
 def _run_test(
     args: Any,
     cfg: Config,
-    model: ConnectomicsModule,
+    model: ConnectomicsModule | PredictionReplayModule,
     trainer_or_factory: Any,
     run_dir: Path,
     ckpt_path,
@@ -199,38 +207,30 @@ def _run_test(
     )
 
     naive_chunk_sharding = maybe_enable_naive_chunk_sharding(args, cfg)
-
-    if not naive_chunk_sharding and maybe_enable_independent_test_sharding(args, cfg):
-        trainer = create_trainer(
-            cfg,
-            run_dir=run_dir,
-            fast_dev_run=args.fast_dev_run,
-            ckpt_path=ckpt_path,
-            mode="test",
-        )
-    else:
-        trainer = trainer_or_factory() if callable(trainer_or_factory) else trainer_or_factory
+    independent_sharding = (
+        False if naive_chunk_sharding else maybe_enable_independent_test_sharding(args, cfg)
+    )
     if not has_assigned_test_shard(cfg, args):
         return
 
+    sharded = args.shard_id is not None and args.num_shards is not None
     if has_saved_prediction:
+        if sharded and args.shard_id != 0:
+            # One named prediction file is one unit of work; shards cannot split it.
+            print(
+                f"  Shard {args.shard_id}/{args.num_shards}: decode-only runs on shard 0, "
+                "nothing to do."
+            )
+            return
         print(f"Loading saved predictions from {saved_prediction_path}...")
         datamodule = create_decode_only_datamodule(cfg, saved_prediction_path)
     else:
         print("Loading test data...")
         datamodule = create_datamodule(cfg, mode="test")
+        if sharded and not naive_chunk_sharding:
+            datamodule = shard_test_datamodule(datamodule, args.shard_id, args.num_shards)
 
-    if not naive_chunk_sharding and args.shard_id is not None and args.num_shards is not None:
-        datamodule = shard_test_datamodule(datamodule, args.shard_id, args.num_shards)
-
-    if maybe_limit_test_devices(cfg, datamodule):
-        trainer = create_trainer(
-            cfg,
-            run_dir=run_dir,
-            fast_dev_run=args.fast_dev_run,
-            ckpt_path=ckpt_path,
-            mode="test",
-        )
+    devices_limited = maybe_limit_test_devices(cfg, datamodule)
 
     if args.mode == "tune-test":
         from .tune_runner import load_and_apply_best_params
@@ -262,6 +262,24 @@ def _run_test(
         )
         if skip_test_loop:
             return
+
+    if isinstance(model, PredictionReplayModule):
+        # Nothing to predict: decode/evaluate in this process, without a Trainer or DDP ranks.
+        run_prediction_replay(model, datamodule)
+        return
+
+    if callable(trainer_or_factory):
+        trainer = trainer_or_factory()
+    elif independent_sharding or devices_limited:
+        trainer = create_trainer(
+            cfg,
+            run_dir=run_dir,
+            fast_dev_run=args.fast_dev_run,
+            ckpt_path=ckpt_path,
+            mode="test",
+        )
+    else:
+        trainer = trainer_or_factory
 
     trainer.test(
         model,
@@ -361,13 +379,15 @@ def dispatch_runtime(args: Any, cfg: Config) -> None:
                 mode=args.mode,
                 checkpoint_path=args.checkpoint,
             )
+            # Final segmentations left to evaluate need no network either.
+            or has_cached_final_predictions(cfg, checkpoint_path=args.checkpoint)
         )
     model_has_saved_prediction = has_saved_prediction and (
         args.mode == "test" or (args.mode == "tune-test" and tta_cached)
     )
 
     # Tune with cached intermediate predictions runs entirely in numpy/Optuna,
-    # with no Lightning involvement, so skip the module/identity wrapper too.
+    # with no Lightning involvement, so skip the replay module too.
     if args.mode == "tune" and tta_cached:
         model = None
         ckpt_path = None
@@ -393,7 +413,7 @@ def dispatch_runtime(args: Any, cfg: Config) -> None:
 
     try:
         if args.mode == "train":
-            _run_training(args, cfg, model, _make_trainer(), ckpt_path)
+            _run_training(args, cfg, cast(ConnectomicsModule, model), _make_trainer(), ckpt_path)
 
         if args.mode in ["tune", "tune-test"]:
             from .tune_runner import run_tuning
@@ -404,6 +424,7 @@ def dispatch_runtime(args: Any, cfg: Config) -> None:
             run_tuning(model, _make_trainer, cfg, checkpoint_path=tuning_checkpoint_path)
 
         if args.mode in ["tune-test", "test"]:
+            assert model is not None
             _run_test(
                 args,
                 cfg,

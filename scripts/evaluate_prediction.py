@@ -19,7 +19,6 @@ from types import SimpleNamespace
 from typing import Any
 
 import numpy as np
-import torch
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT))
@@ -27,7 +26,7 @@ sys.path.insert(0, str(REPO_ROOT))
 from connectomics.data.io import read_volume  # noqa: E402
 from connectomics.evaluation.context import EvaluationContext  # noqa: E402
 from connectomics.evaluation.metric_execution import (  # noqa: E402
-    align_metric_tensors,
+    align_metric_arrays,
     compute_binary_metrics,
     compute_instance_metrics,
 )
@@ -53,7 +52,7 @@ def parse_metrics(value: str) -> set[str]:
     unknown = metrics - SUPPORTED_METRICS
     if unknown:
         raise ValueError(
-            f"Unsupported metric(s): {sorted(unknown)}. " f"Supported: {sorted(SUPPORTED_METRICS)}"
+            f"Unsupported metric(s): {sorted(unknown)}. Supported: {sorted(SUPPORTED_METRICS)}"
         )
     if "nerl" in metrics and len(metrics) > 1:
         raise ValueError("nerl uses skeleton ground truth and cannot be mixed with dense metrics")
@@ -186,7 +185,7 @@ def write_report(
             handle.write(f"  Graph:                        {metrics_dict['nerl_graph']}\n")
             if "nerl_per_gt_erl_file" in metrics_dict:
                 handle.write(
-                    "  Per-GT ERL File:              " f"{metrics_dict['nerl_per_gt_erl_file']}\n"
+                    f"  Per-GT ERL File:              {metrics_dict['nerl_per_gt_erl_file']}\n"
                 )
             handle.write("\n")
 
@@ -247,12 +246,12 @@ def evaluate_nerl(
         # be dropped to background here rather than relying on the sampler.
         with open_volume_source(str(prediction), dataset=prediction_dataset) as src:
             pred_shape = tuple(int(s) for s in src.shape)
-        in_bounds = np.ones(len(node_positions), dtype=bool)
+        in_bounds: np.ndarray = np.ones(len(node_positions), dtype=bool)
         for axis in range(3):
             in_bounds &= (node_positions[:, axis] >= 0) & (
                 node_positions[:, axis] < pred_shape[axis]
             )
-        node_segment_lut = np.zeros(len(node_positions), dtype=np.uint64)
+        node_segment_lut: np.ndarray = np.zeros(len(node_positions), dtype=np.uint64)
         sub_lut, mask_segment_id = compute_segment_lut(
             prediction,
             node_positions[in_bounds],
@@ -322,11 +321,7 @@ def evaluate_dense_metrics(
     pred = read_volume(prediction, dataset=prediction_dataset)
     gt = read_volume(label, dataset=gt_dataset)
 
-    pred_tensor = torch.from_numpy(np.asarray(pred))
-    gt_tensor = torch.from_numpy(np.asarray(gt))
-    pred_tensor, gt_tensor = align_metric_tensors(pred_tensor, gt_tensor)
-    if pred_tensor is None or gt_tensor is None:
-        raise ValueError(f"Cannot align prediction shape {pred.shape} with GT shape {gt.shape}")
+    pred, gt = align_metric_arrays(np.asarray(pred), np.asarray(gt))
 
     evaluation_cfg = SimpleNamespace(enabled=True, metrics=sorted(metrics))
     context = EvaluationContext(
@@ -340,8 +335,8 @@ def evaluate_dense_metrics(
     if metrics & INSTANCE_METRIC_NAMES:
         compute_instance_metrics(
             context,
-            pred_tensor,
-            gt_tensor,
+            pred,
+            gt,
             "",
             metrics_dict,
             instance_iou_threshold,
@@ -349,8 +344,8 @@ def evaluate_dense_metrics(
     if metrics & BINARY_METRIC_NAMES:
         compute_binary_metrics(
             context,
-            pred_tensor,
-            gt_tensor,
+            pred,
+            gt,
             "",
             metrics_dict,
             prediction_threshold,

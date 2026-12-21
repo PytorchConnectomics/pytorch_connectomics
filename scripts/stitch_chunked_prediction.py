@@ -35,6 +35,40 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from connectomics.inference.artifact import write_prediction_artifact  # noqa: E402
+from connectomics.utils.provenance import (  # noqa: E402
+    ProvenanceRecord,
+    read_provenance,
+    stamp_provenance,
+)
+
+
+def chunk_provenance(chunk_paths: list[Path]) -> ProvenanceRecord | None:
+    """Return the provenance record the chunk files share, or ``None`` when none has one.
+
+    Chunks stamped by different runs (or a mix of stamped and unstamped chunks) are
+    different predictions; stitching them would give a volume no config describes.
+    """
+    by_digest: dict[str | None, tuple[Path, str]] = {}
+    for path in chunk_paths:
+        if not path.is_file():
+            raise SystemExit(f"Chunk file missing: {path}")
+        stored = read_provenance(path)
+        json_text, digest = stored if stored is not None else ("", None)
+        by_digest.setdefault(digest, (path, json_text))
+    if len(by_digest) > 1:
+        examples = ", ".join(
+            f"{path.name}: {digest[:12] if digest else 'no record'}"
+            for digest, (path, _json) in by_digest.items()
+        )
+        raise SystemExit(
+            f"Chunks carry {len(by_digest)} different provenance records ({examples}); "
+            "they were not predicted by one run. Re-run inference for the stale chunks."
+        )
+    ((digest, (_path, json_text)),) = by_digest.items()
+    if digest is None:
+        print("WARNING: chunks carry no provenance record; the output stays unverified.")
+        return None
+    return ProvenanceRecord(json=json_text, digest=digest)
 
 
 def stitch(base: Path, *, slab: int = 64, force: bool = False) -> Path:
@@ -46,16 +80,17 @@ def stitch(base: Path, *, slab: int = 64, force: bool = False) -> Path:
     if not index_path.is_file():
         raise SystemExit(f"Index missing: {index_path}")
 
-    if base.exists():
-        if not force:
-            raise SystemExit(f"Refusing to overwrite existing {base}; pass --force.")
-        base.unlink()
-
     idx = json.loads(index_path.read_text())
     final_shape = tuple(int(v) for v in idx["final_shape"])
     chunks = idx["chunks"]
     if not chunks:
         raise SystemExit("Index has no chunks.")
+    record = chunk_provenance([chunks_dir / Path(c["path"]).name for c in chunks])
+
+    if base.exists():
+        if not force:
+            raise SystemExit(f"Refusing to overwrite existing {base}; pass --force.")
+        base.unlink()
 
     first_path = chunks_dir / Path(chunks[0]["path"]).name
     with h5py.File(first_path, "r") as f:
@@ -109,6 +144,8 @@ def stitch(base: Path, *, slab: int = 64, force: bool = False) -> Path:
         chunks=(channel_count, slab, slab, slab),
         writer=writer,
     )
+    if record is not None:
+        stamp_provenance(base, record)
 
     elapsed = time.time() - t0
     size_gb = base.stat().st_size / 1e9
@@ -169,6 +206,8 @@ def virtual_stitch(base: Path, out: Path, *, force: bool = False) -> Path:
             "finish inference before building the virtual dataset."
         )
 
+    record = chunk_provenance([chunks_dir / Path(c["path"]).name for c in chunks])
+
     first = chunks_dir / Path(chunks[0]["path"]).name
     with h5py.File(first, "r") as f:
         channel_count = int(f["main"].shape[0])
@@ -195,6 +234,8 @@ def virtual_stitch(base: Path, out: Path, *, force: bool = False) -> Path:
 
     with h5py.File(out, "w") as f:
         f.create_virtual_dataset("main", layout, fillvalue=0)
+    if record is not None:
+        stamp_provenance(out, record)
 
     # Give the whole store one stable name. Downstream configs address the chunk
     # directory and index as `<base>.chunks` / `<base>.index.json`, and `base` is

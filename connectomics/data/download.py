@@ -12,7 +12,7 @@ import sys
 import tarfile
 import zipfile
 from pathlib import Path
-from typing import Any
+from typing import Any, Sequence
 from urllib.error import URLError
 from urllib.request import urlretrieve
 
@@ -203,35 +203,51 @@ def list_datasets():
         print()
 
 
-def main(argv: list[str] | None = None) -> int:
-    """List or download the public tutorial datasets."""
-    parser = argparse.ArgumentParser(description="Download PyTorch Connectomics tutorial datasets")
-    parser.add_argument("datasets", nargs="*", help="Dataset names, or 'all'")
+def main(argv: Sequence[str] | None = None) -> int:
+    """Command-line entry point for downloading PyTorch Connectomics datasets."""
+    parser = argparse.ArgumentParser(
+        description="Download datasets for PyTorch Connectomics",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="""
+Examples:
+  pytc-download lucchi++
+  pytc-download snemi mitoem
+  pytc-download all
+  pytc-download --list
+        """,
+    )
+    parser.add_argument(
+        "datasets", nargs="*", help="Dataset name(s) to download, or 'all' for all datasets"
+    )
     parser.add_argument("--list", "-l", action="store_true", help="List available datasets")
     parser.add_argument(
         "--output",
         "-o",
-        type=Path,
-        default=Path("."),
-        help="Base directory; datasets are saved to <output>/datasets/",
+        default=".",
+        help="Base directory (default: current dir, datasets saved to <output>/datasets/)",
     )
     parser.add_argument(
-        "--force", "-f", action="store_true", help="Download existing datasets again"
+        "--force", "-f", action="store_true", help="Force re-download even if dataset exists"
     )
+
     args = parser.parse_args(argv)
+
     if args.list:
         list_datasets()
         return 0
+
     if not args.datasets:
         parser.print_help()
         return 1
-    datasets = (
-        [name for name in DATASETS if not name.endswith("++")]
-        if "all" in args.datasets
-        else args.datasets
-    )
+
+    datasets = args.datasets
+    if "all" in datasets:
+        datasets = list(DATASETS.keys())
+
     success = True
     for name in datasets:
-        if not download_dataset(name, args.output, args.force):
+        print(f"\n{'=' * 60}")
+        if not download_dataset(name, Path(args.output), args.force):
             success = False
+
     return 0 if success else 1

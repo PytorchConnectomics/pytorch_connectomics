@@ -1,7 +1,7 @@
 """
 Optimizer and learning rate scheduler builder.
 
-Supports Hydra/OmegaConf configurations.
+Supports OmegaConf configurations.
 Code adapted from Detectron2 (https://github.com/facebookresearch/detectron2)
 """
 
@@ -46,10 +46,10 @@ def _scheduler_specific_param(sched_cfg: Any, key: str, default: Any) -> Any:
 
 def build_optimizer(cfg, model: torch.nn.Module) -> torch.optim.Optimizer:
     """
-    Build an optimizer from Hydra configuration.
+    Build an optimizer from OmegaConf configuration.
 
     Args:
-        cfg: Hydra configuration object
+        cfg: OmegaConf configuration object
         model: PyTorch model
 
     Returns:
@@ -86,13 +86,8 @@ def build_optimizer(cfg, model: torch.nn.Module) -> torch.optim.Optimizer:
     params: List[Dict[str, Any]] = []
     memo: Set[torch.nn.parameter.Parameter] = set()
 
-    # Get optional parameters
-    weight_decay_norm = getattr(opt_cfg, "weight_decay_norm", 0.0)
-    weight_decay_bias = getattr(opt_cfg, "weight_decay_bias", weight_decay)
-    bias_lr_factor = getattr(opt_cfg, "bias_lr_factor", 1.0)
-
     for module in model.modules():
-        for key, value in module.named_parameters(recurse=False):
+        for value in module.parameters(recurse=False):
             if not value.requires_grad:
                 continue
             # Avoid duplicating parameters
@@ -100,16 +95,9 @@ def build_optimizer(cfg, model: torch.nn.Module) -> torch.optim.Optimizer:
                 continue
             memo.add(value)
 
-            param_lr = lr
-            param_weight_decay = weight_decay
-
-            if isinstance(module, norm_module_types):
-                param_weight_decay = weight_decay_norm
-            elif key == "bias":
-                param_lr = lr * bias_lr_factor
-                param_weight_decay = weight_decay_bias
-
-            params.append({"params": [value], "lr": param_lr, "weight_decay": param_weight_decay})
+            # Normalization layers are not decayed.
+            param_weight_decay = 0.0 if isinstance(module, norm_module_types) else weight_decay
+            params.append({"params": [value], "lr": lr, "weight_decay": param_weight_decay})
 
     if opt_cfg.merge_param_groups:
         groups = {}
@@ -120,7 +108,7 @@ def build_optimizer(cfg, model: torch.nn.Module) -> torch.optim.Optimizer:
             groups[key]["params"].extend(group["params"])
         params = list(groups.values())
 
-    adam_kwargs = {}
+    adam_kwargs: Dict[str, Any] = {}
     if opt_cfg.fused and optimizer_name in {"adam", "adamw"}:
         if memo and all(p.is_cuda and p.is_floating_point() for p in memo):
             adam_kwargs["fused"] = True
@@ -152,18 +140,15 @@ def build_optimizer(cfg, model: torch.nn.Module) -> torch.optim.Optimizer:
             weight_decay=weight_decay,
         )
     elif optimizer_name == "sgd":
-        momentum = opt_cfg.momentum if hasattr(opt_cfg, "momentum") else 0.9
-        nesterov = getattr(opt_cfg, "nesterov", False)
         optimizer = torch.optim.SGD(
             params,
             lr=lr,
-            momentum=momentum,
+            momentum=opt_cfg.momentum,
             weight_decay=weight_decay,
-            nesterov=nesterov,
         )
     else:
         raise ValueError(
-            f"Unknown optimizer: '{optimizer_name}'. " f"Supported optimizers: adamw, adam, sgd"
+            f"Unknown optimizer: '{optimizer_name}'. Supported optimizers: adamw, adam, sgd"
         )
 
     logger.info(f"Optimizer: {optimizer.__class__.__name__} (lr={lr}, wd={weight_decay})")
@@ -174,10 +159,10 @@ def build_lr_scheduler(
     cfg, optimizer: torch.optim.Optimizer
 ) -> torch.optim.lr_scheduler._LRScheduler:
     """
-    Build a learning rate scheduler from Hydra configuration.
+    Build a learning rate scheduler from OmegaConf configuration.
 
     Args:
-        cfg: Hydra configuration object
+        cfg: OmegaConf configuration object
         optimizer: PyTorch optimizer
 
     Returns:
@@ -192,7 +177,7 @@ def build_lr_scheduler(
 def _build_lr_scheduler_hydra(
     cfg, optimizer: torch.optim.Optimizer
 ) -> torch.optim.lr_scheduler._LRScheduler:
-    """Build LR scheduler from Hydra config."""
+    """Build LR scheduler from OmegaConf config."""
     # Get scheduler config
     if hasattr(cfg, "optimization") and hasattr(cfg.optimization, "scheduler"):
         sched_cfg = cfg.optimization.scheduler
@@ -279,7 +264,27 @@ def _build_lr_scheduler_hydra(
         )
         max_iter = _scheduler_specific_param(sched_cfg, "max_iter", default_max_iter)
         warmup_iters = _scheduler_param(sched_cfg, "warmup_epochs", 5)
-        warmup_factor = _scheduler_param(sched_cfg, "warmup_start_lr", 0.001)
+        warmup_factor = _scheduler_specific_param(sched_cfg, "warmup_factor", None)
+        if warmup_factor is None:
+            # warmup_start_lr is the absolute starting LR of the first param group
+            # (optimizer.lr). The resulting fraction is applied to every group, so
+            # groups with a different base LR (bias_lr_factor) start at the same
+            # fraction of their own LR and the configured LR ratios are preserved.
+            warmup_start_lr = _scheduler_param(sched_cfg, "warmup_start_lr", None)
+            if warmup_start_lr is None:
+                raise ValueError(
+                    "WarmupCosineLR requires scheduler.warmup_start_lr (absolute LR) "
+                    "or scheduler.params.warmup_factor."
+                )
+            warmup_start_lr = float(warmup_start_lr)
+            base_lr = float(optimizer.param_groups[0]["lr"])
+            if warmup_start_lr > base_lr:
+                raise ValueError(
+                    f"scheduler.warmup_start_lr ({warmup_start_lr:g}) is an absolute learning "
+                    f"rate and must not exceed the optimizer lr ({base_lr:g}). A value written "
+                    "as a warmup factor must be converted to factor * lr."
+                )
+            warmup_factor = warmup_start_lr / base_lr if base_lr > 0.0 else 1.0
         eta_min = _scheduler_param(sched_cfg, "min_lr", 0.0)
 
         scheduler = WarmupCosineLR(
@@ -300,15 +305,11 @@ def _build_lr_scheduler_hydra(
         logger.info("  Using constant learning rate (no decay)")
 
     else:
-        # Default to CosineAnnealingLR
-        t_max = (
-            cfg.optimization.max_epochs
-            if hasattr(cfg, "optimization") and hasattr(cfg.optimization, "max_epochs")
-            else 100
+        raise ValueError(
+            f"Unknown learning rate scheduler: '{scheduler_name}'. "
+            "Supported schedulers: CosineAnnealingLR, CosineAnnealingWarmRestarts, "
+            "StepLR, MultiStepLR, ReduceLROnPlateau, WarmupCosineLR, ConstantLR"
         )
-        t_max = _scheduler_specific_param(sched_cfg, "t_max", t_max)
-        eta_min = _scheduler_param(sched_cfg, "min_lr", 1e-6)
-        scheduler = CosineAnnealingLR(optimizer, T_max=t_max, eta_min=eta_min)
 
     logger.info(f"LR Scheduler: {scheduler.__class__.__name__}")
     return scheduler

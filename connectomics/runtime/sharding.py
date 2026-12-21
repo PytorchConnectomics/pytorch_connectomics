@@ -12,33 +12,91 @@ from ..config.hardware import (
     resolve_runtime_resource_sentinels,
 )
 from ..config.pipeline import resolve_data_paths
-from .output_naming import compute_tta_passes
+from ..utils.output_naming import _is_chunked_raw_prediction, compute_tta_passes
 
 
 def is_chunked_raw_inference(cfg: Config) -> bool:
+    """True when the test stage runs chunked inference that writes raw predictions.
+
+    Same rule the inference stage and the output names use: the chunked strategy
+    *or* ``chunking.enabled`` selects chunked execution.
+    """
+    return _is_chunked_raw_prediction(cfg)
+
+
+def _shards_split_chunk_grid(cfg: Config) -> bool:
+    """Chunked inference (raw or decoded) on one volume: ``--shard-id`` splits its chunks."""
     inference_cfg = getattr(cfg, "inference", None)
+    execution_cfg = getattr(inference_cfg, "execution", None)
     chunking_cfg = getattr(inference_cfg, "chunking", None)
     return bool(
-        str(getattr(inference_cfg, "strategy", "whole_volume")).lower() == "chunked"
-        and getattr(chunking_cfg, "enabled", False)
-        and str(getattr(chunking_cfg, "output_mode", "decoded")).lower() == "raw_prediction"
+        str(getattr(execution_cfg, "strategy", "whole_volume")).lower() == "chunked"
+        or getattr(chunking_cfg, "enabled", False)
     )
 
 
-def _limit_to_one_accelerator(cfg: Config) -> None:
-    """Resolve the configured accelerator and cap this process to one device."""
+def resolve_local_rank_from_env() -> int | None:
+    """Return local device rank from ``LOCAL_RANK`` or ``SLURM_LOCALID`` if set."""
+    for env_key in ("LOCAL_RANK", "SLURM_LOCALID"):
+        raw = os.environ.get(env_key)
+        if raw is None:
+            continue
+        try:
+            return int(raw)
+        except ValueError:
+            continue
+    return None
+
+
+def resolve_single_device_ordinals(
+    available_devices: int,
+    *,
+    local_rank: int | None = None,
+) -> list[int] | None:
+    """Select an explicit single-device ordinal list for independent per-process execution.
+
+    - ``available_devices <= 0``: CPU execution (returns ``None``).
+    - ``available_devices == 1``: ``[0]`` even when ``SLURM_LOCALID > 0`` (Slurm
+      ``--gpus-per-task=1`` isolates each task to local ordinal 0).
+    - ``available_devices > 1``: ``[local_rank]`` when launched under a distributed
+      launcher (validated against ``available_devices``), or ``[0]`` for standalone runs.
+    """
+    if available_devices <= 0:
+        return None
+    if available_devices == 1:
+        return [0]
+
+    selected_rank = 0 if local_rank is None else int(local_rank)
+    if selected_rank < 0 or selected_rank >= available_devices:
+        raise ValueError(
+            f"Resolved local rank {selected_rank} is out of range for "
+            f"{available_devices} visible accelerator device(s)."
+        )
+    return [selected_rank]
+
+
+def _limit_to_one_accelerator(cfg: Config, *, use_local_rank: bool = True) -> None:
+    """Resolve the configured accelerator and pin this process to one device ordinal."""
     accelerator = resolve_accelerator_type(getattr(cfg.system, "accelerator", "auto"))
+    available_devices = get_accelerator_device_count(accelerator)
+    local_rank = resolve_local_rank_from_env() if use_local_rank else None
+    ordinals = resolve_single_device_ordinals(available_devices, local_rank=local_rank)
     cfg.system.accelerator = accelerator
-    cfg.system.num_gpus = min(1, get_accelerator_device_count(accelerator))
+    if ordinals is None:
+        cfg.system.num_gpus = 0
+        cfg.system.device_ids = None
+    else:
+        cfg.system.num_gpus = 1
+        cfg.system.device_ids = ordinals
 
 
 def maybe_enable_naive_chunk_sharding(args: Any, cfg: Config) -> bool:
-    """Map --shard-id/--num-shards to chunk-grid sharding for one-volume raw inference."""
+    """Map --shard-id/--num-shards to chunk-grid sharding for one-volume chunked inference."""
     shard_id = getattr(args, "shard_id", None)
     num_shards = getattr(args, "num_shards", None)
     if shard_id is None and num_shards is None:
         return False
-    if not is_chunked_raw_inference(cfg):
+    if not _shards_split_chunk_grid(cfg):
         return False
     if shard_id is None or num_shards is None:
         raise ValueError("--shard-id and --num-shards must be provided together.")
@@ -55,7 +113,7 @@ def maybe_enable_naive_chunk_sharding(args: Any, cfg: Config) -> bool:
     chunking_cfg.num_shards = num_shards
     _limit_to_one_accelerator(cfg)
     print(
-        "  INFO: Naive chunk sharding enabled for chunked raw inference "
+        "  INFO: Naive chunk sharding enabled for chunked inference "
         f"(shard {shard_id}/{num_shards}); this job will not use torch.distributed."
     )
     return True
@@ -104,7 +162,7 @@ def maybe_limit_test_devices(cfg: Config, datamodule: Any) -> bool:
     distributed_tta_sharding = bool(
         getattr(tta_cfg, "enabled", False) and getattr(tta_cfg, "distributed_sharding", False)
     )
-    sliding_cfg = getattr(getattr(cfg, "inference", None), "sliding_window", None)
+    sliding_cfg = getattr(getattr(cfg, "inference", None), "window", None)
     dataloader_cfg = getattr(getattr(cfg, "data", None), "dataloader", None)
     is_lazy = bool(
         getattr(dataloader_cfg, "use_lazy_zarr", False)
@@ -120,7 +178,8 @@ def maybe_limit_test_devices(cfg: Config, datamodule: Any) -> bool:
             "DDP ranks would otherwise reduce predictions from different volumes, which can "
             "mix samples or hang when shapes differ."
         )
-        tta_cfg.distributed_sharding = False
+        if tta_cfg is not None:
+            tta_cfg.distributed_sharding = False
         distributed_tta_sharding = False
 
     if distributed_window_sharding and test_volume_count != 1:
@@ -128,7 +187,8 @@ def maybe_limit_test_devices(cfg: Config, datamodule: Any) -> bool:
             "  WARNING: Disabling distributed sliding-window sharding for multi-volume "
             "test datasets. Use independent volume sharding instead."
         )
-        sliding_cfg.distributed_sharding = False
+        if sliding_cfg is not None:
+            sliding_cfg.distributed_sharding = False
         distributed_window_sharding = False
 
     if distributed_tta_sharding and test_volume_count == 1:
@@ -139,6 +199,8 @@ def maybe_limit_test_devices(cfg: Config, datamodule: Any) -> bool:
                 f"{requested_devices} -> {safe_devices}."
             )
             cfg.system.num_gpus = safe_devices
+            if cfg.system.device_ids is not None:
+                cfg.system.device_ids = list(cfg.system.device_ids[:safe_devices]) or None
             return True
 
         print(
@@ -172,6 +234,8 @@ def maybe_limit_test_devices(cfg: Config, datamodule: Any) -> bool:
         "to avoid duplicated DDP test work and output-file write collisions."
     )
     cfg.system.num_gpus = safe_devices
+    if cfg.system.device_ids is not None:
+        cfg.system.device_ids = list(cfg.system.device_ids[:safe_devices]) or None
     return True
 
 
@@ -200,7 +264,7 @@ def resolve_test_image_paths(cfg: Config) -> list[str]:
     if not test_image:
         return []
 
-    from connectomics.training.lightning.path_utils import expand_file_paths
+    from connectomics.utils.path_utils import expand_file_paths
 
     try:
         return expand_file_paths(test_image)
@@ -219,7 +283,7 @@ def maybe_enable_independent_test_sharding(args: Any, cfg: Config) -> bool:
     num_shards = getattr(args, "num_shards", None)
     source = None
 
-    if is_chunked_raw_inference(cfg) and shard_id is not None and num_shards is not None:
+    if _shards_split_chunk_grid(cfg) and shard_id is not None and num_shards is not None:
         return False
 
     if shard_id is not None and num_shards is not None and int(num_shards) > 1:
@@ -260,7 +324,7 @@ def has_assigned_test_shard(cfg: Config, args: Any) -> bool:
     num_shards = getattr(args, "num_shards", None)
     if shard_id is None or num_shards is None:
         return True
-    if is_chunked_raw_inference(cfg):
+    if _shards_split_chunk_grid(cfg):
         return True
 
     test_image_paths = resolve_test_image_paths(cfg)
@@ -285,17 +349,14 @@ def shard_test_datamodule(datamodule: Any, shard_id: int, num_shards: int):
         raise ValueError(f"shard_id={shard_id} out of range for num_shards={num_shards}")
     if num_shards > n:
         print(
-            f"  WARNING: num_shards={num_shards} > test volumes={n}; "
-            f"shard {shard_id} may be empty"
+            f"  WARNING: num_shards={num_shards} > test volumes={n}; shard {shard_id} may be empty"
         )
 
     shard = data_dicts[shard_id::num_shards]
     if not shard:
         raise ValueError(f"Shard {shard_id}/{num_shards} is empty (only {n} test volumes)")
 
-    print(
-        f"  Test sharding: shard {shard_id}/{num_shards}, " f"processing {len(shard)}/{n} volumes"
-    )
+    print(f"  Test sharding: shard {shard_id}/{num_shards}, processing {len(shard)}/{n} volumes")
     datamodule.test_data_dicts = shard
     return datamodule
 
@@ -307,6 +368,8 @@ __all__ = [
     "maybe_enable_independent_test_sharding",
     "maybe_enable_naive_chunk_sharding",
     "maybe_limit_test_devices",
+    "resolve_local_rank_from_env",
+    "resolve_single_device_ordinals",
     "resolve_test_image_paths",
     "resolve_test_rank_shard_from_env",
     "resolve_test_stage_runtime",

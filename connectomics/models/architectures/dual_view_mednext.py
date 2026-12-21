@@ -15,6 +15,7 @@ import torch
 import torch.nn as nn
 from torch.utils.checkpoint import checkpoint
 
+from ..losses.stable_softmax import stable_softmax
 from .base import ConnectomicsModel
 from .mednext_models import MEDNEXT_AVAILABLE, create_mednext_v1
 from .registry import register_architecture
@@ -93,10 +94,8 @@ class ReliabilityGate3d(nn.Module):
         product = left * right
         evidence = torch.cat((left, right, difference, product), dim=1)
         spatial = self.spatial_logits(evidence).unsqueeze(2)
-        channel = self.channel_logits(evidence).reshape(
-            left.shape[0], 2, left.shape[1], 1, 1, 1
-        )
-        weights = torch.softmax(spatial + channel, dim=1)
+        channel = self.channel_logits(evidence).reshape(left.shape[0], 2, left.shape[1], 1, 1, 1)
+        weights = stable_softmax(spatial + channel, dim=1)
         fused = weights[:, 0] * left + weights[:, 1] * right
         correction = self.residual(torch.cat((fused, difference, product), dim=1))
         return fused + correction
@@ -178,8 +177,7 @@ class DualViewMedNeXt(ConnectomicsModel):
     def _encode(self, image: torch.Tensor) -> List[torch.Tensor]:
         if image.ndim != 5 or image.shape[1] != 2:
             raise ValueError(
-                "DualViewMedNeXt expects registered [B,2,Z,Y,X] input; "
-                f"got {tuple(image.shape)}"
+                f"DualViewMedNeXt expects registered [B,2,Z,Y,X] input; got {tuple(image.shape)}"
             )
         left, right = image[:, 0:1], image[:, 1:2]
 

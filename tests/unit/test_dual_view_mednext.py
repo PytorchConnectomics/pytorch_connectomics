@@ -101,4 +101,3 @@ def test_dual_view_model_rejects_nonpaired_input():
         assert "[B,2,Z,Y,X]" in str(exc)
     else:
         raise AssertionError("expected non-paired input to be rejected")
-

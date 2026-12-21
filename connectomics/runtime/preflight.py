@@ -15,8 +15,9 @@ from ..data.processing.build import (
     count_predicted_label_transform_channels,
     count_stacked_label_transform_channels,
 )
+from ..inference.output import SUPPORTED_SAVE_BACKENDS
 from ..models.architectures.registry import get_architecture_info
-from ..utils.channel_slices import infer_min_required_channels
+from ..utils.channel_slices import infer_min_required_channels, resolve_channel_indices
 from ..utils.model_outputs import (
     get_inference_channel_activations,
     get_inference_select_channel,
@@ -137,9 +138,7 @@ def validate_runtime_coherence(cfg) -> None:
                     required_output_channels.append((path, min_channels))
 
     if not model_heads and predicted_label_channels:
-        required_output_channels.append(
-            ("data.label_transform.targets", predicted_label_channels)
-        )
+        required_output_channels.append(("data.label_transform.targets", predicted_label_channels))
 
     if model_heads:
         for head_name, head_cfg in model_heads.items():
@@ -272,6 +271,20 @@ def validate_runtime_coherence(cfg) -> None:
         select_channel,
         path="inference.model.select_channel",
     )
+    _validate_inference_save_backend(
+        cfg,
+        output_channels=(
+            tta_available_channels
+            if select_channel is None
+            else len(
+                resolve_channel_indices(
+                    select_channel,
+                    num_channels=tta_available_channels,
+                    context="inference.model.select_channel",
+                )
+            )
+        ),
+    )
 
     if required_output_channels:
         required_max = max(req for _, req in required_output_channels)
@@ -305,14 +318,15 @@ def validate_runtime_coherence(cfg) -> None:
         valid_modes = {"post_save", "streaming"}
         if mode not in valid_modes:
             raise ValueError(
-                f"decoding.affinity_qc.mode must be one of {sorted(valid_modes)}, " f"got {mode!r}."
+                f"decoding.affinity_qc.mode must be one of {sorted(valid_modes)}, got {mode!r}."
             )
         if mode == "streaming":
-            strategy = getattr(getattr(cfg, "inference", None), "strategy", "")
+            execution_cfg = getattr(getattr(cfg, "inference", None), "execution", None)
+            strategy = getattr(execution_cfg, "strategy", "")
             if strategy != "chunked":
                 raise ValueError(
                     "decoding.affinity_qc.mode='streaming' requires "
-                    f"inference.strategy='chunked' (got {strategy!r}). Switch to "
+                    f"inference.execution.strategy='chunked' (got {strategy!r}). Switch to "
                     "post_save mode or enable chunked inference."
                 )
             image_path = getattr(qc_cfg, "image_path", "") or ""
@@ -324,7 +338,113 @@ def validate_runtime_coherence(cfg) -> None:
                 )
 
     _validate_volume_crop(cfg)
+    _validate_volumetric_split(cfg)
     _validate_cosine_horizon(cfg)
+
+
+def _validate_inference_save_backend(cfg, *, output_channels: int) -> None:
+    """Reject an ``inference.save_backend`` the raw-prediction writer cannot persist.
+
+    ``write_outputs`` only runs after inference finishes, so an unsupported backend
+    would otherwise discard a completed prediction right before decoding.
+    """
+    inference_cfg = getattr(cfg, "inference", None)
+    chunking = getattr(inference_cfg, "chunking", None)
+    if inference_cfg is not None and chunking is not None and chunking.store_uri:
+        if not chunking.enabled and inference_cfg.execution.strategy != "chunked":
+            raise ValueError("Bucket CC requires chunked inference.")
+        if chunking.output_mode != "decoded" or not chunking.source_revision:
+            raise ValueError("Bucket CC requires output_mode=decoded and source_revision.")
+        if inference_cfg.load_tta_path or cfg.decoding.load_prediction_path:
+            raise ValueError("Bucket CC cannot replay local predictions.")
+    if inference_cfg is None or not getattr(inference_cfg, "save_results", False):
+        return
+    backend = str(getattr(inference_cfg, "save_backend", "h5")).lower()
+    execution_cfg = getattr(inference_cfg, "execution", None)
+    strategy = str(getattr(execution_cfg, "strategy", "whole_volume")).lower()
+    chunking_cfg = getattr(inference_cfg, "chunking", None)
+    if strategy == "chunked" or bool(getattr(chunking_cfg, "enabled", False)):
+        # Chunked inference streams its own output; its HDF5-only rule is owned by
+        # inference.chunk_grid.validate_chunked_output_format.
+        return
+    if backend not in SUPPORTED_SAVE_BACKENDS:
+        raise ValueError(
+            "Cross-section validation failed: inference.save_backend="
+            f"{backend!r} is not supported for saving raw predictions "
+            f"(inference.save_results=true). Supported: {list(SUPPORTED_SAVE_BACKENDS)}."
+        )
+    if backend == "png" and output_channels > 1:
+        raise ValueError(
+            "Cross-section validation failed: inference.save_backend='png' writes one "
+            f"2D image per Z slice and cannot store the {output_channels}-channel "
+            "prediction; use 'h5' or select a single channel."
+        )
+
+
+def _validate_volumetric_split(cfg) -> None:
+    """Validate ``data.split_enabled`` ranges, backend compatibility, and crop conflicts."""
+    data_cfg = getattr(cfg, "data", None)
+    if data_cfg is None or not bool(getattr(data_cfg, "split_enabled", False)):
+        return
+
+    train_cfg = getattr(data_cfg, "train", None)
+    val_cfg = getattr(data_cfg, "val", None)
+    dataset_type = (
+        getattr(train_cfg, "dataset_type", None)
+        or getattr(val_cfg, "dataset_type", None)
+        or "volume"
+    )
+    dataset_type_name = str(dataset_type).lower()
+    if dataset_type_name in {"filename", "tile"}:
+        raise ValueError(
+            "Cross-section validation failed: data.split_enabled=True is not supported "
+            f"for dataset_type={dataset_type_name!r}. Use a volume dataset or disable "
+            "data.split_enabled."
+        )
+
+    if getattr(val_cfg, "image", None):
+        return  # Explicit validation volume overrides automatic split
+
+    for split_name, split_cfg in (("train", train_cfg), ("val", val_cfg)):
+        if getattr(split_cfg, "crop", None) is not None:
+            raise ValueError(
+                f"Cross-section validation failed: data.split_enabled=True cannot be "
+                f"combined with data.{split_name}.crop."
+            )
+
+    axis = int(getattr(data_cfg, "split_axis", 0))
+    if axis not in (0, 1, 2):
+        raise ValueError(
+            f"Cross-section validation failed: data.split_axis must be 0, 1, or 2; got {axis}."
+        )
+
+    train_range = [float(v) for v in (getattr(data_cfg, "split_train_range", None) or [])]
+    val_range = [float(v) for v in (getattr(data_cfg, "split_val_range", None) or [])]
+    for name, rng in (("data.split_train_range", train_range), ("data.split_val_range", val_range)):
+        if len(rng) != 2 or not (0.0 <= rng[0] < rng[1] <= 1.0):
+            raise ValueError(
+                f"Cross-section validation failed: {name} must be [start, end] with "
+                f"0.0 <= start < end <= 1.0; got {rng}."
+            )
+    if max(train_range[0], val_range[0]) < min(train_range[1], val_range[1]):
+        raise ValueError(
+            "Cross-section validation failed: data.split_train_range "
+            f"{train_range} overlaps data.split_val_range {val_range}."
+        )
+
+    from ..data.datasets.split import normalize_numpy_pad_mode
+
+    normalize_numpy_pad_mode(str(getattr(data_cfg, "split_pad_mode", "reflect")))
+
+    data_transform = getattr(data_cfg, "data_transform", None)
+    if data_transform is not None:
+        train_tr = list(getattr(data_transform, "train_transpose", None) or [])
+        val_tr = list(getattr(data_transform, "val_transpose", None) or [])
+        if train_tr != val_tr:
+            raise ValueError(
+                "Cross-section validation failed: data.split_enabled=True requires "
+                f"matching train_transpose ({train_tr}) and val_transpose ({val_tr})."
+            )
 
 
 def _validate_volume_crop(cfg) -> None:
@@ -341,16 +461,11 @@ def _validate_volume_crop(cfg) -> None:
     patch_size = [int(v) for v in getattr(data_cfg.dataloader, "patch_size", []) or []]
     if not patch_size:
         return
-    raw_context = [int(v) for v in (getattr(data_cfg.dataloader, "target_context", None) or [])]
-    ndim = len(patch_size)
-    if len(raw_context) == 2 * ndim:
-        context = [raw_context[i] + raw_context[ndim + i] for i in range(ndim)]
-    elif len(raw_context) == ndim:
-        context = raw_context
-    else:
-        context = [0] * ndim
-    read_size = [patch_size[i] + context[i] for i in range(ndim)]
+    from ..training.lightning.patch_geometry import _read_patch_size, _read_stride
 
+    ndim = len(patch_size)
+    transforms = data_cfg.data_transform
+    permutations = {"train": transforms.train_transpose, "val": transforms.val_transpose}
     for split in ("train", "val", "test"):
         split_cfg = getattr(data_cfg, split, None)
         crop = getattr(split_cfg, "crop", None) if split_cfg is not None else None
@@ -363,20 +478,25 @@ def _validate_volume_crop(cfg) -> None:
                 f"{2 * ndim} values (start, stop per axis) for a {ndim}-D "
                 f"patch_size {patch_size}; got {values}."
             )
+        patch = _read_patch_size(cfg)
+        stride = _read_stride(cfg)
+        logical = [(p - 1) * step + 1 for p, step in zip(patch, stride)]
+        axes = list(permutations.get(split) or range(ndim))
+        if sorted(axes) != list(range(ndim)):
+            raise ValueError(f"Invalid {split}_transpose for {ndim} crop axes: {axes}")
         for axis in range(ndim):
+            need = logical[axes.index(axis)]
             start, stop = values[2 * axis], values[2 * axis + 1]
             if start < 0 or stop <= start:
                 raise ValueError(
                     f"Cross-section validation failed: data.{split}.crop axis {axis} "
                     f"must satisfy 0 <= start < stop; got ({start}, {stop})."
                 )
-            if stop - start < read_size[axis]:
+            if stop - start < need:
                 raise ValueError(
                     f"Cross-section validation failed: data.{split}.crop axis {axis} "
                     f"spans {stop - start} voxels but the read patch needs "
-                    f"{read_size[axis]} (patch_size {patch_size[axis]} + target_context "
-                    f"{context[axis]}). A smaller crop is silently reflect-padded back "
-                    "up, so the model would train on filler."
+                    f"{need} including target_context, read scale and stride."
                 )
 
 
@@ -465,8 +585,8 @@ def preflight_check(cfg) -> list:
 
             if estimated_gb > available_gb * 0.8:
                 issues.append(
-                    "WARNING: Estimated memory ({estimated:.1f}GB) may exceed available "
-                    "({available:.1f}GB)".format(estimated=estimated_gb, available=available_gb)
+                    f"WARNING: Estimated memory ({estimated_gb:.1f}GB) may exceed available "
+                    f"({available_gb:.1f}GB)"
                 )
                 issues.append("   Tip: Consider reducing batch_size or patch_size")
         except Exception:

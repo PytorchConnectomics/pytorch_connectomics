@@ -51,7 +51,11 @@ def test_semantic_candidates_from_measurements(kind, radius, shaft, expected):
 def test_thick_short_blob_is_not_dendrite(kind, length, expected):
     assert (
         classify_semantic_candidate(
-            kind, 0.3, 0, axon_max_radius_um=0.15, dendrite_min_radius_um=0.2,
+            kind,
+            0.3,
+            0,
+            axon_max_radius_um=0.15,
+            dendrite_min_radius_um=0.2,
             skeleton_length_um=length,
         )
         == expected
@@ -74,8 +78,13 @@ def test_thick_short_blob_is_not_dendrite(kind, length, expected):
 def test_short_and_small_axon_calls_are_unclassified(kind, radius, shaft, length, volume, expected):
     assert (
         classify_semantic_candidate(
-            kind, radius, shaft, axon_max_radius_um=0.15, dendrite_min_radius_um=0.2,
-            skeleton_length_um=length, volume_um3=volume,
+            kind,
+            radius,
+            shaft,
+            axon_max_radius_um=0.15,
+            dendrite_min_radius_um=0.2,
+            skeleton_length_um=length,
+            volume_um3=volume,
         )
         == expected
     )
@@ -101,7 +110,11 @@ def _end(z, y, x, shape="tapered"):
         ("unclassified", [_end(5, 5, 5)], ("unknown", None)),
         # Segmentation evidence: a spur or a border end is explained for any class;
         # a swollen tip (terminal) only for an axon.
-        ("axon", [{**_end(5, 5, 5), "spur": True}, {**_end(9, 9, 9), "at_border": True}], ("complete", 0)),
+        (
+            "axon",
+            [{**_end(5, 5, 5), "spur": True}, {**_end(9, 9, 9), "at_border": True}],
+            ("complete", 0),
+        ),
         ("axon", [{**_end(5, 5, 5), "terminal": True}], ("complete", 0)),
         ("dendrite", [{**_end(5, 5, 5), "at_border": True}], ("complete", 0)),
         ("dendrite", [{**_end(5, 5, 5), "terminal": True}], ("false_split", 1)),

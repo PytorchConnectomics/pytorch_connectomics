@@ -5,6 +5,7 @@ acting as the "Z" axis where slab-level outliers manifest. The mask layout is
 ``(X, Y, Z) uint8`` with 0=drop, 1=keep, consumed by
 ``decoding.affinity_mask_path``.
 """
+
 from __future__ import annotations
 
 import logging
@@ -14,6 +15,8 @@ from dataclasses import dataclass, field
 from typing import Any, Optional
 
 import numpy as np
+
+from ...utils.config_access import cfg_get
 
 logger = logging.getLogger(__name__)
 
@@ -48,12 +51,12 @@ class AffinityQCReport:
     sampled_voxels: int
     total_voxels: int
     g_mean: np.ndarray  # (C,)
-    g_std: np.ndarray   # (C,)
-    g_min: np.ndarray   # (C,)
-    g_max: np.ndarray   # (C,)
-    z_idx: np.ndarray   # (S,) for post-save, (Z,) for streaming
-    means: np.ndarray   # (S, C) for post-save, (Z, C) for streaming
-    stds: np.ndarray    # (S, C) for post-save, (Z, C) for streaming
+    g_std: np.ndarray  # (C,)
+    g_min: np.ndarray  # (C,)
+    g_max: np.ndarray  # (C,)
+    z_idx: np.ndarray  # (S,) for post-save, (Z,) for streaming
+    means: np.ndarray  # (S, C) for post-save, (Z, C) for streaming
+    stds: np.ndarray  # (S, C) for post-save, (Z, C) for streaming
     border_rows: list = field(default_factory=list)
 
 
@@ -66,27 +69,25 @@ class AffinityQCAccumulator:
     `k_edge` rules as :func:`scan_prediction`.
     """
 
-    def __init__(self, channel_count: int, z_extent: int, params: "AffinityQCParams"):
+    def __init__(self, channel_count: int, z_extent: int, params: AffinityQCParams):
         C, Z = int(channel_count), int(z_extent)
         if C <= 0 or Z <= 0:
             raise ValueError(f"AffinityQCAccumulator: bad shape C={C} Z={Z}")
         self.C = C
         self.Z = Z
         self.params = params
-        self._sum = np.zeros((Z, C), dtype=np.float64)
-        self._sq = np.zeros((Z, C), dtype=np.float64)
-        self._mn = np.full((Z, C), np.inf, dtype=np.float32)
-        self._mx = np.full((Z, C), -np.inf, dtype=np.float32)
-        self._n = np.zeros(Z, dtype=np.int64)
+        self._sum: np.ndarray = np.zeros((Z, C), dtype=np.float64)
+        self._sq: np.ndarray = np.zeros((Z, C), dtype=np.float64)
+        self._mn: np.ndarray = np.full((Z, C), np.inf, dtype=np.float32)
+        self._mx: np.ndarray = np.full((Z, C), -np.inf, dtype=np.float32)
+        self._n: np.ndarray = np.zeros(Z, dtype=np.int64)
         self._nan = 0
         self._inf = 0
 
     def update(self, slab: np.ndarray, *, z_offset: int, z_axis: int = -1) -> None:
         """Fold one chunk slab into the running per-Z streaming statistics."""
         if slab.ndim < 2 or slab.shape[0] != self.C:
-            raise ValueError(
-                f"slab.shape={slab.shape} incompatible with accumulator C={self.C}"
-            )
+            raise ValueError(f"slab.shape={slab.shape} incompatible with accumulator C={self.C}")
         # Normalize to (C, Zslab, rest) with Z as the second axis for the loop.
         if z_axis < 0:
             z_axis = slab.ndim + z_axis
@@ -99,9 +100,7 @@ class AffinityQCAccumulator:
         self._inf += int(np.isinf(slab).sum())
         Zslab = slab.shape[1]
         if z_offset < 0 or z_offset + Zslab > self.Z:
-            raise ValueError(
-                f"slab z_offset={z_offset} Zslab={Zslab} out of bounds for Z={self.Z}"
-            )
+            raise ValueError(f"slab z_offset={z_offset} Zslab={Zslab} out of bounds for Z={self.Z}")
         for i in range(Zslab):
             sl = slab[:, i].reshape(self.C, -1)
             zi = z_offset + i
@@ -111,7 +110,7 @@ class AffinityQCAccumulator:
             self._mx[zi] = np.maximum(self._mx[zi], sl.max(axis=1))
             self._n[zi] += sl.shape[1]
 
-    def finalize(self, *, img=None) -> "AffinityQCReport":
+    def finalize(self, *, img=None) -> AffinityQCReport:
         n = self._n
         if (n == 0).all():
             raise ValueError(
@@ -123,10 +122,10 @@ class AffinityQCAccumulator:
             raise ValueError(
                 f"AffinityQCAccumulator.finalize: {missing} Z slices were never updated"
             )
-        means_raw = (self._sum / n[:, None]).astype(np.float32)        # (Z, C)
+        means_raw = (self._sum / n[:, None]).astype(np.float32)  # (Z, C)
         var_raw = self._sq / n[:, None] - (self._sum / n[:, None]) ** 2
         stds_raw = np.sqrt(np.maximum(var_raw, 0)).astype(np.float32)  # (Z, C)
-        z_idx_raw = np.arange(self.Z, dtype=np.int64)
+        z_idx_raw: np.ndarray = np.arange(self.Z, dtype=np.int64)
         z_stride = self.params.z_stride
         ke = self.params.k_edge
         sampled = means_raw[::z_stride]
@@ -220,14 +219,20 @@ def _per_z_scan(pred, z_stride: int) -> dict:
             g_n += sl.shape[1]
         del block
     return {
-        "z_idx": z_idx, "means": means, "stds": stds,
-        "g_sum": g_sum, "g_sq": g_sq, "g_min": g_min, "g_max": g_max,
-        "g_n": g_n, "nan": nan_count, "inf": inf_count,
+        "z_idx": z_idx,
+        "means": means,
+        "stds": stds,
+        "g_sum": g_sum,
+        "g_sq": g_sq,
+        "g_min": g_min,
+        "g_max": g_max,
+        "g_n": g_n,
+        "nan": nan_count,
+        "inf": inf_count,
     }
 
 
-def _refine_z_cuts(pred, interior_mean: np.ndarray,
-                   refine_window: int, drift_thresh: float):
+def _refine_z_cuts(pred, interior_mean: np.ndarray, refine_window: int, drift_thresh: float):
     C = pred.shape[0]
     Z = pred.shape[-1]
     cutoff = interior_mean - drift_thresh
@@ -240,8 +245,7 @@ def _refine_z_cuts(pred, interior_mean: np.ndarray,
         # extra h5 calls are negligible vs holding (C, X, Y, refine_window)
         # widened to float32 in RAM.
         for z in range(head_end):
-            m = np.asarray(pred[..., z]).astype(np.float32, copy=False) \
-                .reshape(C, -1).mean(axis=1)
+            m = np.asarray(pred[..., z]).astype(np.float32, copy=False).reshape(C, -1).mean(axis=1)
             ok = bool((m >= cutoff).all())
             head_rows.append((z, m.copy(), ok))
             if ok and low_z == head_end:
@@ -253,8 +257,7 @@ def _refine_z_cuts(pred, interior_mean: np.ndarray,
     if tail_start < Z:
         last_ok = -1
         for z in range(tail_start, Z):
-            m = np.asarray(pred[..., z]).astype(np.float32, copy=False) \
-                .reshape(C, -1).mean(axis=1)
+            m = np.asarray(pred[..., z]).astype(np.float32, copy=False).reshape(C, -1).mean(axis=1)
             ok = bool((m >= cutoff).all())
             tail_rows.append((z, m.copy(), ok))
             if ok:
@@ -315,19 +318,17 @@ def scan_prediction(
     axis is treated as Z. ``img`` is array-like ``(X, Y, Z[, 1])`` or
     ``None`` to skip the XY-border check.
     """
-    C = pred.shape[0]
-    Z = pred.shape[-1]
     total = int(np.prod(pred.shape[1:]))
 
     scan = _per_z_scan(pred, params.z_stride)
     g_n = max(scan["g_n"], 1)
     g_mean = scan["g_sum"] / g_n
-    g_var = scan["g_sq"] / g_n - g_mean ** 2
+    g_var = scan["g_sq"] / g_n - g_mean**2
     g_std = np.sqrt(np.maximum(g_var, 0))
 
     means = scan["means"]
     if len(means) > 2 * params.k_edge + 1:
-        interior = means[params.k_edge:-params.k_edge]
+        interior = means[params.k_edge : -params.k_edge]
     else:
         interior = means
     interior_mean = interior.mean(axis=0)
@@ -448,9 +449,11 @@ def build_affinity_mask(
 
     img = zarr.open(img_path, mode="r")
     if img.ndim == 4:
+
         def read_block(z0: int, z1: int) -> np.ndarray:
             return np.asarray(img[:, :, z0:z1, 0])
     elif img.ndim == 3:
+
         def read_block(z0: int, z1: int) -> np.ndarray:
             return np.asarray(img[:, :, z0:z1])
     else:
@@ -458,9 +461,7 @@ def build_affinity_mask(
 
     X, Y, Z = img.shape[:3]
     if not (0 <= low_z <= high_z <= Z):
-        raise ValueError(
-            f"invalid z range [{low_z}, {high_z}) for Z={Z}"
-        )
+        raise ValueError(f"invalid z range [{low_z}, {high_z}) for Z={Z}")
 
     border = np.zeros((X, Y), dtype=bool)
     if border_width > 0:
@@ -505,7 +506,10 @@ def build_affinity_mask(
             n_total += int(block.size)
     logger.info(
         "Built affinity mask %s in %.1fs (kept %d/%d voxels, %.4f%%)",
-        out_path, time.time() - t0, n_keep, n_total,
+        out_path,
+        time.time() - t0,
+        n_keep,
+        n_total,
         100.0 * n_keep / max(n_total, 1),
     )
 
@@ -546,7 +550,6 @@ def apply_affinity_mask_from_spec(predictions: np.ndarray, spec: dict) -> tuple[
     if not (0 <= low_z <= high_z <= Z):
         raise ValueError(f"invalid z range [{low_z}, {high_z}) for Z={Z}")
 
-    n_total_pred = int(predictions.size)
     n_zero_voxels = 0  # counts in mask-volume coords (X*Y*Z), not predictions
 
     # Z-gate: contiguous slice writes.
@@ -561,26 +564,26 @@ def apply_affinity_mask_from_spec(predictions: np.ndarray, spec: dict) -> tuple[
     if border_width > 0 and bg_thresh > 0 and image_path and high_z > low_z:
         bw = border_width
         if bw * 2 > X or bw * 2 > Y:
-            raise ValueError(
-                f"border_width={bw} too large for shape (X={X}, Y={Y})"
-            )
+            raise ValueError(f"border_width={bw} too large for shape (X={X}, Y={Y})")
         import zarr
 
         img = zarr.open(image_path, mode="r")
         if img.ndim == 4:
+
             def read_strip(xs: slice, ys: slice) -> np.ndarray:
                 return np.asarray(img[xs, ys, low_z:high_z, 0])
         elif img.ndim == 3:
+
             def read_strip(xs: slice, ys: slice) -> np.ndarray:
                 return np.asarray(img[xs, ys, low_z:high_z])
         else:
             raise ValueError(f"image must be 3D or 4D, got shape {img.shape}")
 
         strips = [
-            (slice(0, bw), slice(None, None)),                       # left X edge
-            (slice(X - bw, X), slice(None, None)),                   # right X edge
-            (slice(bw, X - bw), slice(0, bw)),                       # left Y edge (no corner dup)
-            (slice(bw, X - bw), slice(Y - bw, Y)),                   # right Y edge (no corner dup)
+            (slice(0, bw), slice(None, None)),  # left X edge
+            (slice(X - bw, X), slice(None, None)),  # right X edge
+            (slice(bw, X - bw), slice(0, bw)),  # left Y edge (no corner dup)
+            (slice(bw, X - bw), slice(Y - bw, Y)),  # right Y edge (no corner dup)
         ]
         for sx, sy in strips:
             img_strip = read_strip(sx, sy)
@@ -596,18 +599,10 @@ def apply_affinity_mask_from_spec(predictions: np.ndarray, spec: dict) -> tuple[
     return n_zero_voxels, X * Y * Z
 
 
-def _cfg_get(cfg: Any, name: str, default: Any = None) -> Any:
-    if cfg is None:
-        return default
-    if isinstance(cfg, dict):
-        return cfg.get(name, default)
-    return getattr(cfg, name, default)
-
-
 def _resolve_save_root(cfg: Any) -> str:
-    decoding_cfg = _cfg_get(cfg, "decoding")
-    inference_cfg = _cfg_get(cfg, "inference")
-    root = _cfg_get(decoding_cfg, "save_path", "") or _cfg_get(inference_cfg, "save_path", "")
+    decoding_cfg = cfg_get(cfg, "decoding")
+    inference_cfg = cfg_get(cfg, "inference")
+    root = cfg_get(decoding_cfg, "save_path", "") or cfg_get(inference_cfg, "save_path", "")
     if not root:
         raise ValueError(
             "affinity_qc: cannot auto-resolve mask_path/report_path because both "
@@ -617,10 +612,10 @@ def _resolve_save_root(cfg: Any) -> str:
     return root
 
 
-def _resolve_qc_paths(cfg: Any, qc_cfg: Any) -> tuple[str, str]:
-    image_path = _cfg_get(qc_cfg, "image_path", "") or ""
-    mask_path = _cfg_get(qc_cfg, "mask_path", "") or ""
-    report_path = _cfg_get(qc_cfg, "report_path", "") or ""
+def _resolve_qc_paths(cfg: Any, qc_cfg: Any) -> tuple[str, str, str]:
+    image_path = cfg_get(qc_cfg, "image_path", "") or ""
+    mask_path = cfg_get(qc_cfg, "mask_path", "") or ""
+    report_path = cfg_get(qc_cfg, "report_path", "") or ""
     if not mask_path or not report_path:
         save_root = _resolve_save_root(cfg)
         mask_path = mask_path or os.path.join(save_root, "affinity_mask.h5")
@@ -628,15 +623,15 @@ def _resolve_qc_paths(cfg: Any, qc_cfg: Any) -> tuple[str, str]:
     return image_path, mask_path, report_path
 
 
-def _params_from_cfg(qc_cfg: Any) -> "AffinityQCParams":
+def _params_from_cfg(qc_cfg: Any) -> AffinityQCParams:
     return AffinityQCParams(
-        z_stride=int(_cfg_get(qc_cfg, "z_stride", 10)),
-        k_edge=int(_cfg_get(qc_cfg, "k_edge", 20)),
-        refine_window=int(_cfg_get(qc_cfg, "refine_window", 30)),
-        drift_thresh=float(_cfg_get(qc_cfg, "drift_thresh", 0.05)),
-        border_width=int(_cfg_get(qc_cfg, "border_width", 32)),
-        bg_thresh=int(_cfg_get(qc_cfg, "bg_thresh", 30)),
-        n_z_border=int(_cfg_get(qc_cfg, "n_z_border", 8)),
+        z_stride=int(cfg_get(qc_cfg, "z_stride", 10)),
+        k_edge=int(cfg_get(qc_cfg, "k_edge", 20)),
+        refine_window=int(cfg_get(qc_cfg, "refine_window", 30)),
+        drift_thresh=float(cfg_get(qc_cfg, "drift_thresh", 0.05)),
+        border_width=int(cfg_get(qc_cfg, "border_width", 32)),
+        bg_thresh=int(cfg_get(qc_cfg, "bg_thresh", 30)),
+        n_z_border=int(cfg_get(qc_cfg, "n_z_border", 8)),
     )
 
 
@@ -653,33 +648,33 @@ def begin_streaming_qc(
     *,
     channel_count: int,
     z_extent: int,
-) -> Optional["AffinityQCAccumulator"]:
+) -> Optional[AffinityQCAccumulator]:
     """Return a fresh accumulator if ``affinity_qc`` is enabled in streaming mode.
 
     Callers in the chunked inference path instantiate this before iterating
     chunks, then call ``acc.update(slab, z_offset=...)`` per slab, then
     :func:`finish_streaming_qc` to materialize the mask and report.
     """
-    decoding_cfg = _cfg_get(cfg, "decoding")
-    qc_cfg = _cfg_get(decoding_cfg, "affinity_qc")
-    if not _cfg_get(qc_cfg, "enabled", False):
+    decoding_cfg = cfg_get(cfg, "decoding")
+    qc_cfg = cfg_get(decoding_cfg, "affinity_qc")
+    if not cfg_get(qc_cfg, "enabled", False):
         return None
-    if _cfg_get(qc_cfg, "mode", "post_save") != "streaming":
+    if cfg_get(qc_cfg, "mode", "post_save") != "streaming":
         return None
-    if _cfg_get(decoding_cfg, "affinity_mask_path", "") or "":
+    if cfg_get(decoding_cfg, "affinity_mask_path", "") or "":
         return None
     return AffinityQCAccumulator(channel_count, z_extent, _params_from_cfg(qc_cfg))
 
 
 def finish_streaming_qc(
     cfg: Any,
-    accumulator: "AffinityQCAccumulator",
+    accumulator: AffinityQCAccumulator,
     *,
     pred_desc: str = "(streaming chunked inference)",
 ) -> str:
     """Finalize a streaming accumulator, write mask+report, wire ``affinity_mask_path``."""
-    decoding_cfg = _cfg_get(cfg, "decoding")
-    qc_cfg = _cfg_get(decoding_cfg, "affinity_qc")
+    decoding_cfg = cfg_get(cfg, "decoding")
+    qc_cfg = cfg_get(decoding_cfg, "affinity_qc")
     image_path, mask_path, report_path = _resolve_qc_paths(cfg, qc_cfg)
     if not image_path:
         raise ValueError(
@@ -696,20 +691,30 @@ def finish_streaming_qc(
     report = accumulator.finalize(img=img)
     os.makedirs(os.path.dirname(report_path) or ".", exist_ok=True)
     with open(report_path, "w", encoding="utf-8") as f:
-        f.write(render_markdown_report(
-            report, params,
-            pred_desc=pred_desc, img_desc=img_desc,
-            mask_path=mask_path, image_path=image_path,
-        ))
+        f.write(
+            render_markdown_report(
+                report,
+                params,
+                pred_desc=pred_desc,
+                img_desc=img_desc,
+                mask_path=mask_path,
+                image_path=image_path,
+            )
+        )
     logger.info(
         "Streaming affinity QC: low_z=%d high_z=%d → %s",
-        report.low_z, report.high_z, report_path,
+        report.low_z,
+        report.high_z,
+        report_path,
     )
 
     build_affinity_mask(
-        image_path, mask_path,
-        low_z=report.low_z, high_z=report.high_z,
-        bg_thresh=params.bg_thresh, border_width=params.border_width,
+        image_path,
+        mask_path,
+        low_z=report.low_z,
+        high_z=report.high_z,
+        bg_thresh=params.bg_thresh,
+        border_width=params.border_width,
     )
 
     _wire_mask_path(decoding_cfg, mask_path)
@@ -723,16 +728,16 @@ def run_affinity_qc(cfg: Any, predictions: np.ndarray) -> Optional[str]:
     ``cfg.decoding.affinity_mask_path = mask_path`` so the downstream mask
     application picks it up. Returns the mask path or None if disabled.
     """
-    decoding_cfg = _cfg_get(cfg, "decoding")
-    qc_cfg = _cfg_get(decoding_cfg, "affinity_qc")
-    if not _cfg_get(qc_cfg, "enabled", False):
+    decoding_cfg = cfg_get(cfg, "decoding")
+    qc_cfg = cfg_get(decoding_cfg, "affinity_qc")
+    if not cfg_get(qc_cfg, "enabled", False):
         return None
-    mode = _cfg_get(qc_cfg, "mode", "post_save")
+    mode = cfg_get(qc_cfg, "mode", "post_save")
     if mode == "streaming":
         # The chunked inference path is responsible for running this in-band.
         # If it ran, affinity_mask_path was already wired; if it didn't fire
         # (e.g. decode-only re-run), we silently fall back to post_save below.
-        existing = _cfg_get(decoding_cfg, "affinity_mask_path", "") or ""
+        existing = cfg_get(decoding_cfg, "affinity_mask_path", "") or ""
         if existing:
             return existing
         logger.info(
@@ -741,8 +746,7 @@ def run_affinity_qc(cfg: Any, predictions: np.ndarray) -> Optional[str]:
         )
     if predictions.ndim != 4:
         raise ValueError(
-            "affinity_qc requires 4D predictions (C, *spatial); "
-            f"got shape {predictions.shape}"
+            f"affinity_qc requires 4D predictions (C, *spatial); got shape {predictions.shape}"
         )
 
     params = _params_from_cfg(qc_cfg)
@@ -762,14 +766,21 @@ def run_affinity_qc(cfg: Any, predictions: np.ndarray) -> Optional[str]:
 
     os.makedirs(os.path.dirname(report_path) or ".", exist_ok=True)
     with open(report_path, "w", encoding="utf-8") as f:
-        f.write(render_markdown_report(
-            report, params,
-            pred_desc=pred_desc, img_desc=img_desc,
-            mask_path=mask_path, image_path=image_path,
-        ))
+        f.write(
+            render_markdown_report(
+                report,
+                params,
+                pred_desc=pred_desc,
+                img_desc=img_desc,
+                mask_path=mask_path,
+                image_path=image_path,
+            )
+        )
     logger.info(
         "Affinity QC: low_z=%d high_z=%d → wrote %s",
-        report.low_z, report.high_z, report_path,
+        report.low_z,
+        report.high_z,
+        report_path,
     )
 
     if not image_path:
@@ -779,8 +790,7 @@ def run_affinity_qc(cfg: Any, predictions: np.ndarray) -> Optional[str]:
         C, X, Y, Z = predictions.shape
         if not (0 <= report.low_z <= report.high_z <= Z):
             raise ValueError(
-                f"affinity_qc: invalid z range [{report.low_z}, {report.high_z}) "
-                f"for Z={Z}"
+                f"affinity_qc: invalid z range [{report.low_z}, {report.high_z}) for Z={Z}"
             )
         import h5py
 
@@ -800,13 +810,16 @@ def run_affinity_qc(cfg: Any, predictions: np.ndarray) -> Optional[str]:
             ds.attrs["bg_thresh"] = params.bg_thresh
             ds.attrs["axis_order"] = "XYZ"
             keep_z = np.zeros(Z, dtype=np.uint8)
-            keep_z[report.low_z:report.high_z] = 1
+            keep_z[report.low_z : report.high_z] = 1
             ds[...] = np.broadcast_to(keep_z, (X, Y, Z)).copy()
     else:
         build_affinity_mask(
-            image_path, mask_path,
-            low_z=report.low_z, high_z=report.high_z,
-            bg_thresh=params.bg_thresh, border_width=params.border_width,
+            image_path,
+            mask_path,
+            low_z=report.low_z,
+            high_z=report.high_z,
+            bg_thresh=params.bg_thresh,
+            border_width=params.border_width,
         )
 
     _wire_mask_path(decoding_cfg, mask_path)

@@ -5,6 +5,7 @@ from __future__ import annotations
 import warnings
 from typing import Optional, Tuple
 
+import cc3d
 import fastremap
 import numpy as np
 from scipy import ndimage
@@ -68,6 +69,7 @@ def compute_edt(
                 "Fast edt library not available. Using scipy.ndimage (slower). "
                 "Install edt for 10-50x speedup: pip install edt",
                 UserWarning,
+                stacklevel=2,
             )
 
         if anisotropy is not None:
@@ -222,7 +224,7 @@ def _affinity_foreground_mask(hard_aff: np.ndarray, edge_offset: int) -> np.ndar
     # `.any(axis=0)` already covers the edge-source side (whichever channel holds
     # the edge value at voxel v is included in the OR). Only the destination side
     # needs an extra OR per axis.
-    fg = hard_aff[:3].any(axis=0)
+    fg = np.asarray(hard_aff[:3].any(axis=0))
     if edge_offset == 0:
         fg[1:X, :, :] |= hard_aff[0, : X - 1, :, :]
         fg[:, 1:Y, :] |= hard_aff[1, :, : Y - 1, :]
@@ -232,6 +234,27 @@ def _affinity_foreground_mask(hard_aff: np.ndarray, edge_offset: int) -> np.ndar
         fg[:, : Y - 1, :] |= hard_aff[1, :, 1:Y, :]
         fg[:, :, : Z - 1] |= hard_aff[2, :, :, 1:Z]
     return fg
+
+
+def connected_components_affinity_graph(hard_aff: np.ndarray, edge_offset: int) -> np.ndarray:
+    """Preserve thresholded edges without JIT using cc3d's six-neighbor bit graph."""
+    if edge_offset not in (0, 1):
+        raise ValueError(f"edge_offset must be 0 or 1, got {edge_offset}")
+    graph: np.ndarray = np.zeros(hard_aff.shape[1:], dtype=np.uint8)
+    if not graph.size:
+        return graph
+    # Each axis has a forward bit and a backward bit. Set both endpoints
+    # of each in-bounds edge, regardless of which endpoint stored the edge.
+    for axis in range(3):
+        view = np.moveaxis(graph, axis, 0)
+        values = np.moveaxis(hard_aff[axis], axis, 0)
+        edges = values[1:] if edge_offset else values[:-1]
+        np.bitwise_or(view[:-1], 1 << (2 * axis), out=view[:-1], where=edges)
+        np.bitwise_or(view[1:], 2 << (2 * axis), out=view[1:], where=edges)
+    labels = np.ascontiguousarray(cc3d.color_connectivity_graph(graph, connectivity=6))
+    labels *= _affinity_foreground_mask(hard_aff, edge_offset)
+    labels, _ = fastremap.renumber(labels, preserve_zero=True, in_place=True)
+    return labels
 
 
 @jit(nopython=True, parallel=True, cache=True)
@@ -321,6 +344,36 @@ def _propagate_affinity_sweep(seg, hard_aff, edge_offset):
     return changes
 
 
+@jit(nopython=True, parallel=True, cache=True)
+def _foreground_slab_offsets(fg):
+    """``offsets[i]`` = number of foreground voxels in ``fg[:i]``; ``offsets[-1]`` = total."""
+    X = fg.shape[0]
+    offsets = np.zeros(X + 1, dtype=np.int64)
+    for i in prange(X):
+        count = 0
+        for j in range(fg.shape[1]):
+            for k in range(fg.shape[2]):
+                if fg[i, j, k]:
+                    count += 1
+        offsets[i + 1] = count
+    for i in range(X):
+        offsets[i + 1] += offsets[i]
+    return offsets
+
+
+@jit(nopython=True, parallel=True, cache=True)
+def _fill_scan_order_labels(fg, slab_offsets, seg):
+    for i in prange(fg.shape[0]):
+        label = slab_offsets[i]
+        for j in range(fg.shape[1]):
+            for k in range(fg.shape[2]):
+                if fg[i, j, k]:
+                    label += 1
+                    seg[i, j, k] = label
+                else:
+                    seg[i, j, k] = 0
+
+
 def connected_components_affinity_3d_numba_parallel(
     hard_aff: np.ndarray, edge_offset: int = 0, max_iters: int = 256
 ) -> np.ndarray:
@@ -347,16 +400,14 @@ def connected_components_affinity_3d_numba_parallel(
     if not fg.any():
         return np.zeros((X, Y, Z), dtype=np.uint32)
 
-    fg_flat = fg.reshape(-1)
-    # cumsum max equals the foreground voxel count, not the total voxel count.
-    fg_count = int(fg_flat.sum(dtype=np.uint64))
-    label_dtype = np.uint32 if fg_count < (1 << 32) else np.uint64
-    # Scan-order labels via cumsum + mask-multiply (mirrors the cupy backend);
-    # avoids the np.arange + boolean-scatter scratch.
-    labels_flat = np.cumsum(fg_flat, dtype=label_dtype)
-    labels_flat *= fg_flat
-    seg = labels_flat.reshape((X, Y, Z))
-    del fg, fg_flat
+    # Scan-order labels (the k-th foreground voxel gets label k). The label max equals
+    # the foreground count, not the voxel count. A single-threaded cumsum over a
+    # 12-gigavoxel volume cost 12 of a 45 minute decode, so count and fill per X slab.
+    slab_offsets = _foreground_slab_offsets(fg)
+    label_dtype = np.uint32 if int(slab_offsets[-1]) < (1 << 32) else np.uint64
+    seg = np.empty((X, Y, Z), dtype=label_dtype)
+    _fill_scan_order_labels(fg, slab_offsets, seg)
+    del fg
 
     converged = False
     for _ in range(max_iters):
@@ -364,10 +415,10 @@ def connected_components_affinity_3d_numba_parallel(
             converged = True
             break
     if not converged:
-        warnings.warn(
-            f"connected_components_affinity_3d_numba_parallel: did not converge in "
-            f"{max_iters} sweeps; result may be incorrect for unusually long components.",
-            RuntimeWarning,
+        raise RuntimeError(
+            "connected_components_affinity_3d_numba_parallel: did not converge in "
+            f"{max_iters} sweeps; use decode_affinity_cc backend='slab' or 'numba_serial' "
+            "(max_iters is not configurable through decode_affinity_cc)."
         )
 
     seg, _ = fastremap.renumber(seg, preserve_zero=True, in_place=True)
@@ -609,10 +660,10 @@ def connected_components_affinity_3d_cupy(
             break
 
     if not converged:
-        warnings.warn(
-            f"connected_components_affinity_3d_cupy: did not converge in "
-            f"{max_iters} sweeps; result may be incorrect for unusually long components.",
-            RuntimeWarning,
+        raise RuntimeError(
+            "connected_components_affinity_3d_cupy: did not converge in "
+            f"{max_iters} sweeps; use decode_affinity_cc backend='slab' or 'numba_serial' "
+            "(max_iters is not configurable through decode_affinity_cc)."
         )
 
     # Skip cp.unique (O(V log V) sort + V-sized inverse). Transfer sparse

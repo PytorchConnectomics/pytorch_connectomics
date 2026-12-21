@@ -2,6 +2,7 @@
 Profile dataloader performance to identify bottlenecks.
 """
 
+import argparse
 import sys
 import time
 from pathlib import Path
@@ -110,8 +111,8 @@ def profile_dataloader(config_path: str, num_batches: int = 10):
 
 
 if __name__ == "__main__":
-    config_path = "tutorials/mitoEM/common.yaml"
-    if len(sys.argv) > 1:
-        config_path = sys.argv[1]
-
-    profile_dataloader(config_path, num_batches=10)
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("config", nargs="?", default="tutorials/mitoEM/common.yaml")
+    parser.add_argument("--num-batches", type=int, default=10)
+    args = parser.parse_args()
+    profile_dataloader(args.config, num_batches=args.num_batches)

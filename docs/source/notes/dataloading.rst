@@ -79,14 +79,12 @@ more false positives). Configure rejection sampling under ``data.dataloader``:
     default:
       data:
         dataloader:
-          reject_sampling:
-            size_thres: 1000
-            p: 0.95
+          cached_sampling_foreground_threshold: 0.02
+          cached_sampling_max_attempts: 10
 
-The ``size_thres: 1000`` key-value pair means that if a random volume contains more than 1,000 non-background voxels, then
-the volume is considered as a foreground volume and is returned by the rejection sampling function. If it contains less
-than 1,000 voxels, the function will reject it with a probability ``p: 0.95`` and sample another volume. ``size_thres`` is
-set to -1 by default to disable the rejection sampling.
+A random training crop is kept when at least ``cached_sampling_foreground_threshold`` of its voxels are foreground
+(``label > 0``); otherwise another crop is drawn, up to ``cached_sampling_max_attempts`` times. The threshold is 0 by
+default, which disables the rejection sampling.
 
 **2 - Handling partially annotated data**
 

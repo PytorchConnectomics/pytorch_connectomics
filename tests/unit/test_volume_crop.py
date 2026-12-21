@@ -11,10 +11,8 @@ back up with filler.
 import numpy as np
 import pytest
 
-from connectomics.data.datasets.dataset_volume_cached import (
-    CachedVolumeDataset,
-    _parse_volume_crop,
-)
+from connectomics.data.datasets.dataset_volume_cached import CachedVolumeDataset
+from connectomics.data.datasets.split import parse_volume_crop
 
 
 def _volumes():
@@ -89,12 +87,12 @@ def test_crop_beyond_the_volume_raises(patched_read):
 )
 def test_malformed_crop_raises(crop, message):
     with pytest.raises(ValueError, match=message):
-        _parse_volume_crop(crop)
+        parse_volume_crop(crop)
 
 
 def test_parse_volume_crop_roundtrip():
-    assert _parse_volume_crop([13, 137, 38, 162, 38, 162]) == ((13, 137), (38, 162), (38, 162))
-    assert _parse_volume_crop(None) is None
+    assert parse_volume_crop([13, 137, 38, 162, 38, 162]) == ((13, 137), (38, 162), (38, 162))
+    assert parse_volume_crop(None) is None
 
 
 def test_crop_releases_the_parent_array(patched_read):

@@ -7,6 +7,7 @@ import argparse
 import ast
 import re
 import sys
+import tomllib
 from pathlib import Path
 
 AGENTS_MAX_BYTES = 4500
@@ -169,20 +170,10 @@ def check_cli_entrypoints_and_registries(repo: Path) -> list[str]:
     pyproject = repo / "pyproject.toml"
     agents_text = (repo / "AGENTS.md").read_text(encoding="utf-8")
 
-    # Parse [project.scripts] without requiring tomllib (Py3.9+ compatible).
     if pyproject.is_file():
-        in_scripts = False
-        for line in pyproject.read_text(encoding="utf-8").splitlines():
-            stripped = line.strip()
-            if stripped.startswith("["):
-                in_scripts = stripped == "[project.scripts]"
-                continue
-            if not in_scripts or not stripped or stripped.startswith("#"):
-                continue
-            m = re.match(r'^([A-Za-z0-9_-]+)\s*=\s*"([^"]+):([^"]+)"$', stripped)
-            if not m:
-                continue
-            cli_name, module_path, func_name = m.groups()
+        scripts = tomllib.loads(pyproject.read_text(encoding="utf-8"))["project"]["scripts"]
+        for cli_name, target in scripts.items():
+            module_path, func_name = target.split(":", 1)
             if f"`{cli_name}`" not in agents_text:
                 errors.append(f"AGENTS.md missing console script `{cli_name}` from pyproject.toml")
             mod_file = repo / Path(*module_path.split(".")).with_suffix(".py")
@@ -279,6 +270,36 @@ def check_import_boundaries(repo: Path) -> list[str]:
     return errors
 
 
+def check_checkpoint_dsl_contract(repo: Path) -> list[str]:
+    """Keep the documented checkpoint commands and actions executable."""
+    package = repo / "connectomics/error_correction/checkpoint"
+    doc = (repo / "docs/segmentation_checkpoint_dsl.md").read_text(encoding="utf-8")
+    tree = ast.parse((package / "cli.py").read_text(encoding="utf-8"))
+    commands = {
+        call.args[0].value
+        for call in ast.walk(tree)
+        if isinstance(call, ast.Call)
+        and isinstance(call.func, ast.Attribute)
+        and call.func.attr == "add_parser"
+        and call.args
+        and isinstance(call.args[0], ast.Constant)
+    }
+    errors = []
+    for name in ("describe", "plan", "apply", "verify", "run"):
+        if name not in commands or f"`{name}`" not in doc:
+            errors.append(f"Missing checkpoint command {name} in CLI or DSL documentation")
+    schema = (package / "schema.py").read_text(encoding="utf-8")
+    for action in (
+        "split_by_anchor",
+        "consolidate_same_anchor",
+        "forbid_merge",
+        "rebuild_local_rag",
+    ):
+        if action in doc and action not in schema:
+            errors.append(f"Missing documented checkpoint action {action} in schema")
+    return errors
+
+
 def run_checks(repo: Path) -> list[str]:
     errors: list[str] = []
     errors.extend(check_steering_budgets(repo))
@@ -286,6 +307,7 @@ def run_checks(repo: Path) -> list[str]:
     errors.extend(check_package_ownership_and_prompts(repo))
     errors.extend(check_cli_entrypoints_and_registries(repo))
     errors.extend(check_import_boundaries(repo))
+    errors.extend(check_checkpoint_dsl_contract(repo))
     return errors
 
 

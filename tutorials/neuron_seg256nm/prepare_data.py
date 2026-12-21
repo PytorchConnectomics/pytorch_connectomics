@@ -24,6 +24,7 @@ per cube with 0 as background. A cube with under 90% non-zero image voxels, or u
 
 All arrays, shapes and offsets are zyx.
 """
+
 import argparse
 import json
 import os
@@ -77,9 +78,9 @@ def crop_stats(sec):
     (y0, x0), (y1, x1) = nz.min(0), nz.max(0) + 1
     cy, cx = (y0 + y1) // 2, (x0 + x1) // 2
     h, w = min(512, (y1 - y0) // 2), min(512, (x1 - x0) // 2)
-    c = sec[cy - h:cy + h, cx - w:cx + w]
+    c = sec[cy - h : cy + h, cx - w : cx + w]
     p = np.percentile(c, [1, 50, 99])
-    return dict(p1=float(p[0]), p50=float(p[1]), p99=float(p[2]), std=float(c.std()))
+    return {"p1": float(p[0]), "p50": float(p[1]), "p99": float(p[2]), "std": float(c.std())}
 
 
 def cmd_clahe(a):
@@ -93,23 +94,41 @@ def cmd_clahe(a):
     tmp = a.dst + ".part"
     zeros_changed = 0
     with h5py.File(tmp, "w") as f, Pool(a.cpus) as pool:
-        out = f.create_dataset("main", src.shape, np.uint8, chunks=src.chunks or True,
-                               compression="gzip", compression_opts=4)
+        out = f.create_dataset(
+            "main",
+            src.shape,
+            np.uint8,
+            chunks=src.chunks or True,
+            compression="gzip",
+            compression_opts=4,
+        )
         out.attrs["source"] = os.path.abspath(a.src)
-        out.attrs["contrast"] = (f"per z-section: non-zero pixels stretched from percentiles {a.pct[0]}, {a.pct[1]} "
-                                 f"to 1..255, cv2 CLAHE clipLimit {a.clip}, tiles of about {a.tile} px; zeros kept")
+        out.attrs["contrast"] = (
+            f"per z-section: non-zero pixels stretched from percentiles {a.pct[0]}, {a.pct[1]} "
+            f"to 1..255, cv2 CLAHE clipLimit {a.clip}, tiles of about {a.tile} px; zeros kept"
+        )
         for i, (z0, slab) in enumerate(pool.imap(_clahe_slab, jobs)):
-            out[z0:z0 + len(slab)] = slab
+            out[z0 : z0 + len(slab)] = slab
             if i % 10 == 0:
                 print(f"clahe {os.path.basename(a.src)} z {z0 + len(slab)}/{nz}", flush=True)
     os.replace(tmp, a.dst)
     # Verify: same shape, the zero mask is unchanged on sampled sections, contrast before/after.
-    dst, report = dset(a.dst), dict(src=a.src, dst=a.dst, shape=list(src.shape), clip=a.clip, tile=a.tile,
-                                    pct=list(a.pct), sections=[])
+    dst, report = (
+        dset(a.dst),
+        {
+            "src": a.src,
+            "dst": a.dst,
+            "shape": list(src.shape),
+            "clip": a.clip,
+            "tile": a.tile,
+            "pct": list(a.pct),
+            "sections": [],
+        },
+    )
     for z in sorted({nz // 8, nz // 4, nz // 2, 3 * nz // 4, 7 * nz // 8}):
         s, d = src[z], dst[z]
         zeros_changed += int(((s == 0) != (d == 0)).sum())
-        report["sections"].append(dict(z=int(z), before=crop_stats(s), after=crop_stats(d)))
+        report["sections"].append({"z": int(z), "before": crop_stats(s), "after": crop_stats(d)})
     report["zero_mask_changed_pixels_on_sampled_sections"] = zeros_changed
     with open(a.dst[:-3] + ".json", "w") as f:
         json.dump(report, f, indent=1)
@@ -158,17 +177,24 @@ def cmd_cubes(a):
     off = np.array([int(v) for v in a.offset.split(",")])
     bbox = seg.attrs.get("crop_bbox_yx_inclusive")
     if bbox is not None and (int(bbox[0]), int(bbox[2])) != (int(off[1]), int(off[2])):
-        raise SystemExit(f"--offset {off.tolist()} disagrees with the label file's crop_bbox_yx_inclusive {bbox}")
+        raise SystemExit(
+            f"--offset {off.tolist()} disagrees with the label file's crop_bbox_yx_inclusive {bbox}"
+        )
     if a.split:
         with open(a.split) as f:
             sp = json.load(f)
         if sp["offset"] != off.tolist():
-            raise SystemExit(f"--offset {off.tolist()} differs from {a.split} offset {sp['offset']}")
+            raise SystemExit(
+                f"--offset {off.tolist()} differs from {a.split} offset {sp['offset']}"
+            )
         starts = [(t["name"].split("_", 1)[1], np.array(t["start_image"])) for t in sp["train"]]
         if any(t["size"] != [CUBE] * 3 for t in sp["train"]):
             raise SystemExit(f"{a.split}: cubes are not {CUBE}^3")
     elif a.starts:
-        starts = [(t.split(":")[0], np.array([int(v) for v in t.split(":")[1].split(",")])) for t in a.starts]
+        starts = [
+            (t.split(":")[0], np.array([int(v) for v in t.split(":")[1].split(",")]))
+            for t in a.starts
+        ]
     else:
         lo = np.maximum(off, 0)
         hi = np.minimum(np.array(seg.shape) + off, np.array(im.shape))
@@ -181,17 +207,27 @@ def cmd_cubes(a):
         sl_seg = tuple(slice(int(s - o), int(s - o) + CUBE) for s, o in zip(st, off))
         img, lab = im[sl_im], seg[sl_seg]
         if img.shape != (CUBE,) * 3 or lab.shape != (CUBE,) * 3:
-            raise SystemExit(f"{name}: cube at {st.tolist()} leaves a volume ({img.shape}, {lab.shape})")
+            raise SystemExit(
+                f"{name}: cube at {st.tolist()} leaves a volume ({img.shape}, {lab.shape})"
+            )
         ids, inv = np.unique(lab, return_inverse=True)
         out = inv.reshape(lab.shape).astype(np.uint32)
         if ids[0] != 0:
             out += 1
-        row = dict(name=name, start_image=[int(v) for v in st], size=[CUBE] * 3, n_labels=int((ids != 0).sum()),
-                   seg_nonzero=float((out > 0).mean()), image_nonzero=float((img > 0).mean()),
-                   image_std=float(img.std()))
+        row = {
+            "name": name,
+            "start_image": [int(v) for v in st],
+            "size": [CUBE] * 3,
+            "n_labels": int((ids != 0).sum()),
+            "seg_nonzero": float((out > 0).mean()),
+            "image_nonzero": float((img > 0).mean()),
+            "image_std": float(img.std()),
+        }
         for suffix, arr in (("img", img), ("seg", out)):
             with h5py.File(os.path.join(a.out, f"{name}_{suffix}.h5"), "w") as f:
-                f.create_dataset("main", data=arr, chunks=(32, 32, 32), compression="gzip", compression_opts=4)
+                f.create_dataset(
+                    "main", data=arr, chunks=(32, 32, 32), compression="gzip", compression_opts=4
+                )
         if tag == "ctr":
             overlay_png(os.path.join(a.out, f"{name}_overlay.png"), img, out)
         if row["seg_nonzero"] < a.min_seg or row["image_nonzero"] < MIN_NONZERO:
@@ -199,12 +235,26 @@ def cmd_cubes(a):
         rows.append(row)
         print(row, flush=True)
     with open(os.path.join(a.out, f"cubes_{a.name}.json"), "w") as f:
-        json.dump(dict(name=a.name, image=os.path.abspath(a.image), seg=os.path.abspath(a.seg),
-                       seg_attrs={k: str(seg.attrs[k]) for k in ("gt_version", "source") if k in seg.attrs},
-                       image_attrs={k: str(v) for k, v in im.attrs.items()},
-                       convention="zyx; image index = seg index + offset", offset=off.tolist(),
-                       positions_from=a.split or ("--starts" if a.starts else "quarter points of the shared region"),
-                       min_seg=a.min_seg, cubes=rows), f, indent=1)
+        json.dump(
+            {
+                "name": a.name,
+                "image": os.path.abspath(a.image),
+                "seg": os.path.abspath(a.seg),
+                "seg_attrs": {
+                    k: str(seg.attrs[k]) for k in ("gt_version", "source") if k in seg.attrs
+                },
+                "image_attrs": {k: str(v) for k, v in im.attrs.items()},
+                "convention": "zyx; image index = seg index + offset",
+                "offset": off.tolist(),
+                "positions_from": (
+                    a.split or ("--starts" if a.starts else "quarter points of the shared region")
+                ),
+                "min_seg": a.min_seg,
+                "cubes": rows,
+            },
+            f,
+            indent=1,
+        )
     if bad:
         raise SystemExit(f"image under {MIN_NONZERO} or labels under {a.min_seg} non-zero: {bad}")
 
@@ -227,7 +277,9 @@ def main():
     c.add_argument("--offset", required=True, help="z,y,x with image index = seg index + offset")
     c.add_argument("--split", help="JSON of an earlier cut; reuse its cube positions")
     c.add_argument("--starts", nargs="+", help="explicit cubes, tag:z,y,x in image index")
-    c.add_argument("--min-seg", type=float, default=MIN_NONZERO, help="least non-zero label fraction per cube")
+    c.add_argument(
+        "--min-seg", type=float, default=MIN_NONZERO, help="least non-zero label fraction per cube"
+    )
     c.add_argument("--out", required=True)
     c.set_defaults(fn=cmd_cubes)
     a = p.parse_args()

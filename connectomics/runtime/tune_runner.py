@@ -17,18 +17,67 @@ from ..decoding.tuning.optuna_tuner import (
     OptunaDecodingTuner,
     _expand_tuning_paths,
     _print_best_params_yaml,
-    _resolve_best_params_file,
-    _resolve_existing_best_params_file,
-    _resolve_tuning_prediction_files,
 )
-from .checkpoint_dispatch import get_checkpoint_test_output_dir
-from .output_naming import (
+from ..utils.output_naming import (
+    _stem_from_image_path,
     intermediate_prediction_cache_suffix,
     resolve_dataset_volume_stems,
+    tuning_best_params_filename,
     tuning_best_params_filename_candidates,
+    tuning_study_db_filename,
 )
+from .checkpoint_dispatch import get_checkpoint_test_output_dir
 
 logger = logging.getLogger(__name__)
+
+# Decode step that replays the postprocessing a tuning trial applies after its decoder.
+_TUNED_POSTPROCESSING_STEP = "remove_small_instances"
+
+
+def _resolve_tuning_prediction_files(
+    cfg,
+    predictions_dir: Path,
+    cache_suffix: str,
+) -> tuple[list[str], list[str]]:
+    """Resolve cached prediction files for the current tune dataset only."""
+    tune_image_pattern = getattr(getattr(cfg.data, "val", None), "image", None)
+    if tune_image_pattern is None:
+        raise ValueError("Missing data.val.image in configuration")
+
+    image_files = _expand_tuning_paths(tune_image_pattern, field_name="data.val.image")
+    if not image_files:
+        raise FileNotFoundError(f"No image files found matching pattern: {tune_image_pattern}")
+
+    # Per-volume layout: <predictions_dir>/<volume_stem>/<cache_suffix>
+    expected_files = [
+        predictions_dir / _stem_from_image_path(str(path)) / cache_suffix for path in image_files
+    ]
+    existing_files = [str(path) for path in expected_files if path.exists()]
+    return existing_files, [str(path) for path in expected_files]
+
+
+def _resolve_best_params_file(
+    cfg: Any,
+    output_dir: Path,
+    *,
+    checkpoint_path: str | Path | None = None,
+) -> Path:
+    """Return the primary best-params path for the current tuning context."""
+    return output_dir / tuning_best_params_filename(cfg, checkpoint_path=checkpoint_path)
+
+
+def _resolve_existing_best_params_file(
+    cfg: Any,
+    output_dir: Path,
+    *,
+    checkpoint_path: str | Path | None = None,
+) -> Path | None:
+    """Return the first matching best-params file, preferring the current exact name."""
+    for candidate in tuning_best_params_filename_candidates(cfg, checkpoint_path=checkpoint_path):
+        candidate_path = output_dir / candidate
+        if candidate_path.exists():
+            return candidate_path
+    return None
 
 
 def _distributed_barrier_rank() -> int | None:
@@ -98,7 +147,17 @@ def _resolve_first_complete_tuning_prediction_cache(
     cfg,
     prediction_dirs: list[Path],
     cache_suffix: str,
+    *,
+    checkpoint_path: str | Path | None = None,
 ) -> tuple[Path | None, list[str], list[str]]:
+    import h5py
+
+    from ..inference.output import resolve_configured_storage_dtype
+    from ..utils.provenance import CacheVerifier
+    from .cache_resolver import is_valid_hdf5_prediction_file
+
+    expected_raw_dtype = resolve_configured_storage_dtype(cfg)
+    verifier = CacheVerifier(cfg, checkpoint_path=checkpoint_path, mode="tune")
     expected_from_first_dir: list[str] = []
     for idx, predictions_dir in enumerate(prediction_dirs):
         pred_files, expected_pred_files = _resolve_tuning_prediction_files(
@@ -109,7 +168,24 @@ def _resolve_first_complete_tuning_prediction_cache(
         if idx == 0:
             expected_from_first_dir = expected_pred_files
         if len(pred_files) == len(expected_pred_files):
-            return predictions_dir, pred_files, expected_pred_files
+            compatible = True
+            for pred_file in pred_files:
+                pred_path = Path(pred_file)
+                if (
+                    pred_path.exists()
+                    and pred_path.stat().st_size > 0
+                    and h5py.is_hdf5(str(pred_path))
+                    and not is_valid_hdf5_prediction_file(
+                        pred_path, expected_dtype=expected_raw_dtype
+                    )
+                ):
+                    compatible = False
+                    break
+                if not verifier.accepts(pred_path, final=False):
+                    compatible = False
+                    break
+            if compatible:
+                return predictions_dir, pred_files, expected_pred_files
     return None, [], expected_from_first_dir
 
 
@@ -326,6 +402,7 @@ def run_tuning(model, trainer_or_factory, cfg, checkpoint_path=None):
         cfg,
         prediction_search_dirs,
         cache_suffix,
+        checkpoint_path=prediction_checkpoint_path,
     )
 
     distributed_inference_rank: int | None = None
@@ -336,8 +413,7 @@ def run_tuning(model, trainer_or_factory, cfg, checkpoint_path=None):
             else "inference result cache"
         )
         logger.info(
-            "Found %d existing %s file(s) for the current tune dataset in %s - "
-            "skipping inference.",
+            "Found %d existing %s file(s) for the current tune dataset in %s - skipping inference.",
             len(pred_files),
             cache_kind,
             cache_dir,
@@ -360,7 +436,8 @@ def run_tuning(model, trainer_or_factory, cfg, checkpoint_path=None):
         datamodule = create_datamodule(cfg, mode="tune")
 
         logger.info("Using intermediate-only cache generation (decoding/evaluation disabled)")
-        trainer = trainer_or_factory() if callable(trainer_or_factory) else trainer_or_factory
+        from .test_context import PredictionReplayModule
+
         with temporary_tuning_inference_overrides(
             cfg,
             getattr(model, "cfg", None),
@@ -369,7 +446,17 @@ def run_tuning(model, trainer_or_factory, cfg, checkpoint_path=None):
         ) as cache_suffix:
             model._tune_mode = True
             try:
-                results = trainer.test(model, datamodule=datamodule, ckpt_path=checkpoint_path)
+                if isinstance(model, PredictionReplayModule):
+                    # No network to run: the test step finds the cached predictions
+                    # or says why it cannot. Same loop as test mode, no Trainer.
+                    from .test_runner import run_prediction_replay
+
+                    results = run_prediction_replay(model, datamodule)
+                else:
+                    trainer = (
+                        trainer_or_factory() if callable(trainer_or_factory) else trainer_or_factory
+                    )
+                    results = trainer.test(model, datamodule=datamodule, ckpt_path=checkpoint_path)
             finally:
                 model._tune_mode = False
 
@@ -409,7 +496,12 @@ def run_tuning(model, trainer_or_factory, cfg, checkpoint_path=None):
 
     all_predictions = []
     for pred_file in pred_files:
-        cache_key = Path(pred_file).name.removesuffix(cache_suffix)
+        pred_path = Path(pred_file)
+        cache_key = (
+            pred_path.parent.name
+            if pred_path.name == cache_suffix
+            else pred_path.name.removesuffix(cache_suffix)
+        )
         cached = in_memory_cache.get(cache_key)
         if cached is not None:
             pred = cached
@@ -417,9 +509,14 @@ def run_tuning(model, trainer_or_factory, cfg, checkpoint_path=None):
         else:
             pred = read_volume(pred_file)
             source = "disk"
+        display_name = (
+            f"{pred_path.parent.name}/{pred_path.name}"
+            if pred_path.name == cache_suffix
+            else pred_path.name
+        )
         logger.info(
             "Loaded %s (%s): shape %s, dtype %s, range [%.4f, %.4f]",
-            Path(pred_file).name,
+            display_name,
             source,
             pred.shape,
             pred.dtype,
@@ -479,8 +576,7 @@ def run_tuning(model, trainer_or_factory, cfg, checkpoint_path=None):
 
     if len(all_predictions) != len(all_labels):
         raise ValueError(
-            f"Mismatch: {len(all_predictions)} prediction files vs "
-            f"{len(all_labels)} label files"
+            f"Mismatch: {len(all_predictions)} prediction files vs {len(all_labels)} label files"
         )
     if all_masks is not None and len(all_masks) != len(all_predictions):
         raise ValueError(
@@ -511,7 +607,10 @@ def run_tuning(model, trainer_or_factory, cfg, checkpoint_path=None):
         ground_truth=all_labels,
         mask=all_masks,
     )
-    tuner._prediction_checkpoint_path = prediction_checkpoint_path
+    tuner.best_params_path = best_params_file
+    tuner.study_db_path = output_dir / tuning_study_db_filename(
+        cfg, cfg.tune.study_name, checkpoint_path=prediction_checkpoint_path
+    )
 
     logger.info("[5/5] Running optimization study...")
     study = tuner.optimize()
@@ -567,7 +666,9 @@ def load_and_apply_best_params(cfg, checkpoint_path=None):
     decoding_function = best_params.get("decoding_function", None)
 
     if decoding_function is None:
-        warnings.warn("No decoding_function found in best_params, applying to first decoder")
+        warnings.warn(
+            "No decoding_function found in best_params, applying to first decoder", stacklevel=2
+        )
         decoder_idx = 0
     else:
         decoder_idx = None
@@ -597,6 +698,25 @@ def load_and_apply_best_params(cfg, checkpoint_path=None):
                 decoder.kwargs[key] = value
 
         logger.info("Applied best parameters to decoding[%d]", decoder_idx)
+
+    postprocessing_params = best_params.get("postprocessing_params", None)
+    if postprocessing_params:
+        # A tuning trial scores remove_small_instances(decoded, **postprocessing_params),
+        # so the tuned decode is only reproduced with that call as the next step.
+        step = {
+            "name": _TUNED_POSTPROCESSING_STEP,
+            "kwargs": OmegaConf.to_container(postprocessing_params),
+        }
+        next_idx = decoder_idx + 1
+        next_step = decoding_steps[next_idx] if next_idx < len(decoding_steps) else None
+        next_name = (
+            next_step.get("name") if isinstance(next_step, dict) else getattr(next_step, "name", "")
+        )
+        if next_name == _TUNED_POSTPROCESSING_STEP:
+            decoding_steps[next_idx] = step
+        else:
+            decoding_steps.insert(next_idx, step)
+        logger.info("Applied best postprocessing parameters as decoding[%d]", next_idx)
 
     return cfg
 

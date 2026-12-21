@@ -25,6 +25,12 @@ Usage:
 
 import logging
 
+# Register MONAI builders and native RSUNet models.
+from . import (
+    monai_models,
+    rsunet,  # noqa: F401
+)
+
 # Import base model
 from .base import ConnectomicsModel
 
@@ -38,25 +44,19 @@ from .registry import (
     unregister_architecture,
 )
 
-# Import MONAI models to trigger registration
-try:
-    from . import monai_models  # noqa: F401
-
-    _MONAI_AVAILABLE = True
-except ImportError:
-    _MONAI_AVAILABLE = False
+_MONAI_AVAILABLE = monai_models.MONAI_AVAILABLE
 
 # Import MedNeXt models to trigger registration
 try:
-    from . import dual_view_mednext  # noqa: F401
-    from . import mednext_models  # noqa: F401
+    from . import (
+        dual_view_mednext,  # noqa: F401
+        mednext_models,  # noqa: F401
+    )
 
     _MEDNEXT_AVAILABLE = True
 except ImportError:
     _MEDNEXT_AVAILABLE = False
 
-# Import RSUNet models (always available - pure PyTorch)
-from . import rsunet  # noqa: F401
 
 # Import nnUNet models to trigger registration
 try:

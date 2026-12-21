@@ -7,17 +7,17 @@ import pytest
 import yaml
 
 from connectomics.config import load_config
-from connectomics.decoding.error_correction.artifacts import (
+from connectomics.error_correction.artifacts import (
     load_frozen_merge_roots,
     sha256_file,
 )
-from connectomics.decoding.error_correction.postprocess import correct_block
-from connectomics.decoding.error_correction.sizes import (
+from connectomics.error_correction.postprocess import correct_block
+from connectomics.error_correction.sizes import (
     SIZE_DTYPE,
     aggregate_size_files,
     load_size_inventory,
 )
-from connectomics.decoding.error_correction.workflow import (
+from connectomics.error_correction.workflow import (
     ErrorCorrectionConfig,
     stage_commands,
 )
@@ -148,7 +148,7 @@ def test_tutorial_params_are_inherited_and_fully_resolved():
     # No input may point outside what step 0 downloads or the pipeline writes.
     for key in ("segmentation", "affinity_chunks", "keep_mask", "nucleus_manifest", "size_glob"):
         value = correction["error_correction"][key]
-        assert "dev/zebrafinch" not in value, (key, value)
+        assert "dev/" not in value, (key, value)
     assert "params" not in abiss
     assert "${params" not in str(abiss)
     assert "${params" not in str(correction)
@@ -183,14 +183,14 @@ def test_nucleus_firewall_is_empty_without_a_manifest(tmp_path: Path):
     and there was no flag to disable it, so the shipped pipeline could not
     complete on the data it ships with.
     """
-    from connectomics.decoding.error_correction.morphology import load_nucleus_firewall
+    from connectomics.error_correction.morphology import load_nucleus_firewall
 
     assert load_nucleus_firewall(tmp_path / "nucleus_competition" / "manifest.json") == {}
 
 
 def test_nucleus_firewall_still_rejects_a_contentless_manifest(tmp_path: Path):
     """A manifest that exists but holds nothing means competition ran and failed."""
-    from connectomics.decoding.error_correction.morphology import load_nucleus_firewall
+    from connectomics.error_correction.morphology import load_nucleus_firewall
 
     manifest = tmp_path / "manifest.json"
     manifest.write_text(json.dumps({"schema": 1}))

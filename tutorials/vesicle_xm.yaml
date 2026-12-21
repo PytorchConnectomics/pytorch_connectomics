@@ -68,8 +68,6 @@ train:
 
   monitor:
     logging:
-      scalar:
-        loss_every_n_steps: 50
       images:
         log_every_n_epochs: 10
         max_images: 8
@@ -81,7 +79,7 @@ train:
 test:
   data:
     test:
-      path: "/path/to/vesicle/"
+      path: "/path/to/xiaomeng/vesicle/"
       # debugging 
       image: "im/Bouton_228_EM.tif"
       mask: "mask/Bouton_228_em_mask.tif"

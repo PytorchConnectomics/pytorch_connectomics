@@ -7,139 +7,88 @@ SimpleDataModule (wraps pre-built dataloaders).
 
 from __future__ import annotations
 
+import multiprocessing
 import os
-from typing import Any, Optional
+import random
+import sys
+from typing import Any, Dict, List, Optional
 
 import numpy as np
 import pytorch_lightning as pl
 import torch
-from monai.data import CacheDataset, Dataset
-from monai.transforms import Compose, Randomizable
+from lightning_fabric.utilities.rank_zero import rank_zero_only
+from lightning_fabric.utilities.seed import pl_worker_init_function
 from torch.utils.data import DataLoader, Sampler
 
+from connectomics.utils.monai_compat import CacheDataset, Compose, Dataset
+from connectomics.utils.monai_compat import set_rnd as monai_set_rnd
+from connectomics.utils.monai_compat import worker_init_fn as monai_worker_init_fn
 
-def _seed_monai_transform_tree(
-    transform: Any,
-    seed: int,
-    *,
-    _visited: Optional[set[int]] = None,
-) -> int:
-    """Deterministically seed all MONAI ``Randomizable`` nodes in a transform tree.
+from ...data.datasets.base import derive_sample_seed
 
-    Handles ``Compose``, ``OneOf``, ``SomeOf``, nested containers, sequences, and
-    wrapper transforms exposing ``.transforms``, ``.transform``, or
-    ``._inner_transform``.
 
-    Returns:
-        Number of ``Randomizable`` nodes seeded.
+def _pin_worker_threads() -> None:
+    """Prevent BLAS/OpenMP/PyTorch/Numba thread oversubscription inside DataLoader workers."""
+    # Env vars are read when the BLAS/OpenMP runtime loads, which already happened in
+    # the parent of a forked worker; they only matter for libraries imported later.
+    for env_var in (
+        "OMP_NUM_THREADS",
+        "MKL_NUM_THREADS",
+        "OPENBLAS_NUM_THREADS",
+        "NUMEXPR_NUM_THREADS",
+    ):
+        os.environ[env_var] = "1"
+    try:
+        from threadpoolctl import threadpool_limits
+
+        threadpool_limits(1)
+    except ImportError:
+        pass
+    try:
+        torch.set_num_threads(1)
+    except RuntimeError:
+        pass
+    numba_mod = sys.modules.get("numba")
+    if numba_mod is not None and hasattr(numba_mod, "set_num_threads"):
+        try:
+            numba_mod.set_num_threads(1)
+        except Exception:
+            pass
+    try:
+        import cv2
+
+        cv2.setNumThreads(0)
+        cv2.ocl.setUseOpenCL(False)
+    except Exception:
+        pass
+
+
+def connectomics_worker_init_fn(worker_id: int) -> None:
+    """Canonical DataLoader ``worker_init_fn`` for PyTorch Connectomics.
+
+    1. Pins worker BLAS/OpenMP/PyTorch/Numba thread pools to 1.
+    2. Seeds ``torch``, Python ``random``, and ``numpy`` per ``(base_seed, worker_id, rank)``
+       via Lightning's ``pl_worker_init_function`` using PyTorch's per-worker/per-epoch
+       ``worker_info.seed`` (``torch.initial_seed()``).
+    3. Seeds all MONAI ``Randomizable`` transforms on the worker's dataset via
+       ``monai.data.utils.worker_init_fn`` (and mixes global rank when ``rank != 0`` so
+       DDP ranks never duplicate augmentation streams).
     """
-    if transform is None:
-        return 0
+    _pin_worker_threads()
 
-    visited = _visited if _visited is not None else set()
-    obj_id = id(transform)
-    if obj_id in visited:
-        return 0
-    visited.add(obj_id)
-
-    seeded = 0
-    seed_seq = np.random.SeedSequence(int(seed) & 0xFFFFFFFFFFFFFFFF)
-
-    if isinstance(transform, (list, tuple)):
-        for item, child_seq in zip(transform, seed_seq.spawn(len(transform))):
-            child_seed = int(child_seq.generate_state(1, dtype=np.uint32)[0])
-            seeded += _seed_monai_transform_tree(item, child_seed, _visited=visited)
-        return seeded
-
-    if isinstance(transform, Randomizable):
-        node_seed = int(seed_seq.generate_state(1, dtype=np.uint32)[0])
-        transform.set_random_state(seed=node_seed)
-        seeded += 1
-
-    children: list[Any] = []
-    for attr in ("transforms", "transform", "_inner_transform"):
-        child = getattr(transform, attr, None)
-        if child is not None and child is not transform:
-            children.append(child)
-
-    if children:
-        for child, child_seq in zip(children, seed_seq.spawn(len(children))):
-            child_seed = int(child_seq.generate_state(1, dtype=np.uint32)[0])
-            seeded += _seed_monai_transform_tree(child, child_seed, _visited=visited)
-
-    return seeded
-
-
-def _seed_dataset_transforms(
-    dataset: Any,
-    seed: int,
-    *,
-    _visited: Optional[set[int]] = None,
-) -> int:
-    """Seed MONAI transform trees attached to a dataset or nested dataset wrappers."""
-    if dataset is None:
-        return 0
-
-    visited = _visited if _visited is not None else set()
-    obj_id = id(dataset)
-    if obj_id in visited:
-        return 0
-    visited.add(obj_id)
-
-    seed_seq = np.random.SeedSequence(int(seed) & 0xFFFFFFFFFFFFFFFF)
-    targets: list[tuple[str, Any]] = []
-
-    for attr in ("transforms", "transform"):
-        transform = getattr(dataset, attr, None)
-        if transform is not None:
-            targets.append(("transform", transform))
-
-    inner_dataset = getattr(dataset, "dataset", None)
-    if inner_dataset is not None and inner_dataset is not dataset:
-        targets.append(("dataset", inner_dataset))
-
-    inner_datasets = getattr(dataset, "datasets", None)
-    if isinstance(inner_datasets, (list, tuple)):
-        for sub_dataset in inner_datasets:
-            if sub_dataset is not None and sub_dataset is not dataset:
-                targets.append(("dataset", sub_dataset))
-
-    if not targets:
-        return 0
-
-    seeded = 0
-    for (kind, target), child_seq in zip(targets, seed_seq.spawn(len(targets))):
-        child_seed = int(child_seq.generate_state(1, dtype=np.uint32)[0])
-        if kind == "transform":
-            seeded += _seed_monai_transform_tree(target, child_seed, _visited=visited)
-        else:
-            seeded += _seed_dataset_transforms(target, child_seed, _visited=visited)
-    return seeded
-
-
-def _seed_dataloader_worker(worker_id: int) -> None:
-    """Seed worker RNGs and MONAI ``Randomizable`` transforms per DataLoader worker.
-
-    PyTorch seeds ``random``, ``numpy.random``, and ``torch`` per worker before
-    calling ``worker_init_fn``, and Lightning installs ``pl_worker_init_function``
-    only when ``worker_init_fn is None``. Neither seeds MONAI ``Randomizable``
-    transforms, whose private ``np.random.RandomState`` instances are otherwise
-    duplicated identically across forked workers.
-    """
     worker_info = torch.utils.data.get_worker_info()
-    if worker_info is None:
-        return
+    # Read worker_info.seed before pl_worker_init_function re-seeds torch.
+    worker_seed = int(worker_info.seed) if worker_info is not None else int(torch.initial_seed())
 
-    if int(os.environ.get("PL_SEED_WORKERS", 0)):
-        from lightning_fabric.utilities.seed import pl_worker_init_function
+    pl_worker_init_function(worker_id)
 
-        pl_worker_init_function(worker_id)
-
-    worker_seed = int(torch.initial_seed()) & 0xFFFFFFFFFFFFFFFF
-    monai_seed = int(
-        np.random.SeedSequence([worker_seed, int(worker_id)]).generate_state(1, dtype=np.uint32)[0]
-    )
-    _seed_dataset_transforms(worker_info.dataset, monai_seed)
+    if worker_info is not None:
+        monai_worker_init_fn(worker_id)
+        global_rank = int(getattr(rank_zero_only, "rank", 0) or 0)
+        if global_rank != 0:
+            ss = np.random.SeedSequence([worker_seed, int(worker_id), global_rank])
+            rank_seed = int(ss.generate_state(1, dtype=np.uint32)[0])
+            monai_set_rnd(worker_info.dataset, seed=rank_seed)
 
 
 class ConnectomicsDataModule(pl.LightningDataModule):
@@ -173,10 +122,10 @@ class ConnectomicsDataModule(pl.LightningDataModule):
 
     def __init__(
         self,
-        train_data_dicts: list[dict[str, Any]],
-        val_data_dicts: Optional[list[dict[str, Any]]] = None,
-        test_data_dicts: Optional[list[dict[str, Any]]] = None,
-        transforms: Optional[dict[str, Compose]] = None,
+        train_data_dicts: List[Dict[str, Any]],
+        val_data_dicts: Optional[List[Dict[str, Any]]] = None,
+        test_data_dicts: Optional[List[Dict[str, Any]]] = None,
+        transforms: Optional[Dict[str, Compose]] = None,
         dataset_type: str = "standard",
         batch_size: int = 1,
         num_workers: int = 0,
@@ -275,7 +224,7 @@ class ConnectomicsDataModule(pl.LightningDataModule):
                         "Distributed single-volume inference sharding requires exactly one "
                         "test sample replicated on every rank. Disable "
                         "inference.test_time_augmentation.distributed_sharding and "
-                        "inference.sliding_window.distributed_sharding, or use single-GPU "
+                        "inference.window.distributed_sharding, or use single-GPU "
                         "chunked raw inference, for multi-volume test datasets."
                     )
             else:
@@ -300,8 +249,8 @@ class ConnectomicsDataModule(pl.LightningDataModule):
             num_workers=self.num_workers,
             pin_memory=self.pin_memory,
             persistent_workers=(self.persistent_workers and self.num_workers > 0),
+            worker_init_fn=connectomics_worker_init_fn if self.num_workers > 0 else None,
             collate_fn=collate_fn,
-            worker_init_fn=_seed_dataloader_worker,
         )
 
 
@@ -333,17 +282,62 @@ class _IterNumDataset(torch.utils.data.Dataset):
     """Wraps a dataset to override __len__ with iter_num.
 
     Uses modulo indexing: when iter_num > len(dataset), indices wrap around
-    to the beginning of the underlying dataset.
+    to the beginning of the underlying dataset. Supports deterministic epoch
+    reseeding across both ephemeral and persistent DataLoader workers.
     """
 
     def __init__(self, dataset, iter_num: int):
         self.dataset = dataset
         self._len = iter_num
+        self.base_seed = 0
+        self.current_epoch = 0
+        self._init_shared_epoch_state(base_seed=0, epoch=0, active=False)
+
+    def _init_shared_epoch_state(self, *, base_seed: int, epoch: int, active: bool) -> None:
+        self._shared_base_seed = multiprocessing.Value("q", int(base_seed), lock=False)
+        self._shared_epoch = multiprocessing.Value("q", int(epoch), lock=False)
+        self._shared_reseed_active = multiprocessing.Value("b", 1 if active else 0, lock=False)
+
+    def __getstate__(self) -> Dict[str, Any]:
+        state = self.__dict__.copy()
+        state["_shared_base_seed_val"] = int(self._shared_base_seed.value)
+        state["_shared_epoch_val"] = int(self._shared_epoch.value)
+        state["_shared_reseed_active_val"] = bool(self._shared_reseed_active.value)
+        state.pop("_shared_base_seed", None)
+        state.pop("_shared_epoch", None)
+        state.pop("_shared_reseed_active", None)
+        return state
+
+    def __setstate__(self, state: Dict[str, Any]) -> None:
+        base_seed = int(state.pop("_shared_base_seed_val", state.get("base_seed", 0)))
+        epoch = int(state.pop("_shared_epoch_val", state.get("current_epoch", 0)))
+        active = bool(state.pop("_shared_reseed_active_val", False))
+        self.__dict__.update(state)
+        self._init_shared_epoch_state(base_seed=base_seed, epoch=epoch, active=active)
+
+    def set_epoch(self, epoch: int, base_seed: int = 0) -> None:
+        """Set epoch for deterministic validation reseeding (safe with persistent workers)."""
+        self.base_seed = int(base_seed)
+        self.current_epoch = int(epoch)
+        self._shared_base_seed.value = self.base_seed
+        self._shared_epoch.value = self.current_epoch
+        self._shared_reseed_active.value = 1
+        if hasattr(self.dataset, "set_epoch"):
+            self.dataset.set_epoch(self.current_epoch, self.base_seed)
 
     def __len__(self):
         return self._len
 
     def __getitem__(self, index):
+        if bool(self._shared_reseed_active.value) and not hasattr(self.dataset, "set_epoch"):
+            sample_seed = derive_sample_seed(
+                int(self._shared_base_seed.value),
+                int(self._shared_epoch.value),
+                index,
+            )
+            monai_set_rnd(self.dataset, seed=sample_seed)
+            random.seed(sample_seed)
+            np.random.seed(sample_seed % (2**32))
         return self.dataset[index % len(self.dataset)]
 
 
@@ -393,8 +387,8 @@ class DistributedEvaluationSampler(Sampler[int]):
 
 
 def collate_dict(
-    batch: list[dict[str, Any]],
-) -> dict[str, Any]:
+    batch: List[Dict[str, Any]],
+) -> Dict[str, Any]:
     """Stack dict-of-arrays batch into dict-of-tensors."""
     if not batch:
         return {}
@@ -411,8 +405,8 @@ def collate_dict(
 
 
 def collate_dict_list(
-    batch: list[dict[str, Any]],
-) -> dict[str, Any]:
+    batch: List[Dict[str, Any]],
+) -> Dict[str, Any]:
     """Preserve per-sample values as lists for variable-shape test volumes."""
     if not batch:
         return {}
@@ -433,4 +427,5 @@ __all__ = [
     "SimpleDataModule",
     "collate_dict",
     "collate_dict_list",
+    "connectomics_worker_init_fn",
 ]

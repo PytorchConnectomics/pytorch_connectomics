@@ -6,8 +6,9 @@ from dataclasses import is_dataclass
 from typing import Any, Dict, List, Optional
 
 import torch
-from monai.transforms import Compose, MapTransform
 from omegaconf import DictConfig, ListConfig, OmegaConf
+
+from connectomics.utils.monai_compat import Compose, MapTransform
 
 from .affinity import resolve_affinity_offsets_from_kwargs
 from .transforms import MultiTaskLabelTransformd
@@ -80,6 +81,7 @@ def _normalize_target_tasks(cfg: Dict[str, Any]) -> List[Any]:
 
 
 def _task_output_channels(task: Any) -> int:
+    name: str | None
     """Return how many stacked channels a normalized task contributes."""
     if isinstance(task, str):
         name = task
@@ -172,8 +174,10 @@ def count_predicted_label_transform_channels(cfg: Any = None, **kwargs: Any) -> 
 
     total = 0
     for task in tasks:
-        name = task if isinstance(task, str) else (
-            task.get("name") or task.get("task") or task.get("type")
+        name = (
+            task
+            if isinstance(task, str)
+            else (task.get("name") or task.get("task") or task.get("type"))
         )
         if name in NON_PREDICTED_TARGETS:
             continue

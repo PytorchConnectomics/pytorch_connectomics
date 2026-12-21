@@ -3,35 +3,30 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from typing import Any, Optional
+from typing import TYPE_CHECKING, Any, Optional
 
-import torch
+from .config_access import cfg_get
 
-
-def _cfg_value(cfg_obj: Any, key: str, default: Any = None) -> Any:
-    if cfg_obj is None:
-        return default
-    if isinstance(cfg_obj, Mapping):
-        return cfg_obj.get(key, default)
-    return getattr(cfg_obj, key, default)
+if TYPE_CHECKING:
+    import torch
 
 
 def _get_model_heads(cfg: Any) -> Mapping[str, Any]:
-    model_cfg = _cfg_value(cfg, "model", None)
-    model_heads = _cfg_value(model_cfg, "heads", None) or {}
+    model_cfg = cfg_get(cfg, "model", None)
+    model_heads = cfg_get(model_cfg, "heads", None) or {}
     return model_heads if isinstance(model_heads, Mapping) else {}
 
 
 def get_inference_model_config(cfg: Any) -> Any:
     """Return the inference-time model-output config node, if present."""
-    inference_cfg = _cfg_value(cfg, "inference", None)
-    return _cfg_value(inference_cfg, "model", None)
+    inference_cfg = cfg_get(cfg, "inference", None)
+    return cfg_get(inference_cfg, "model", None)
 
 
 def get_inference_model_value(cfg: Any, key: str, default: Any = None) -> Any:
     """Read a value from ``inference.model``."""
     model_cfg = get_inference_model_config(cfg)
-    return _cfg_value(model_cfg, key, default)
+    return cfg_get(model_cfg, key, default)
 
 
 def get_inference_select_channel(cfg: Any) -> Any:
@@ -54,7 +49,7 @@ def get_total_model_head_channels(cfg: Any) -> int:
     """Return the sum of configured named head channel counts."""
     total = 0
     for head_cfg in _get_model_heads(cfg).values():
-        total += int(_cfg_value(head_cfg, "out_channels", 0))
+        total += int(cfg_get(head_cfg, "out_channels", 0))
     return total
 
 
@@ -66,7 +61,7 @@ def resolve_output_head(
     allow_none: bool = True,
 ) -> Optional[str]:
     """Resolve the named output head requested explicitly or via config."""
-    model_cfg = _cfg_value(cfg, "model", None)
+    model_cfg = cfg_get(cfg, "model", None)
     model_heads = _get_model_heads(cfg)
     if not model_heads:
         return None
@@ -82,9 +77,9 @@ def resolve_output_head(
             )
         return requested_head
 
-    inference_cfg = _cfg_value(cfg, "inference", None)
-    inference_model_cfg = _cfg_value(inference_cfg, "model", None)
-    configured_head = _cfg_value(inference_model_cfg, "head", None)
+    inference_cfg = cfg_get(cfg, "inference", None)
+    inference_model_cfg = cfg_get(inference_cfg, "model", None)
+    configured_head = cfg_get(inference_model_cfg, "head", None)
     if configured_head is not None:
         if isinstance(configured_head, str) and "," in configured_head:
             # Merged-inference spec: not a single-head selection. Fall through
@@ -99,7 +94,7 @@ def resolve_output_head(
                 allow_none=allow_none,
             )
 
-    primary_head = _cfg_value(model_cfg, "primary_head", None)
+    primary_head = cfg_get(model_cfg, "primary_head", None)
     if primary_head is not None:
         if not isinstance(primary_head, str) or not primary_head.strip():
             raise ValueError(f"model.primary_head for {purpose} must be a non-empty string.")
@@ -153,9 +148,9 @@ def resolve_output_heads(
     if not model_heads:
         return []
 
-    inference_cfg = _cfg_value(cfg, "inference", None)
-    inference_model_cfg = _cfg_value(inference_cfg, "model", None)
-    configured_head = _cfg_value(inference_model_cfg, "head", None)
+    inference_cfg = cfg_get(cfg, "inference", None)
+    inference_model_cfg = cfg_get(inference_cfg, "model", None)
+    configured_head = cfg_get(inference_model_cfg, "head", None)
     if isinstance(configured_head, str) and "," in configured_head:
         names = [h.strip() for h in configured_head.split(",") if h.strip()]
         if not names:
@@ -194,12 +189,12 @@ def resolve_output_channels(
                     f"Requested output heads {missing} for {purpose} not in "
                     f"model.heads ({sorted(model_heads.keys())})."
                 )
-            return sum(int(_cfg_value(model_heads[n], "out_channels", 0)) for n in names)
+            return sum(int(cfg_get(model_heads[n], "out_channels", 0)) for n in names)
 
         if requested_head is None:
             merged = resolve_output_heads(cfg, purpose=purpose)
             if len(merged) > 1:
-                return sum(int(_cfg_value(model_heads[n], "out_channels", 0)) for n in merged)
+                return sum(int(cfg_get(model_heads[n], "out_channels", 0)) for n in merged)
 
         selected_head = resolve_output_head(
             cfg,
@@ -209,10 +204,10 @@ def resolve_output_channels(
         )
         if selected_head is None:
             return None
-        return int(_cfg_value(model_heads[selected_head], "out_channels", 0))
+        return int(cfg_get(model_heads[selected_head], "out_channels", 0))
 
-    model_cfg = _cfg_value(cfg, "model", None)
-    out_channels = _cfg_value(model_cfg, "out_channels", None)
+    model_cfg = cfg_get(cfg, "model", None)
+    out_channels = cfg_get(model_cfg, "out_channels", None)
     if out_channels is None:
         return None
     return int(out_channels)
@@ -238,7 +233,7 @@ def resolve_head_target_slice(cfg: Any, head_name: str):
     model_heads = _get_model_heads(cfg)
     if head_name not in model_heads:
         return None
-    return _cfg_value(model_heads[head_name], "target_slice", None)
+    return cfg_get(model_heads[head_name], "target_slice", None)
 
 
 def unwrap_main_output(outputs: Any) -> Any:
@@ -256,6 +251,9 @@ def select_output_tensor(
     purpose: str = "output selection",
 ) -> tuple[torch.Tensor, Optional[str]]:
     """Select one tensor from a tensor, deep-supervision dict, or named-head mapping."""
+    # Imported here: the config helpers above serve the torch-free decode/evaluation side.
+    import torch
+
     normalized_output = unwrap_main_output(outputs)
 
     if isinstance(normalized_output, torch.Tensor):

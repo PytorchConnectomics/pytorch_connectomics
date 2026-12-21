@@ -8,6 +8,8 @@ Organization:
     utils.py           - RGB/seg conversion, mask splitting
 """
 
+from importlib import import_module
+
 from .affinity import read_hdf5_affinity_threshold
 from .io import (
     get_vol_shape,
@@ -18,10 +20,23 @@ from .io import (
     volume_exists,
     write_hdf5,
 )
-from .transforms import LoadVolumed
 from .utils import (
     rgb_to_seg,
 )
+
+# LoadVolumed is a MONAI transform; everything else here is plain numpy/h5py I/O.
+_LAZY_EXPORTS = {"LoadVolumed": "connectomics.data.io.transforms"}
+
+
+def __getattr__(name: str):
+    module_name = _LAZY_EXPORTS.get(name)
+    if module_name is None:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+    value = getattr(import_module(module_name), name)
+    globals()[name] = value
+    return value
+
 
 __all__ = [
     "read_hdf5",

@@ -1,5 +1,6 @@
 """Core config loading, profile resolution, and stage merging."""
 
+from ...utils.config_access import cfg_get
 from .config_io import (
     create_experiment_name,
     from_dict,
@@ -13,7 +14,7 @@ from .config_io import (
     update_from_cli,
     validate_config,
 )
-from .dict_utils import as_plain_dict, cfg_get, to_plain
+from .dict_utils import as_plain_dict, to_plain
 from .stage_resolver import resolve_default_profiles
 
 __all__ = [

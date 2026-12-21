@@ -123,3 +123,20 @@ if __name__ == "__main__":
         raise AssertionError("Worker death did not propagate")
 """,
     )
+
+
+@pytest.mark.skipif("forkserver" not in sb.mp.get_all_start_methods(), reason="No forkserver")
+def test_forkserver_startup_falls_back_only_for_permissions(monkeypatch):
+    from multiprocessing import forkserver
+
+    def denied():
+        raise PermissionError("cannot bind")
+
+    def invalid():
+        raise RuntimeError("unexpected startup failure")
+
+    monkeypatch.setattr(forkserver, "ensure_running", denied)
+    assert sb.process_pool_context().get_start_method() == "spawn"
+    monkeypatch.setattr(forkserver, "ensure_running", invalid)
+    with pytest.raises(RuntimeError, match="unexpected startup failure"):
+        sb.process_pool_context()

@@ -14,7 +14,7 @@ class _DummyManager:
     def __init__(self, cfg: Config, prediction: torch.Tensor):
         self.cfg = cfg
         self.prediction = prediction
-        self.observed = {}
+        self.observed: dict[str, object] = {}
 
     def predict_with_tta(
         self,
@@ -95,3 +95,4 @@ def test_run_prediction_inference_honors_save_compression(tmp_path):
     with h5py.File(output_path, "r") as handle:
         dataset = handle["main"]
         assert dataset.compression == "lzf"
+        assert dataset.shuffle

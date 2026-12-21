@@ -44,9 +44,12 @@ def test_render_markdown_has_frontmatter():
     params = AffinityQCParams(z_stride=1, k_edge=4, refine_window=8)
     report = scan_prediction(pred, img=None, params=params)
     md = render_markdown_report(
-        report, params,
-        pred_desc="synthetic", img_desc="",
-        mask_path="/tmp/mask.h5", image_path="",
+        report,
+        params,
+        pred_desc="synthetic",
+        img_desc="",
+        mask_path="/tmp/mask.h5",
+        image_path="",
     )
     assert md.startswith("---\n")
     assert f"low_z: {report.low_z}" in md
@@ -60,12 +63,22 @@ def test_run_affinity_qc_writes_mask_and_wires_path(tmp_path):
     mask_p = tmp_path / "affinity_mask.h5"
     report_p = tmp_path / "affinity_qc_report.md"
     qc = SimpleNamespace(
-        enabled=True, image_path="", mask_path=str(mask_p), report_path=str(report_p),
-        z_stride=1, k_edge=4, refine_window=8, drift_thresh=0.05,
-        border_width=0, bg_thresh=30, n_z_border=4,
+        enabled=True,
+        image_path="",
+        mask_path=str(mask_p),
+        report_path=str(report_p),
+        z_stride=1,
+        k_edge=4,
+        refine_window=8,
+        drift_thresh=0.05,
+        border_width=0,
+        bg_thresh=30,
+        n_z_border=4,
     )
     decoding = SimpleNamespace(
-        affinity_qc=qc, affinity_mask_path="", save_path=str(tmp_path),
+        affinity_qc=qc,
+        affinity_mask_path="",
+        save_path=str(tmp_path),
     )
     cfg = SimpleNamespace(decoding=decoding, inference=None)
 
@@ -92,8 +105,7 @@ def test_streaming_accumulator_matches_one_shot_scan():
 
     # Stream as (C, Zslab, Y, X) slabs (matches chunked stitcher layout).
     czyx = np.moveaxis(pred, -1, 1)  # (C, Z, Y, X) ≡ (C, Zslab, Y, X) when sliced
-    acc = AffinityQCAccumulator(channel_count=pred.shape[0], z_extent=pred.shape[-1],
-                                params=params)
+    acc = AffinityQCAccumulator(channel_count=pred.shape[0], z_extent=pred.shape[-1], params=params)
     slab_size = 7
     for z0 in range(0, czyx.shape[1], slab_size):
         z1 = min(z0 + slab_size, czyx.shape[1])
@@ -107,7 +119,7 @@ def test_streaming_accumulator_matches_one_shot_scan():
 
 def test_streaming_interior_mean_matches_post_save():
     rng = np.random.default_rng(0)
-    pred = (rng.random((3, 8, 8, 100)).astype(np.float32) * 0.4 + 0.3)
+    pred = rng.random((3, 8, 8, 100)).astype(np.float32) * 0.4 + 0.3
     params = AffinityQCParams(
         z_stride=5,
         k_edge=4,
@@ -173,9 +185,17 @@ def test_streaming_accumulator_rejects_oob_offsets():
 def test_begin_streaming_qc_only_fires_in_streaming_mode():
     from types import SimpleNamespace
 
-    qc = SimpleNamespace(enabled=True, mode="post_save", z_stride=1, k_edge=4,
-                         refine_window=8, drift_thresh=0.05, border_width=0,
-                         bg_thresh=30, n_z_border=4)
+    qc = SimpleNamespace(
+        enabled=True,
+        mode="post_save",
+        z_stride=1,
+        k_edge=4,
+        refine_window=8,
+        drift_thresh=0.05,
+        border_width=0,
+        bg_thresh=30,
+        n_z_border=4,
+    )
     cfg = SimpleNamespace(decoding=SimpleNamespace(affinity_qc=qc), inference=None)
     assert begin_streaming_qc(cfg, channel_count=3, z_extent=40) is None
     qc.mode = "streaming"
@@ -212,20 +232,28 @@ def test_finish_streaming_qc_writes_mask_and_wires_path(tmp_path):
 
     pred = _synthetic_pred()
     params = AffinityQCParams(z_stride=1, k_edge=4, refine_window=8, drift_thresh=0.05)
-    acc = AffinityQCAccumulator(channel_count=pred.shape[0], z_extent=pred.shape[-1],
-                                params=params)
+    acc = AffinityQCAccumulator(channel_count=pred.shape[0], z_extent=pred.shape[-1], params=params)
     czyx = np.moveaxis(pred, -1, 1)
     acc.update(czyx, z_offset=0, z_axis=1)
 
     qc = SimpleNamespace(
-        enabled=True, mode="streaming", image_path="",
+        enabled=True,
+        mode="streaming",
+        image_path="",
         mask_path=str(tmp_path / "mask.h5"),
         report_path=str(tmp_path / "report.md"),
-        z_stride=1, k_edge=4, refine_window=8, drift_thresh=0.05,
-        border_width=0, bg_thresh=30, n_z_border=4,
+        z_stride=1,
+        k_edge=4,
+        refine_window=8,
+        drift_thresh=0.05,
+        border_width=0,
+        bg_thresh=30,
+        n_z_border=4,
     )
     decoding = SimpleNamespace(
-        affinity_qc=qc, affinity_mask_path="", save_path=str(tmp_path),
+        affinity_qc=qc,
+        affinity_mask_path="",
+        save_path=str(tmp_path),
     )
     cfg = SimpleNamespace(decoding=decoding, inference=None)
 
@@ -240,7 +268,7 @@ def test_preflight_streaming_image_path_rules():
     cfg.decoding.affinity_qc.mode = "streaming"
     cfg.decoding.affinity_qc.image_path = ""
     cfg.decoding.affinity_mask_path = ""
-    cfg.inference.strategy = "chunked"
+    cfg.inference.execution.strategy = "chunked"
 
     with pytest.raises(ValueError, match="image_path|affinity_mask_path"):
         validate_runtime_coherence(cfg)
@@ -261,7 +289,8 @@ def test_run_affinity_qc_streaming_short_circuit_when_mask_already_wired(tmp_pat
     existing_mask = tmp_path / "existing_mask.h5"
     qc = SimpleNamespace(enabled=True, mode="streaming")
     decoding = SimpleNamespace(
-        affinity_qc=qc, affinity_mask_path=str(existing_mask),
+        affinity_qc=qc,
+        affinity_mask_path=str(existing_mask),
     )
     cfg = SimpleNamespace(decoding=decoding, inference=None)
     assert run_affinity_qc(cfg, pred) == str(existing_mask)

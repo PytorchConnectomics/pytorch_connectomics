@@ -4,7 +4,7 @@ import numpy as np
 import pytest
 
 from connectomics.data.io import get_vol_shape, read_volume, save_volume, volume_exists
-from connectomics.data.processing.distance import sdt_path_for_label
+from connectomics.data.processing.skeleton_edt import sdt_path_for_label
 
 zarr = pytest.importorskip("zarr")
 
@@ -38,7 +38,7 @@ def test_sdt_path_for_label_preserves_zarr_backend():
 
 def test_zarr_subkey_round_trip_and_shape(tmp_path: Path):
     path = tmp_path / "data.zarr" / "seg_skeleton"
-    volume = np.arange(24, dtype=np.uint16).reshape(2, 3, 4)
+    volume: np.ndarray = np.arange(24, dtype=np.uint16).reshape(2, 3, 4)
 
     save_volume(str(path), volume, file_format="zarr")
 

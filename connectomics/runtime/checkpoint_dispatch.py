@@ -8,7 +8,7 @@ from typing import Any
 
 from ..config import Config
 from ..training.lightning.runtime import setup_run_directory
-from .output_naming import format_checkpoint_dir_suffix, intermediate_prediction_cache_suffix
+from ..utils.output_naming import format_checkpoint_dir_suffix, intermediate_prediction_cache_suffix
 
 
 def get_output_base_from_checkpoint(checkpoint_path: str) -> Path:
@@ -74,7 +74,7 @@ def configure_checkpoint_output_paths(args: Any, cfg: Config) -> tuple[Path | No
         return output_base, str(test_dir)
 
     # tune or tune-test
-    if getattr(cfg, "tune", None) is not None:
+    if cfg.tune is not None:
         cfg.tune.save_path = str(tune_dir)
         cfg.tune.save_predictions_path = str(tune_prediction_dir)
     cfg.inference.save_path = str(test_dir if args.mode == "tune-test" else tune_prediction_dir)
@@ -102,6 +102,8 @@ def setup_runtime_directories(args: Any, cfg: Config) -> tuple[Path, Path]:
     if args.mode == "train" and args.checkpoint and args.external_prefix is None:
         resume_checkpoint_path = args.checkpoint
 
+    if cfg.save_path is None:
+        raise ValueError("save_path must be resolved before creating the run directory")
     run_dir = setup_run_directory(
         args.mode,
         cfg,

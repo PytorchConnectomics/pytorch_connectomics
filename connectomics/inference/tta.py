@@ -10,14 +10,18 @@ wrapped outer faces are validity-weighted rather than counted as affinity zero.
 from __future__ import annotations
 
 import logging
-from typing import Any, Optional
+from contextlib import contextmanager
+from dataclasses import replace
+from typing import Any, Optional, Sequence
 
 import numpy as np
 import torch
 import torch.nn.functional as F
 
 from ..config.hardware import empty_accelerator_cache
+from ..config.schema.inference import normalize_autocast_dtype
 from ..data.processing.affinity import resolve_affinity_channel_groups_from_cfg
+from ..models.memory_format import to_channels_last_3d_if_5d
 from ..utils.channel_slices import resolve_channel_indices
 from ..utils.model_outputs import (
     get_inference_channel_activations,
@@ -27,50 +31,64 @@ from ..utils.model_outputs import (
     resolve_output_heads,
     select_output_tensor,
 )
-from .tta_affinity import (
-    AffinityTTAPlan,
-    ViewValidity,
-    build_affinity_tta_plan,
-    invert_view,
-    valid_slices_for_shift,
-    validate_affinity_output,
-)
-from .tta_combinations import (
+from ..utils.tta_combinations import (
     _resolve_ensemble_mode_map,
     _resolve_spatial_dims,
     _to_plain_list,
     resolve_tta_augmentation_combinations,
 )
-from .tta_ensemble import TTAEnsembleAccumulator
-from .window import (
-    _extract_padded_patch_batch,
-    _resolve_sliding_window_runtime,
-    build_sliding_accumulator_weight_maps,
+from .channel_pruning import pruned_output_conv_context, resolve_prunable_forward
+from .tta_affinity import (
+    AffinityTTAPlan,
+    _plan_selected_view,
+    build_affinity_tta_plan,
+    invert_view,
+    validate_affinity_output,
 )
-from .window import compute_scan_interval as _get_scan_interval
+from .tta_distributed import TTADistributedMixin
+from .tta_ensemble import TTAEnsembleAccumulator
+from .tta_patch_first import TTAPatchFirstMixin
 from .window import (
-    dense_patch_slices,
+    EagerSlidingWindowEngine,
     is_2d_inference_mode,
-    normalize_weighted_accumulator,
-    resolve_inferer_roi_size,
     resolve_model_output_dtype,
 )
-
-try:
-    from tqdm.auto import tqdm
-except ImportError:
-    tqdm = None
 
 logger = logging.getLogger(__name__)
 
 
-class TTAPredictor:
+class _RawChannelCountMismatchError(Exception):
+    """Raised when actual model output channels differ from declared early-selection count."""
+
+    def __init__(self, actual_channels: int) -> None:
+        super().__init__(f"Actual raw channels {actual_channels} differed from early estimate")
+        self.actual_channels = int(actual_channels)
+
+
+def _float_outputs(outputs):
+    if isinstance(outputs, dict):
+        return {key: _float_outputs(value) for key, value in outputs.items()}
+    return outputs.float() if isinstance(outputs, torch.Tensor) else outputs
+
+
+def _compact_channel_indexer(indices: list[int]) -> slice | list[int]:
+    if indices and indices == list(range(indices[0], indices[-1] + 1)):
+        return slice(indices[0], indices[-1] + 1)
+    return indices
+
+
+class TTAPredictor(TTADistributedMixin, TTAPatchFirstMixin):
     """Encapsulates TTA preprocessing and flip ensemble logic."""
 
     def __init__(self, cfg, sliding_inferer, forward_fn):
         self.cfg = cfg
         self.sliding_inferer = sliding_inferer
         self.forward_fn = forward_fn
+        self.channels_last_3d = getattr(getattr(cfg, "model", None), "channels_last_3d", False)
+        window = getattr(getattr(cfg, "inference", None), "window", None)
+        dtype = normalize_autocast_dtype(getattr(window, "autocast_dtype", None))
+        self.autocast_dtype = getattr(torch, dtype) if dtype is not None else None
+        self._orig_to_compact: dict[int, int] | None = None
         # Track activation types per channel for proper masking
         self.channel_activation_types = None
         self._requested_output_head_override: Optional[str] = None
@@ -237,78 +255,6 @@ class TTAPredictor:
             return None
         return self.cfg.inference.test_time_augmentation
 
-    @staticmethod
-    def _distributed_context() -> tuple[bool, int, int]:
-        if not torch.distributed.is_available() or not torch.distributed.is_initialized():
-            return False, 0, 1
-        return True, torch.distributed.get_rank(), torch.distributed.get_world_size()
-
-    def is_distributed_sharding_enabled(self) -> bool:
-        """Return whether distributed TTA sharding is active for the current process."""
-        tta_cfg = self._get_tta_cfg()
-        is_dist, _rank, world_size = self._distributed_context()
-        return bool(
-            tta_cfg is not None
-            and getattr(tta_cfg, "enabled", False)
-            and getattr(tta_cfg, "distributed_sharding", False)
-            and is_dist
-            and world_size > 1
-        )
-
-    def should_skip_postprocess_on_rank(self) -> bool:
-        """Return True on nonzero DDP ranks after distributed TTA reduction."""
-        return self._last_distributed_sharding_active and self._last_skip_postprocess_on_rank
-
-    def _reduce_cpu_tensor_to_rank_zero(
-        self,
-        tensor: torch.Tensor,
-        *,
-        op,
-        reduction_device: torch.device,
-    ) -> Optional[torch.Tensor]:
-        """Reduce a large CPU tensor to rank 0 in manageable GPU chunks."""
-        is_dist, rank, _world_size = self._distributed_context()
-        if not is_dist:
-            return tensor
-
-        tta_cfg = self._get_tta_cfg()
-        chunk_mb = int(getattr(tta_cfg, "distributed_reduce_chunk_mb", 128) or 128)
-        chunk_bytes = max(1, chunk_mb) * 1024 * 1024
-
-        flat_tensor = tensor.contiguous().view(-1)
-        elems_per_chunk = max(1, chunk_bytes // max(1, flat_tensor.element_size()))
-        reduced_flat = torch.empty_like(flat_tensor) if rank == 0 else None
-
-        for start in range(0, flat_tensor.numel(), elems_per_chunk):
-            end = min(start + elems_per_chunk, flat_tensor.numel())
-            reduced_chunk = flat_tensor[start:end].to(device=reduction_device, non_blocking=False)
-            torch.distributed.reduce(reduced_chunk, dst=0, op=op)
-            if rank == 0:
-                assert reduced_flat is not None
-                reduced_flat[start:end].copy_(reduced_chunk.cpu())
-
-        if rank == 0:
-            assert reduced_flat is not None
-            return reduced_flat.view_as(tensor)
-        return None
-
-    def _reduce_prediction_count_to_rank_zero(
-        self,
-        count: int,
-        *,
-        reduction_device: torch.device,
-    ) -> int:
-        """Reduce local TTA prediction counts to rank 0."""
-        is_dist, rank, _world_size = self._distributed_context()
-        if not is_dist:
-            return int(count)
-
-        count_tensor = torch.tensor([int(count)], device=reduction_device, dtype=torch.int64)
-        torch.distributed.reduce(count_tensor, dst=0, op=torch.distributed.ReduceOp.SUM)
-        if rank == 0:
-            return int(count_tensor.item())
-        return 0
-
     def apply_preprocessing(self, tensor: torch.Tensor) -> torch.Tensor:
         """
         Apply activation and channel selection before TTA ensemble.
@@ -412,43 +358,255 @@ class TTAPredictor:
             context="inference.model.select_channel",
         )
 
-    def _run_network(self, images: torch.Tensor) -> torch.Tensor:
+    def _resolve_early_channel_selection(
+        self, num_raw: int
+    ) -> Optional[tuple[list[int], list[Optional[str]]]]:
+        """Return ``(selected_indices, selected_activations)`` when early slicing is exact.
+
+        Early slicing selects only the needed raw channels inside each sliding window
+        before full-volume accumulation, TTA inversion, and activation. It is exact
+        whenever ``select_channel`` picks a strict duplicate-free subset and no
+        cross-channel activation (``softmax``) is configured.
+        """
+        if not hasattr(self.cfg, "inference"):
+            return None
+        selected = self._select_channel_indices(int(num_raw))
+        if selected is None or len(selected) >= int(num_raw) or len(set(selected)) != len(selected):
+            return None
+
+        act_per_ch: list[Optional[str]] = [None] * int(num_raw)
+        if get_inference_channel_activations(self.cfg):
+            for channels, act in self._resolve_channel_activation_specs(int(num_raw)):
+                if act == "softmax":
+                    return None
+                for ch in channels:
+                    act_per_ch[ch] = act
+        return selected, [act_per_ch[ch] for ch in selected]
+
+    def _apply_selected_activations(
+        self,
+        tensor: torch.Tensor,
+        selected_acts: list[Optional[str]],
+    ) -> torch.Tensor:
+        """Apply elementwise activations in-place to an already channel-selected tensor."""
+        num_ch = int(tensor.shape[1])
+        idx = 0
+        while idx < num_ch:
+            act = selected_acts[idx]
+            end = idx + 1
+            while end < num_ch and selected_acts[end] == act:
+                end += 1
+            channel_view = tensor[:, slice(idx, end), ...]
+            if act == "sigmoid":
+                channel_view.sigmoid_()
+            elif isinstance(act, str) and (
+                act == "scale_sigmoid" or act.startswith("scale_sigmoid:")
+            ):
+                scale = 0.2
+                if ":" in act:
+                    try:
+                        scale = float(act.split(":", 1)[1])
+                    except ValueError as exc:
+                        raise ValueError(
+                            f"Invalid scale_sigmoid scale in '{act}'. "
+                            "Expected 'scale_sigmoid:<float>'."
+                        ) from exc
+                channel_view.mul_(scale).sigmoid_()
+            elif act == "tanh":
+                channel_view.tanh_()
+            elif act is None or (isinstance(act, str) and act.lower() == "none"):
+                pass
+            else:
+                raise ValueError(
+                    f"Unknown activation '{act}' for channels {list(range(idx, end))}. "
+                    f"Supported: 'sigmoid', 'scale_sigmoid' (or 'scale_sigmoid:<float>'), "
+                    f"'softmax', 'tanh', None"
+                )
+            idx = end
+
+        self.channel_activation_types = (
+            list(selected_acts) if any(act is not None for act in selected_acts) else None
+        )
+        output_dtype = resolve_model_output_dtype(self.cfg)
+        if tensor.dtype != output_dtype:
+            tensor = tensor.to(dtype=output_dtype)
+        return tensor
+
+    def _pruning_sources(self, ndim: int) -> list[int] | None:
+        policy = getattr(getattr(self.cfg, "inference", None), "model", None)
+        if not getattr(policy, "prune_output_channels", False):
+            return None
+        if self._resolve_requested_output_head(purpose="output channel pruning") is not None:
+            return None
+        target = resolve_prunable_forward(self.forward_fn)
+        if target is None:
+            return None
+        num_raw = self._resolve_early_num_raw(None)
+        if num_raw is None or target.conv.out_channels != num_raw:
+            return None
+        early = self._resolve_early_channel_selection(num_raw)
+        if early is None or any(
+            act not in (None, "none", "sigmoid", "tanh")
+            for _, act in self._resolve_channel_activation_specs(num_raw)
+        ):
+            return None
+
+        selected, _ = early
+        sources = set(selected)
+        tta = self._get_tta_cfg()
+        if tta is not None and getattr(tta, "enabled", True):
+            combinations = self._build_augmentation_combinations(tta, ndim)
+            plan, lazy = self._prepare_affinity_plan(combinations)
+            if lazy:
+                return None
+            if plan is not None:
+                if plan.num_channels != num_raw:
+                    return None
+                sources.clear()
+                for view in plan.views:
+                    selection = _plan_selected_view(view, selected, num_raw)
+                    if selection is None:
+                        return None
+                    sources.update(selection[0])
+        return sorted(sources) if 0 < len(sources) < num_raw else None
+
+    @contextmanager
+    def _pruned_prediction(self, ndim: int):
+        sources = self._pruning_sources(ndim)
+        if sources is None:
+            yield
+            return
+        original = self.forward_fn
+        with pruned_output_conv_context(original, sources) as active:
+            try:
+                self._orig_to_compact = {source: i for i, source in enumerate(sources)}
+                self.forward_fn = active
+                yield
+            finally:
+                self.forward_fn = original
+                self._orig_to_compact = None
+
+    def _try_single_view_early_selection(
+        self,
+        images: torch.Tensor,
+        *,
+        affinity_plan: Optional[AffinityTTAPlan],
+    ) -> Optional[torch.Tensor]:
+        """Run single-view sliding inference with validated early channel selection."""
+        num_raw = self._resolve_early_num_raw(affinity_plan)
+        if num_raw is None:
+            return None
+        early = self._resolve_early_channel_selection(num_raw)
+        if early is None:
+            return None
+        selected_indices, selected_acts = early
+        try:
+            pred = self._run_network(
+                images,
+                channel_indexer=_compact_channel_indexer(selected_indices),
+                expected_affinity_plan=affinity_plan,
+                expected_num_raw=num_raw,
+            )
+            return self._apply_selected_activations(pred, selected_acts)
+        except _RawChannelCountMismatchError as exc:
+            actual_num_raw = exc.actual_channels
+            early = self._resolve_early_channel_selection(actual_num_raw)
+            if early is None:
+                return None
+            selected_indices, selected_acts = early
+            pred = self._run_network(
+                images,
+                channel_indexer=_compact_channel_indexer(selected_indices),
+                expected_affinity_plan=affinity_plan,
+                expected_num_raw=actual_num_raw,
+            )
+            return self._apply_selected_activations(pred, selected_acts)
+
+    def _run_network(
+        self,
+        images: torch.Tensor,
+        *,
+        channel_indexer: slice | list[int] | None = None,
+        expected_affinity_plan: Optional[AffinityTTAPlan] = None,
+        expected_num_raw: Optional[int] = None,
+        _workspace: Optional[dict[str, Any]] = None,
+    ) -> torch.Tensor:
         """Run network with optional sliding window."""
-        with torch.no_grad():
+        with torch.inference_mode():
+            if channel_indexer is not None:
+                compact = self._orig_to_compact
+                if compact is not None:
+                    # The per-view inversion plan indexes the selected sources, in this order.
+                    assert expected_num_raw is not None
+                    indices = (
+                        range(expected_num_raw)[channel_indexer]
+                        if isinstance(channel_indexer, slice)
+                        else channel_indexer
+                    )
+                    channel_indexer = _compact_channel_indexer([compact[i] for i in indices])
+                    expected_num_raw = len(compact)
+                    if expected_affinity_plan is not None:
+                        expected_affinity_plan = replace(
+                            expected_affinity_plan, num_channels=len(compact)
+                        )
+                validated = False
+
+                def _window_fn(inputs: torch.Tensor) -> torch.Tensor:
+                    nonlocal validated
+                    raw = self._sliding_window_predict(inputs)
+                    if expected_num_raw is not None and int(raw.shape[1]) != expected_num_raw:
+                        if validated:
+                            raise RuntimeError(
+                                f"Inconsistent runtime model output channels across windows: "
+                                f"expected {expected_num_raw}, got {int(raw.shape[1])}."
+                            )
+                        raise _RawChannelCountMismatchError(int(raw.shape[1]))
+                    if not validated:
+                        validate_affinity_output(expected_affinity_plan, raw)
+                        validated = True
+                    return raw[:, channel_indexer, ...]
+
+                predict_fn = _window_fn
+            else:
+                predict_fn = self._sliding_window_predict
+
             if self.sliding_inferer is not None:
-                return self.sliding_inferer(inputs=images, network=self._sliding_window_predict)
+                if _workspace is not None and isinstance(
+                    self.sliding_inferer, EagerSlidingWindowEngine
+                ):
+                    return self.sliding_inferer(
+                        inputs=images, network=predict_fn, _workspace=_workspace
+                    )
+                return self.sliding_inferer(inputs=images, network=predict_fn)
             keep_input_on_cpu = bool(
                 getattr(
-                    getattr(getattr(self.cfg, "inference", None), "sliding_window", None),
+                    getattr(getattr(self.cfg, "inference", None), "window", None),
                     "keep_input_on_cpu",
                     False,
                 )
             )
             if keep_input_on_cpu and images.device.type == "cpu":
                 raise RuntimeError(
-                    "inference.sliding_window.keep_input_on_cpu=True requires sliding-window "
-                    "inference to be enabled (set inference.sliding_window.window_size "
+                    "inference.window.keep_input_on_cpu=True requires sliding-window "
+                    "inference to be enabled (set inference.window.window_size "
                     "or model output size)."
                 )
-            return self._sliding_window_predict(images)
+            return predict_fn(images)
 
     def _run_direct_network(self, images: torch.Tensor) -> torch.Tensor:
         """Run the network directly on a tensor batch without whole-volume sliding."""
-        with torch.no_grad():
+        with torch.inference_mode():
             return self._sliding_window_predict(images)
 
-    def _is_patch_first_local_tta_enabled(self) -> bool:
-        tta_cfg = self._get_tta_cfg()
-        return bool(
-            tta_cfg is not None
-            and getattr(tta_cfg, "enabled", False)
-            and getattr(tta_cfg, "patch_first_local", False)
-            and self.sliding_inferer is not None
-        )
-
     def _sliding_window_predict(self, inputs: torch.Tensor) -> torch.Tensor:
-        with torch.no_grad():
-            outputs = self.forward_fn(inputs)
+        with torch.inference_mode():
+            inputs = to_channels_last_3d_if_5d(inputs, self.channels_last_3d)
+            if self.autocast_dtype is None:
+                outputs = self.forward_fn(inputs)
+            else:
+                with torch.amp.autocast(device_type=inputs.device.type, dtype=self.autocast_dtype):
+                    outputs = self.forward_fn(inputs)
+                outputs = _float_outputs(outputs)
             requested_head = self._resolve_requested_output_head(
                 purpose="inference output selection",
                 allow_none=True,
@@ -563,13 +721,13 @@ class TTAPredictor:
                 raise ValueError("Mask list is empty after collation.")
             try:
                 return torch.stack(converted)
-            except RuntimeError:
+            except RuntimeError as err:
                 if len(converted) == 1:
                     return converted[0]
                 shapes = [tuple(t.shape) for t in converted]
                 raise ValueError(
-                    "Mask list contains tensors with incompatible shapes for stacking: " f"{shapes}"
-                )
+                    f"Mask list contains tensors with incompatible shapes for stacking: {shapes}"
+                ) from err
 
         raise TypeError(f"Unsupported mask type: {type(mask).__name__}")
 
@@ -582,8 +740,7 @@ class TTAPredictor:
         if images.ndim == 3:
             images = images.unsqueeze(0).unsqueeze(0)
             logger.warning(
-                f"Input shape {images.shape} (D, H, W) automatically expanded "
-                f"to (1, 1, D, H, W)"
+                f"Input shape {images.shape} (D, H, W) automatically expanded to (1, 1, D, H, W)"
             )
         elif images.ndim == 4:
             images = images.unsqueeze(1)
@@ -688,6 +845,21 @@ class TTAPredictor:
         """Convert OmegaConf ListConfig (or plain list) to nested plain Python lists."""
         return _to_plain_list(config_value)
 
+    def _resolve_early_num_raw(self, affinity_plan: Optional[AffinityTTAPlan]) -> Optional[int]:
+        if affinity_plan is not None:
+            return int(affinity_plan.num_channels)
+        requested_head = self._resolve_requested_output_head(
+            purpose="early inference channel selection",
+            allow_none=True,
+        )
+        resolved = resolve_output_channels(
+            self.cfg,
+            requested_head=requested_head,
+            purpose="early inference channel selection",
+            allow_ambiguous=True,
+        )
+        return int(resolved) if resolved is not None else None
+
     def _run_ensemble(
         self,
         images: torch.Tensor,
@@ -704,6 +876,16 @@ class TTAPredictor:
         )
         affinity_plan, lazy_affinity_plan = self._prepare_affinity_plan(augmentation_combinations)
         accumulator: Optional[TTAEnsembleAccumulator] = None
+        can_use_sw_fast_path = network_fn == self._run_network and (
+            self.sliding_inferer is not None or self._orig_to_compact is not None
+        )
+        sw_workspace: Optional[dict[str, Any]] = {} if can_use_sw_fast_path else None
+        early_selection: Optional[tuple[list[int], list[Optional[str]]]] = None
+        early_num_raw: Optional[int] = None
+        if can_use_sw_fast_path and not lazy_affinity_plan:
+            early_num_raw = self._resolve_early_num_raw(affinity_plan)
+            if early_num_raw is not None:
+                early_selection = self._resolve_early_channel_selection(early_num_raw)
 
         for view_index in local_indices:
             flip_axes, rotation_plane, k_rotations = augmentation_combinations[view_index]
@@ -718,37 +900,110 @@ class TTAPredictor:
             if rotation_plane is not None and k_rotations > 0:
                 x_aug = torch.rot90(x_aug, k=k_rotations, dims=rotation_plane)
 
-            pred = network_fn(x_aug)
-            if lazy_affinity_plan:
-                affinity_plan, lazy_affinity_plan = self._prepare_affinity_plan(
-                    augmentation_combinations,
-                    num_raw=int(pred.shape[1]),
-                )
-
             spatial_plane = (
                 None
                 if rotation_plane is None
                 else (int(rotation_plane[0]) - 2, int(rotation_plane[1]) - 2)
             )
             view_plan = None if affinity_plan is None else affinity_plan.views[view_index]
-            pred, validity = invert_view(
-                pred,
-                flip_axes=flip_axes,
-                rotation_plane_spatial=spatial_plane,
-                k=k_rotations,
-                view_plan=view_plan,
-                tta_plan=affinity_plan,
+            selected_plan = (
+                _plan_selected_view(view_plan, early_selection[0], early_num_raw)
+                if (early_selection is not None and early_num_raw is not None)
+                else None
             )
-            selected_indices = self._select_channel_indices(int(pred.shape[1]))
-            pred_processed = self.apply_preprocessing(pred)
-            selected_validity = validity.select(selected_indices)
+
+            selected_indices: list[int] | None
+            used_early_path = False
+            if (
+                selected_plan is not None
+                and early_selection is not None
+                and early_num_raw is not None
+            ):
+                selected_indices, selected_acts = early_selection
+                needed_src, compact_view_plan = selected_plan
+                try:
+                    pred = self._run_network(
+                        x_aug,
+                        channel_indexer=_compact_channel_indexer(needed_src),
+                        expected_affinity_plan=affinity_plan,
+                        expected_num_raw=early_num_raw,
+                        _workspace=sw_workspace,
+                    )
+                    pred, selected_validity = invert_view(
+                        pred,
+                        flip_axes=flip_axes,
+                        rotation_plane_spatial=spatial_plane,
+                        k=k_rotations,
+                        view_plan=compact_view_plan,
+                        tta_plan=None,
+                    )
+                    pred_processed = self._apply_selected_activations(pred, selected_acts)
+                    num_raw_for_partial = early_num_raw
+                    used_early_path = True
+                except _RawChannelCountMismatchError as exc:
+                    early_num_raw = exc.actual_channels
+                    early_selection = self._resolve_early_channel_selection(early_num_raw)
+                    selected_plan = (
+                        _plan_selected_view(view_plan, early_selection[0], early_num_raw)
+                        if early_selection is not None
+                        else None
+                    )
+                    if selected_plan is not None and early_selection is not None:
+                        selected_indices, selected_acts = early_selection
+                        needed_src, compact_view_plan = selected_plan
+                        pred = self._run_network(
+                            x_aug,
+                            channel_indexer=_compact_channel_indexer(needed_src),
+                            expected_affinity_plan=affinity_plan,
+                            expected_num_raw=early_num_raw,
+                            _workspace=sw_workspace,
+                        )
+                        pred, selected_validity = invert_view(
+                            pred,
+                            flip_axes=flip_axes,
+                            rotation_plane_spatial=spatial_plane,
+                            k=k_rotations,
+                            view_plan=compact_view_plan,
+                            tta_plan=None,
+                        )
+                        pred_processed = self._apply_selected_activations(pred, selected_acts)
+                        num_raw_for_partial = early_num_raw
+                        used_early_path = True
+
+            if not used_early_path:
+                if can_use_sw_fast_path:
+                    pred = self._run_network(x_aug, _workspace=sw_workspace)
+                else:
+                    pred = network_fn(x_aug)
+                if lazy_affinity_plan:
+                    affinity_plan, lazy_affinity_plan = self._prepare_affinity_plan(
+                        augmentation_combinations,
+                        num_raw=int(pred.shape[1]),
+                    )
+                    view_plan = None if affinity_plan is None else affinity_plan.views[view_index]
+                    if can_use_sw_fast_path and early_selection is None:
+                        early_num_raw = int(pred.shape[1])
+                        early_selection = self._resolve_early_channel_selection(early_num_raw)
+
+                pred, validity = invert_view(
+                    pred,
+                    flip_axes=flip_axes,
+                    rotation_plane_spatial=spatial_plane,
+                    k=k_rotations,
+                    view_plan=view_plan,
+                    tta_plan=affinity_plan,
+                )
+                num_raw_for_partial = int(pred.shape[1])
+                selected_indices = self._select_channel_indices(num_raw_for_partial)
+                pred_processed = self.apply_preprocessing(pred)
+                selected_validity = validity.select(selected_indices)
 
             if accumulator is None:
                 mode_map = _resolve_ensemble_mode_map(ensemble_mode, int(pred_processed.shape[1]))
                 partial_channels = self._selected_partial_channels(
                     affinity_plan,
                     selected_indices,
-                    num_raw=int(pred.shape[1]),
+                    num_raw=num_raw_for_partial,
                 )
                 accumulator = TTAEnsembleAccumulator(
                     pred_processed.shape,
@@ -768,41 +1023,6 @@ class TTAPredictor:
             raise RuntimeError("TTA generated no predictions.")
         return accumulator
 
-    def _resolve_local_augmentation_indices(
-        self,
-        augmentation_combinations: list,
-        *,
-        distributed_sharding: bool,
-    ) -> list[int]:
-        is_dist, rank, world_size = self._distributed_context()
-        local_indices = list(range(len(augmentation_combinations)))
-        if distributed_sharding:
-            local_indices = local_indices[rank::world_size]
-            if not local_indices:
-                raise RuntimeError(
-                    "Distributed TTA sharding produced an empty augmentation shard for "
-                    f"rank {rank}. Reduce the GPU count or increase TTA variants."
-                )
-            if rank == 0:
-                logger.info(
-                    "Distributed TTA sharding active: "
-                    f"{len(augmentation_combinations)} total pass(es), "
-                    f"world_size={world_size}, passes/rank~={len(local_indices)}"
-                )
-        return local_indices
-
-    def _resolve_local_augmentation_combinations(
-        self,
-        augmentation_combinations: list,
-        *,
-        distributed_sharding: bool,
-    ) -> list:
-        indices = self._resolve_local_augmentation_indices(
-            augmentation_combinations,
-            distributed_sharding=distributed_sharding,
-        )
-        return [augmentation_combinations[index] for index in indices]
-
     def _predict_prepared_tensor(
         self,
         images: torch.Tensor,
@@ -816,6 +1036,15 @@ class TTAPredictor:
         network_fn = self._run_network if use_sliding else self._run_direct_network
 
         if not tta_enabled:
+            if use_sliding and (
+                self.sliding_inferer is not None or self._orig_to_compact is not None
+            ):
+                early_result = self._try_single_view_early_selection(
+                    images,
+                    affinity_plan=None,
+                )
+                if early_result is not None:
+                    return self._apply_mask_to_result(early_result, mask, mask_align_to_image)
             pred = network_fn(images)
             ensemble_result = self.apply_preprocessing(pred)
             return self._apply_mask_to_result(ensemble_result, mask, mask_align_to_image)
@@ -826,6 +1055,17 @@ class TTAPredictor:
             affinity_plan, lazy_affinity_plan = self._prepare_affinity_plan(
                 augmentation_combinations
             )
+            if (
+                use_sliding
+                and (self.sliding_inferer is not None or self._orig_to_compact is not None)
+                and not lazy_affinity_plan
+            ):
+                early_result = self._try_single_view_early_selection(
+                    images,
+                    affinity_plan=affinity_plan,
+                )
+                if early_result is not None:
+                    return self._apply_mask_to_result(early_result, mask, mask_align_to_image)
             pred = network_fn(images)
             if lazy_affinity_plan:
                 affinity_plan, _lazy = self._prepare_affinity_plan(
@@ -876,694 +1116,6 @@ class TTAPredictor:
             ensemble_result = accumulator.finalize()
 
         return self._apply_mask_to_result(ensemble_result, mask, mask_align_to_image)
-
-    def _predict_patch_first_local(
-        self,
-        images: torch.Tensor,
-        mask: Optional[torch.Tensor],
-        mask_align_to_image: bool,
-    ) -> torch.Tensor:
-        tta_cfg = self._get_tta_cfg()
-        if tta_cfg is None:
-            raise ValueError("Patch-first local TTA requires test-time augmentation config.")
-
-        augmentation_combinations = self._build_augmentation_combinations(tta_cfg, images.dim())
-        if len(augmentation_combinations) == 1 and augmentation_combinations[0] == ([], None, 0):
-            return self._predict_prepared_tensor(
-                images,
-                mask,
-                mask_align_to_image,
-                use_sliding=True,
-            )
-
-        roi_size = resolve_inferer_roi_size(self.cfg)
-        if roi_size is None:
-            raise ValueError(
-                "Patch-first local TTA requires inference.sliding_window.window_size "
-                "or model.output_size to be configured."
-            )
-
-        runtime = _resolve_sliding_window_runtime(self.cfg, roi_size)
-        infer_device = (
-            torch.device(runtime["sw_device"])
-            if runtime["sw_device"] is not None
-            else images.device
-        )
-        accumulation_device = (
-            torch.device(runtime["output_device"])
-            if runtime["output_device"] is not None
-            else torch.device("cpu")
-        )
-        ensemble_mode = getattr(tta_cfg, "ensemble_mode", "mean")
-        empty_cache_interval = int(getattr(tta_cfg, "empty_cache_interval", 4))
-        distributed_sharding = self.is_distributed_sharding_enabled()
-        local_indices = self._resolve_local_augmentation_indices(
-            augmentation_combinations,
-            distributed_sharding=distributed_sharding,
-        )
-        local_combinations = [augmentation_combinations[index] for index in local_indices]
-        affinity_plan, lazy_affinity_plan = self._prepare_affinity_plan(augmentation_combinations)
-        self._last_distributed_sharding_active = distributed_sharding
-
-        logger.info(
-            "Patch-first local TTA enabled: each rank slides once over its shard and "
-            "evaluates its local TTA variants inside each ROI batch."
-        )
-        if runtime["output_device"] is None and images.device.type == "cuda":
-            logger.info(
-                "Patch-first local TTA is accumulating full-volume outputs on CPU by default "
-                "to avoid GPU OOM from per-augmentation buffers. Set "
-                "`inference.sliding_window.output_device` to override this."
-            )
-
-        outputs = []
-        spatial_dims = len(roi_size)
-        _is_dist, rank, _world_size = self._distributed_context()
-        for batch_idx in range(images.shape[0]):
-            sample = images[batch_idx : batch_idx + 1]
-            original_size = tuple(int(v) for v in sample.shape[-spatial_dims:])
-            self._validate_patch_first_local_supported(
-                local_combinations,
-                image_size=original_size,
-                roi_size=tuple(int(v) for v in roi_size),
-            )
-
-            padded_size = tuple(
-                max(original_size[axis], int(roi_size[axis])) for axis in range(spatial_dims)
-            )
-            scan_overlap = runtime["overlap"]
-            if not isinstance(scan_overlap, tuple):
-                scan_overlap = tuple(float(scan_overlap) for _ in range(spatial_dims))
-            scan_interval = _get_scan_interval(
-                padded_size,
-                roi_size,
-                num_spatial_dims=spatial_dims,
-                overlap=scan_overlap,
-            )
-            patch_slices = dense_patch_slices(
-                padded_size,
-                roi_size,
-                scan_interval,
-                return_slice=True,
-            )
-            num_patch_batches = max(
-                1,
-                (len(patch_slices) + runtime["sw_batch_size"] - 1) // runtime["sw_batch_size"],
-            )
-            output_dtype = resolve_model_output_dtype(self.cfg)
-            legacy_value_map, legacy_weight_map = build_sliding_accumulator_weight_maps(
-                tuple(int(v) for v in roi_size),
-                mode=runtime["mode"],
-                device=accumulation_device,
-                value_dtype=output_dtype,
-            )
-            partial_value_map, partial_weight_map = build_sliding_accumulator_weight_maps(
-                tuple(int(v) for v in roi_size),
-                mode=runtime["mode"],
-                device=accumulation_device,
-                value_dtype=torch.float32,
-            )
-            legacy_value_map = legacy_value_map.unsqueeze(0).unsqueeze(0)
-            legacy_weight_map = legacy_weight_map.unsqueeze(0).unsqueeze(0)
-            partial_value_map = partial_value_map.unsqueeze(0).unsqueeze(0)
-            partial_weight_map = partial_weight_map.unsqueeze(0).unsqueeze(0)
-
-            full_accumulators: list[Optional[torch.Tensor]] = [None] * len(local_combinations)
-            partial_accumulators: list[Optional[torch.Tensor]] = [None] * len(local_combinations)
-            legacy_weight_accumulator: Optional[torch.Tensor] = None
-            partial_weight_accumulators: dict[tuple[int, ...], torch.Tensor] = {}
-            raw_full_channels: Optional[list[int]] = None
-            raw_partial_channels: Optional[list[int]] = None
-            num_raw_channels: Optional[int] = None
-            tta_forward_calls = 0
-            progress_bar = None
-            if tqdm is not None:
-                desc = f"Patch-first TTA x{len(local_combinations)}"
-                if distributed_sharding:
-                    desc += f" rank {rank}"
-                progress_bar = tqdm(total=num_patch_batches, desc=desc, leave=True)
-
-            try:
-                for batch_start in range(0, len(patch_slices), runtime["sw_batch_size"]):
-                    current_slices = patch_slices[
-                        batch_start : batch_start + runtime["sw_batch_size"]
-                    ]
-                    image_batch, locations = _extract_padded_patch_batch(
-                        sample,
-                        current_slices,
-                        roi_size=tuple(int(v) for v in roi_size),
-                        padding_mode=runtime["padding_mode"],
-                        cval=runtime["cval"],
-                    )
-                    image_batch = image_batch.to(device=infer_device, dtype=torch.float32)
-
-                    weights_added = False
-                    for local_index, view_index in enumerate(local_indices):
-                        flip_axes, rotation_plane, k_rotations = augmentation_combinations[
-                            view_index
-                        ]
-                        x_aug = image_batch
-                        if flip_axes:
-                            flip_dims = [
-                                axis + 2
-                                for axis in (
-                                    flip_axes if isinstance(flip_axes, list) else [flip_axes]
-                                )
-                            ]
-                            x_aug = torch.flip(x_aug, dims=flip_dims)
-
-                        if rotation_plane is not None and k_rotations > 0:
-                            x_aug = torch.rot90(x_aug, k=k_rotations, dims=rotation_plane)
-
-                        pred = self._run_direct_network(x_aug)
-                        if lazy_affinity_plan:
-                            affinity_plan, lazy_affinity_plan = self._prepare_affinity_plan(
-                                augmentation_combinations,
-                                num_raw=int(pred.shape[1]),
-                            )
-
-                        spatial_plane = (
-                            None
-                            if rotation_plane is None
-                            else (int(rotation_plane[0]) - 2, int(rotation_plane[1]) - 2)
-                        )
-                        view_plan = (
-                            None if affinity_plan is None else affinity_plan.views[view_index]
-                        )
-                        pred, _roi_validity = invert_view(
-                            pred,
-                            flip_axes=flip_axes,
-                            rotation_plane_spatial=spatial_plane,
-                            k=k_rotations,
-                            view_plan=view_plan,
-                            tta_plan=affinity_plan,
-                        )
-
-                        if tuple(int(v) for v in pred.shape[2:]) != tuple(int(v) for v in roi_size):
-                            raise RuntimeError(
-                                "Patch-first local TTA requires patch predictions to preserve "
-                                f"the ROI spatial shape. Got prediction.shape={tuple(pred.shape)} "
-                                f"and roi_size={roi_size}."
-                            )
-
-                        if num_raw_channels is None:
-                            num_raw_channels = int(pred.shape[1])
-                            partial_set = (
-                                set()
-                                if affinity_plan is None
-                                else set(affinity_plan.partial_channels)
-                            )
-                            raw_partial_channels = sorted(partial_set)
-                            raw_full_channels = [
-                                channel
-                                for channel in range(num_raw_channels)
-                                if channel not in partial_set
-                            ]
-                            if raw_full_channels:
-                                legacy_weight_accumulator = torch.zeros(
-                                    (1, 1, *padded_size),
-                                    device=accumulation_device,
-                                    dtype=torch.float32,
-                                )
-                            if raw_partial_channels:
-                                shift_keys: set[tuple[int, ...]] = {()}
-                                if affinity_plan is not None:
-                                    shift_keys.update(affinity_plan.shifts)
-                                partial_weight_accumulators = {
-                                    key: torch.zeros(
-                                        (1, 1, *padded_size),
-                                        device=accumulation_device,
-                                        dtype=torch.float32,
-                                    )
-                                    for key in shift_keys
-                                }
-                        elif int(pred.shape[1]) != num_raw_channels:
-                            raise RuntimeError(
-                                "Patch-first local TTA model output channel count changed between "
-                                f"views: expected {num_raw_channels}, got {int(pred.shape[1])}."
-                            )
-
-                        assert raw_full_channels is not None
-                        assert raw_partial_channels is not None
-                        if not weights_added:
-                            for location in locations:
-                                global_slices = tuple(
-                                    slice(
-                                        int(location[axis]),
-                                        int(location[axis]) + int(roi_size[axis]),
-                                    )
-                                    for axis in range(spatial_dims)
-                                )
-                                if legacy_weight_accumulator is not None:
-                                    legacy_weight_accumulator[
-                                        (slice(None), slice(None), *global_slices)
-                                    ] += legacy_weight_map
-                                for (
-                                    shift_key,
-                                    weight_accumulator,
-                                ) in partial_weight_accumulators.items():
-                                    valid_box = (
-                                        tuple(slice(0, int(size)) for size in roi_size)
-                                        if not shift_key
-                                        else valid_slices_for_shift(roi_size, shift_key)
-                                    )
-                                    local_slices = tuple(
-                                        slice(int(box.start), int(box.stop)) for box in valid_box
-                                    )
-                                    shifted_global = tuple(
-                                        slice(
-                                            int(location[axis]) + int(local_slices[axis].start),
-                                            int(location[axis]) + int(local_slices[axis].stop),
-                                        )
-                                        for axis in range(spatial_dims)
-                                    )
-                                    weight_accumulator[
-                                        (slice(None), slice(None), *shifted_global)
-                                    ] += partial_weight_map[
-                                        (slice(None), slice(None), *local_slices)
-                                    ]
-                            weights_added = True
-
-                        pred = pred.detach().to(device=accumulation_device)
-                        if raw_full_channels and full_accumulators[local_index] is None:
-                            full_accumulators[local_index] = torch.zeros(
-                                (1, len(raw_full_channels), *padded_size),
-                                device=accumulation_device,
-                                dtype=output_dtype,
-                            )
-                        if raw_partial_channels and partial_accumulators[local_index] is None:
-                            partial_accumulators[local_index] = torch.zeros(
-                                (1, len(raw_partial_channels), *padded_size),
-                                device=accumulation_device,
-                                dtype=torch.float32,
-                            )
-
-                        for patch_idx, location in enumerate(locations):
-                            slices = tuple(
-                                slice(
-                                    int(location[axis]),
-                                    int(location[axis]) + int(roi_size[axis]),
-                                )
-                                for axis in range(spatial_dims)
-                            )
-                            if raw_full_channels:
-                                full_accumulator = full_accumulators[local_index]
-                                assert full_accumulator is not None
-                                full_accumulator[(slice(None), slice(None), *slices)] += (
-                                    pred[patch_idx : patch_idx + 1, raw_full_channels, ...].to(
-                                        dtype=output_dtype
-                                    )
-                                    * legacy_value_map
-                                )
-                            if raw_partial_channels:
-                                partial_accumulator = partial_accumulators[local_index]
-                                assert partial_accumulator is not None
-                                partial_accumulator[(slice(None), slice(None), *slices)] += (
-                                    pred[patch_idx : patch_idx + 1, raw_partial_channels, ...].to(
-                                        dtype=torch.float32
-                                    )
-                                    * partial_value_map
-                                )
-
-                        tta_forward_calls += 1
-                        if (
-                            empty_cache_interval > 0
-                            and tta_forward_calls % empty_cache_interval == 0
-                        ):
-                            empty_accelerator_cache()
-
-                    if progress_bar is not None:
-                        progress_bar.update(1)
-            finally:
-                if progress_bar is not None:
-                    progress_bar.close()
-
-            crop_slices = tuple(slice(0, int(size)) for size in original_size)
-            if num_raw_channels is None:
-                raise RuntimeError("Patch-first local TTA generated no predictions.")
-            assert raw_full_channels is not None
-            assert raw_partial_channels is not None
-            accumulator: Optional[TTAEnsembleAccumulator] = None
-            for local_index, view_index in enumerate(local_indices):
-                raw_volume = torch.zeros(
-                    (1, num_raw_channels, *padded_size),
-                    device=accumulation_device,
-                    dtype=output_dtype,
-                )
-                raw_validity: list = [None] * num_raw_channels
-                if raw_full_channels:
-                    raw_full = full_accumulators[local_index]
-                    if raw_full is None or legacy_weight_accumulator is None:
-                        raise RuntimeError(
-                            "Patch-first local TTA is missing a fully-valid view accumulator."
-                        )
-                    normalized_full = normalize_weighted_accumulator(
-                        raw_full, legacy_weight_accumulator
-                    )
-                    raw_volume[:, raw_full_channels, ...] = normalized_full
-                if raw_partial_channels:
-                    raw_partial = partial_accumulators[local_index]
-                    if raw_partial is None:
-                        raise RuntimeError(
-                            "Patch-first local TTA is missing a partial-channel accumulator."
-                        )
-                    view_plan = None if affinity_plan is None else affinity_plan.views[view_index]
-                    for partial_index, raw_channel in enumerate(raw_partial_channels):
-                        shift = (
-                            None if view_plan is None else view_plan.shift_for_channel(raw_channel)
-                        )
-                        shift_key = () if shift is None else shift
-                        weight = partial_weight_accumulators[shift_key][:, 0, ...]
-                        coverage = weight > 0
-                        normalized = torch.zeros_like(
-                            raw_partial[:, partial_index, ...], dtype=torch.float32
-                        )
-                        normalized[coverage] = (
-                            raw_partial[:, partial_index, ...][coverage] / weight[coverage]
-                        )
-                        raw_volume[:, raw_channel, ...] = normalized.to(dtype=output_dtype)
-                        raw_validity[raw_channel] = coverage
-
-                raw_volume = raw_volume[(slice(None), slice(None), *crop_slices)]
-                cropped_validity = []
-                for entry in raw_validity:
-                    if torch.is_tensor(entry):
-                        cropped_validity.append(entry[(slice(None), *crop_slices)])
-                    else:
-                        cropped_validity.append(entry)
-                selected_indices = self._select_channel_indices(num_raw_channels)
-                pred_processed = self.apply_preprocessing(raw_volume)
-                selected_validity = ViewValidity(tuple(cropped_validity)).select(selected_indices)
-                if accumulator is None:
-                    mode_map = _resolve_ensemble_mode_map(
-                        ensemble_mode, int(pred_processed.shape[1])
-                    )
-                    partial_channels = self._selected_partial_channels(
-                        affinity_plan,
-                        selected_indices,
-                        num_raw=num_raw_channels,
-                    )
-                    accumulator = TTAEnsembleAccumulator(
-                        pred_processed.shape,
-                        dtype=output_dtype,
-                        device=pred_processed.device,
-                        mode_map=mode_map,
-                        partial_channels=list(partial_channels),
-                        distributed_sharding=distributed_sharding,
-                        max_views=len(augmentation_combinations),
-                    )
-                accumulator.add(pred_processed, selected_validity)
-
-            if accumulator is None:
-                raise RuntimeError("Patch-first local TTA generated no predictions.")
-
-            if distributed_sharding:
-                reduction_device = (
-                    images.device
-                    if images.is_cuda
-                    else (
-                        torch.device(f"cuda:{torch.cuda.current_device()}")
-                        if torch.cuda.is_available()
-                        else torch.device("cpu")
-                    )
-                )
-                reduced = self._apply_distributed_accumulator_reduction(
-                    accumulator,
-                    ensemble_mode,
-                    reduction_device,
-                )
-
-                _is_dist, rank, _world_size = self._distributed_context()
-                if rank != 0:
-                    self._last_skip_postprocess_on_rank = True
-                    outputs.append(torch.empty(0, device=accumulation_device))
-                    continue
-                ensemble_result = reduced
-            else:
-                ensemble_result = accumulator.finalize()
-
-            outputs.append(ensemble_result)
-
-        if any(output.numel() == 0 for output in outputs):
-            return torch.empty(0, device=accumulation_device)
-
-        return self._apply_mask_to_result(
-            torch.cat(outputs, dim=0),
-            mask,
-            mask_align_to_image,
-        )
-
-    def _validate_patch_first_local_supported(
-        self,
-        augmentation_combinations: list,
-        *,
-        image_size: tuple[int, ...],
-        roi_size: tuple[int, ...],
-    ) -> None:
-        spatial_offset = 2
-        for _flip_axes, rotation_plane, k_rotations in augmentation_combinations:
-            if rotation_plane is None or k_rotations % 2 == 0:
-                continue
-
-            plane_axes = tuple(int(axis) - spatial_offset for axis in rotation_plane)
-            image_dims = tuple(int(image_size[axis]) for axis in plane_axes)
-            roi_dims = tuple(int(roi_size[axis]) for axis in plane_axes)
-            if len(set(image_dims)) != 1 or len(set(roi_dims)) != 1:
-                raise ValueError(
-                    "Patch-first local TTA only supports odd 90-degree rotations when the "
-                    "rotated axes have equal image and ROI sizes. "
-                    f"Got rotation_plane={rotation_plane}, image_size={image_size}, "
-                    f"roi_size={roi_size}. Use flip-only TTA, constrain rotations to equal-sized "
-                    "axes such as square XY inputs, or disable "
-                    "`inference.test_time_augmentation.patch_first_local`."
-                )
-
-    def _apply_distributed_accumulator_reduction(
-        self,
-        accumulator: TTAEnsembleAccumulator,
-        ensemble_mode: Any,
-        reduction_device: torch.device,
-    ) -> Optional[torch.Tensor]:
-        """Reduce legacy channels plus partial statistics/counts across DDP ranks."""
-        legacy_result = self._apply_distributed_reduction(
-            accumulator.legacy_result,
-            accumulator.num_predictions,
-            ensemble_mode,
-            reduction_device,
-        )
-        if not accumulator.has_partial_channels:
-            return legacy_result
-
-        _is_dist, rank, _world_size = self._distributed_context()
-        unique_modes = {accumulator.mode_map[channel] for channel in accumulator.partial_channels}
-        op_map = {
-            "mean": torch.distributed.ReduceOp.SUM,
-            "min": torch.distributed.ReduceOp.MIN,
-            "max": torch.distributed.ReduceOp.MAX,
-        }
-        reduced_by_mode: dict[str, Optional[torch.Tensor]] = {}
-        for mode in sorted(unique_modes):
-            reduced_by_mode[mode] = self._reduce_cpu_tensor_to_rank_zero(
-                accumulator.partial_statistics,
-                op=op_map[mode],
-                reduction_device=reduction_device,
-            )
-        reduced_counts = self._reduce_cpu_tensor_to_rank_zero(
-            accumulator.partial_counts.to(torch.int32),
-            op=torch.distributed.ReduceOp.SUM,
-            reduction_device=reduction_device,
-        )
-
-        if rank != 0:
-            return None
-        if legacy_result is None or reduced_counts is None:
-            raise RuntimeError("Distributed TTA reduction returned no rank-zero result.")
-        reduced_statistics = accumulator.partial_statistics.clone()
-        for partial_index, channel in enumerate(accumulator.partial_channels):
-            mode = accumulator.mode_map[channel]
-            mode_result = reduced_by_mode[mode]
-            if mode_result is None:
-                raise RuntimeError(
-                    f"Distributed TTA reduction returned no {mode!r} statistics on rank zero."
-                )
-            reduced_statistics[:, partial_index, ...] = mode_result[:, partial_index, ...]
-        return accumulator.finalize(
-            legacy_result=legacy_result,
-            partial_statistics=reduced_statistics,
-            partial_counts=reduced_counts,
-        )
-
-    def _apply_distributed_reduction(
-        self,
-        ensemble_result: torch.Tensor,
-        num_predictions: int,
-        ensemble_mode: Any,
-        reduction_device: torch.device,
-    ) -> Optional[torch.Tensor]:
-        """Reduce ensemble results across DDP ranks. Returns None on non-zero ranks."""
-        _is_dist, rank, _world_size = self._distributed_context()
-        self._validate_distributed_reduction_shape(
-            ensemble_result,
-            reduction_device=reduction_device,
-        )
-
-        num_channels = ensemble_result.shape[1]
-        mode_map = _resolve_ensemble_mode_map(ensemble_mode, num_channels)
-        unique_modes = set(mode_map)
-
-        # Fast path: all channels share the same mode.
-        if len(unique_modes) == 1:
-            return self._apply_distributed_reduction_single_mode(
-                ensemble_result,
-                num_predictions,
-                mode_map[0],
-                reduction_device,
-            )
-
-        # Per-channel-group reduction: reduce once per unique mode via the
-        # appropriate op, then stitch the channel slices back together.
-        # We need SUM for mean channels, MIN for min channels, MAX for max.
-        op_map = {
-            "mean": torch.distributed.ReduceOp.SUM,
-            "min": torch.distributed.ReduceOp.MIN,
-            "max": torch.distributed.ReduceOp.MAX,
-        }
-        reduced_by_op: dict[str, torch.Tensor | None] = {}
-        for mode in sorted(unique_modes):
-            reduced_by_op[mode] = self._reduce_cpu_tensor_to_rank_zero(
-                ensemble_result,
-                op=op_map[mode],
-                reduction_device=reduction_device,
-            )
-
-        total_predictions = None
-        if "mean" in unique_modes:
-            total_predictions = self._reduce_prediction_count_to_rank_zero(
-                num_predictions,
-                reduction_device=reduction_device,
-            )
-
-        if rank == 0:
-            result = ensemble_result.clone()
-            i = 0
-            while i < num_channels:
-                mode = mode_map[i]
-                j = i + 1
-                while j < num_channels and mode_map[j] == mode:
-                    j += 1
-                ch = slice(i, j)
-                if mode == "mean":
-                    if total_predictions is None or total_predictions <= 0:
-                        raise RuntimeError(
-                            "Distributed TTA sharding reduced zero predictions on rank 0."
-                        )
-                    reduced_mean = reduced_by_op["mean"]
-                    if reduced_mean is None:
-                        raise RuntimeError("Distributed mean TTA reduction returned no result.")
-                    result[:, ch] = reduced_mean[:, ch] / float(total_predictions)
-                else:
-                    reduced_mode = reduced_by_op[mode]
-                    if reduced_mode is None:
-                        raise RuntimeError(f"Distributed {mode} TTA reduction returned no result.")
-                    result[:, ch] = reduced_mode[:, ch]
-                i = j
-            return result
-
-        return None  # non-zero ranks
-
-    def _apply_distributed_reduction_single_mode(
-        self,
-        ensemble_result: torch.Tensor,
-        num_predictions: int,
-        ensemble_mode: str,
-        reduction_device: torch.device,
-    ) -> Optional[torch.Tensor]:
-        """Reduce with a single mode for all channels (original fast path)."""
-        _is_dist, rank, _world_size = self._distributed_context()
-
-        if ensemble_mode == "mean":
-            reduced_sum = self._reduce_cpu_tensor_to_rank_zero(
-                ensemble_result,
-                op=torch.distributed.ReduceOp.SUM,
-                reduction_device=reduction_device,
-            )
-            total_predictions = self._reduce_prediction_count_to_rank_zero(
-                num_predictions,
-                reduction_device=reduction_device,
-            )
-            if rank == 0:
-                if total_predictions <= 0:
-                    raise RuntimeError(
-                        "Distributed TTA sharding reduced zero predictions on rank 0."
-                    )
-                if reduced_sum is None:
-                    raise RuntimeError("Distributed mean TTA reduction returned no result.")
-                return reduced_sum / float(total_predictions)
-        elif ensemble_mode == "min":
-            result = self._reduce_cpu_tensor_to_rank_zero(
-                ensemble_result,
-                op=torch.distributed.ReduceOp.MIN,
-                reduction_device=reduction_device,
-            )
-            if rank == 0:
-                return result
-        elif ensemble_mode == "max":
-            result = self._reduce_cpu_tensor_to_rank_zero(
-                ensemble_result,
-                op=torch.distributed.ReduceOp.MAX,
-                reduction_device=reduction_device,
-            )
-            if rank == 0:
-                return result
-
-        return None  # non-zero ranks
-
-    def _validate_distributed_reduction_shape(
-        self,
-        ensemble_result: torch.Tensor,
-        *,
-        reduction_device: torch.device,
-    ) -> None:
-        """Fail fast when DDP ranks try to reduce different TTA prediction shapes."""
-        is_dist, _rank, world_size = self._distributed_context()
-        if not is_dist or world_size <= 1:
-            return
-
-        max_dims = 6
-        if ensemble_result.ndim > max_dims:
-            raise RuntimeError(
-                "Distributed TTA shape validation only supports tensors with up to "
-                f"{max_dims} dimensions, got shape {tuple(ensemble_result.shape)}."
-            )
-
-        shape_info = torch.zeros(max_dims + 1, device=reduction_device, dtype=torch.int64)
-        shape_info[0] = int(ensemble_result.ndim)
-        if ensemble_result.ndim:
-            shape_info[1 : 1 + ensemble_result.ndim] = torch.tensor(
-                tuple(int(v) for v in ensemble_result.shape),
-                device=reduction_device,
-                dtype=torch.int64,
-            )
-
-        gathered = [torch.empty_like(shape_info) for _ in range(world_size)]
-        torch.distributed.all_gather(gathered, shape_info)
-
-        shapes: list[tuple[int, ...]] = []
-        for gathered_shape in gathered:
-            ndim = int(gathered_shape[0].item())
-            shapes.append(tuple(int(v.item()) for v in gathered_shape[1 : 1 + ndim]))
-
-        if any(shape != shapes[0] for shape in shapes[1:]):
-            shape_summary = ", ".join(
-                f"rank {rank_idx}: {shape}" for rank_idx, shape in enumerate(shapes)
-            )
-            raise RuntimeError(
-                "Distributed TTA sharding requires every DDP rank to reduce predictions "
-                f"with the same shape, got {shape_summary}. This usually means multiple "
-                "test volumes were sharded across ranks; disable "
-                "`inference.test_time_augmentation.distributed_sharding` for multi-volume "
-                "tests."
-            )
 
     def _apply_mask_to_result(
         self,
@@ -1616,6 +1168,7 @@ class TTAPredictor:
 
         return ensemble_result
 
+    @torch.inference_mode()
     def predict(
         self,
         images: torch.Tensor,
@@ -1652,15 +1205,96 @@ class TTAPredictor:
 
             self._last_distributed_sharding_active = False
             self._last_skip_postprocess_on_rank = False
-            if self._is_patch_first_local_tta_enabled():
-                return self._predict_patch_first_local(images, mask, mask_align_to_image)
-            return self._predict_prepared_tensor(
-                images,
-                mask,
-                mask_align_to_image,
-                use_sliding=True,
-            )
+            with self._pruned_prediction(images.ndim):
+                if self._is_patch_first_local_tta_enabled():
+                    return self._predict_patch_first_local(images, mask, mask_align_to_image)
+                return self._predict_prepared_tensor(
+                    images,
+                    mask,
+                    mask_align_to_image,
+                    use_sliding=True,
+                )
         finally:
             self._requested_output_head_override = previous_head_override
             if override_changed:
                 self._parse_channel_activations()
+
+    def predict_heads(
+        self,
+        images: torch.Tensor,
+        heads: Sequence[Optional[str]],
+        mask: Optional[torch.Tensor] = None,
+        mask_align_to_image: bool = False,
+    ) -> list[torch.Tensor]:
+        """Predict several output heads, one tensor per entry of ``heads``.
+
+        Each head gets exactly the result of ``predict(requested_head=head)``.
+        Without a whole-volume sliding inferer (lazy windows, direct inference)
+        the network runs once per TTA view and its outputs serve every head;
+        they stay alive for the call, so memory grows by one all-head network
+        output per view. With a sliding inferer the forwards of a whole volume
+        cannot be held, so each head still sweeps the volume on its own.
+        """
+        heads = list(heads)
+        if len(heads) <= 1 or self.sliding_inferer is not None:
+            return [
+                self.predict(
+                    images,
+                    mask=mask,
+                    mask_align_to_image=mask_align_to_image,
+                    requested_head=head,
+                )
+                for head in heads
+            ]
+        if len(set(heads)) != len(heads):
+            # A head's activation is applied in place on the shared network output.
+            raise ValueError(f"predict_heads requires distinct output heads, got {heads}.")
+
+        forward_fn = self.forward_fn
+        shared_forward = _SharedForward(forward_fn)
+        self.forward_fn = shared_forward
+        try:
+            predictions = []
+            for head in heads:
+                shared_forward.rewind()
+                predictions.append(
+                    self.predict(
+                        images,
+                        mask=mask,
+                        mask_align_to_image=mask_align_to_image,
+                        requested_head=head,
+                    )
+                )
+            return predictions
+        finally:
+            self.forward_fn = forward_fn
+
+
+class _SharedForward:
+    """Replay one ``predict`` call's network outputs for the next output head.
+
+    Every head of a ``predict_heads`` call sends the same inputs (the TTA views
+    of one batch) through the network in the same order, and the network returns
+    all heads at once. The first head's outputs are kept and handed back when the
+    same input arrives at the same position; anything else runs the network.
+    """
+
+    def __init__(self, forward_fn):
+        self._forward_fn = forward_fn
+        self._records: list[tuple[torch.Tensor, Any]] = []
+        self._cursor = 0
+
+    def rewind(self) -> None:
+        self._cursor = 0
+
+    def __call__(self, inputs: torch.Tensor):
+        index = self._cursor
+        self._cursor += 1
+        if index < len(self._records):
+            seen, outputs = self._records[index]
+            if seen is inputs or (seen.shape == inputs.shape and torch.equal(seen, inputs)):
+                return outputs
+            return self._forward_fn(inputs)
+        outputs = self._forward_fn(inputs)
+        self._records.append((inputs, outputs))
+        return outputs

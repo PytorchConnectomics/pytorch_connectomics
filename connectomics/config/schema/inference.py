@@ -3,20 +3,6 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional
 
-from .system import SystemConfig
-
-
-@dataclass
-class InferenceDataConfig:
-    """Inference data override configuration.
-
-    Optional dataset/data loader overrides for inference jobs.
-    """
-
-    input_path: Optional[str] = None
-    output_path: Optional[str] = None
-    resolution: Optional[List[float]] = None
-
 
 @dataclass
 class InferenceModelConfig:
@@ -29,6 +15,7 @@ class InferenceModelConfig:
 
     # Named output head selection for multi-head models. When unset, falls back
     # to model.primary_head or the sole configured head.
+    prune_output_channels: bool = False
     head: Optional[str] = None
     # Optional channel selector applied after channel activations and before
     # decoding/saving. Accepts None, int, slice string, or explicit index list.
@@ -50,12 +37,25 @@ class InferenceModelConfig:
     crop_pad: Optional[List[int]] = None
 
 
+def normalize_autocast_dtype(value: Optional[str]) -> Optional[str]:
+    if value is None:
+        return None
+    if value in ("bf16", "bfloat16"):
+        return "bfloat16"
+    if value in ("fp16", "float16"):
+        return "float16"
+    raise ValueError(f"Invalid inference.window.autocast_dtype: {value!r}")
+
+
 @dataclass
 class SlidingWindowConfig:
     """Sliding window inference configuration."""
 
     enabled: bool = False
     window_size: Optional[List[int]] = None  # None = fallback to data.dataloader.patch_size
+    prefetch: bool = True
+    # Applies to forward only. Accumulation stays in float32 when enabled.
+    autocast_dtype: Optional[str] = None
     sw_batch_size: Optional[int] = None  # If None, falls back to data.dataloader.batch_size
     overlap: float = 0.5
     blending: str = "bump"  # "constant", "bump", or "distance_transform" (lazy only)
@@ -75,6 +75,10 @@ class SlidingWindowConfig:
     # context overhang is padded via padding_mode. Requires the model to
     # preserve input spatial shape.
     snap_to_edge: bool = False
+    # face_windows: add windows centered on the volume faces (reflect-padded
+    # reads) so face voxels get the same multi-window coverage as the interior.
+    # Costs (n+2)/n more windows per axis; false keeps the plain grid.
+    face_windows: bool = True
     target_context: List[int] = field(default_factory=list)
     # Per-axis voxel count to zero out at each border of the per-window
     # importance map after Gaussian/constant construction. Discards window
@@ -88,6 +92,8 @@ class InferenceExecutionConfig:
     """Inference execution mode independent of model-output/storage details."""
 
     strategy: str = "whole_volume"  # "whole_volume" or "chunked"
+    # If True, switch model to eval() during test/predict. Set False to keep
+    # train() mode (useful for BatchNorm recalibration or MC-Dropout workflows).
     do_eval: bool = True
 
 
@@ -98,6 +104,8 @@ class ChunkStitchingConfig:
     method: str = "affinity_cc_boundary_union"
     threshold: Optional[float] = None
     edge_offset: Optional[int] = None
+    # Must stay 1: a higher value makes the partition depend on where chunk faces fall,
+    # so chunked decode raises on it.
     min_contact: int = 1
 
 
@@ -127,6 +135,10 @@ class ChunkingConfig:
     # what downstream CloudVolume consumers (ABISS) read, so it removes the
     # separate "mirror the h5 chunks into precomputed" conversion step entirely.
     precomputed: bool = False
+    # Dedicated bucket prefix for leased affinity CC workers (gs:// or file://).
+    # The revision identifies immutable input, mask, and evaluation label snapshots.
+    store_uri: str = ""
+    source_revision: str = ""
     # XYZ nm. Required when `precomputed` is set (a precomputed layer must declare it).
     precomputed_resolution: Optional[List[int]] = None
     # XYZ storage chunk of the output layer. Must divide the inference chunk_size on
@@ -146,6 +158,12 @@ class ChunkingConfig:
     num_shards: Optional[int] = None  # External naive chunk shard count; set by CLI.
     temp_dir: str = ""
     save_intermediate: bool = False
+    # How the per-chunk raw predictions become the one canonical CZYX h5.
+    #   "virtual" - an HDF5 virtual dataset over the chunk files: written in seconds, no
+    #               second copy on disk. The chunk directory must stay where it is.
+    #   "copy"    - a self-contained h5 (reads and recompresses every voxel; 43 min for a
+    #               3000x3000x1350 3-channel float16 volume).
+    stitch: str = "virtual"
     stitching: ChunkStitchingConfig = field(default_factory=ChunkStitchingConfig)
 
 
@@ -157,12 +175,10 @@ class TestTimeAugmentationConfig:
     distributed_sharding: bool = True  # Split TTA variants across DDP ranks for one-volume tests
     distributed_reduce_chunk_mb: int = 128  # Chunk size for rank reduction of large volumes
     flip_axes: Any = "all"  # "all" | "none" | list[int] (0-indexed spatial: 0=z, 1=y, 2=x)
-    flip_combinations: Optional[List[List[int]]] = None  # explicit list of axis subsets
     rotation90_axes: Any = None  # "all" | None | [[int, int], ...] spatial plane pairs
     rotate90_k: Optional[List[int]] = None  # subset of quarter-turns, defaults to [0,1,2,3]
     patch_first_local: bool = True  # slide once, apply local TTA inside each ROI batch
     apply_mask: bool = True
-    transforms: Optional[List[Dict[str, Any]]] = None  # advanced explicit transforms
 
     # Aggregation — single mode or per-channel list.
     # Single string: "mean", "min", "max" applied to all channels.
@@ -217,7 +233,6 @@ class InferenceConfig:
     - Test-time augmentation (TTA) support
     - Saving intermediate predictions
     - Optional postprocessing for prediction outputs
-    - Runtime resource overrides for inference
 
     Note: stage-specific overrides are merged before runtime; consumers should read `cfg.inference`.
     """
@@ -238,16 +253,14 @@ class InferenceConfig:
         "_x1_prediction.h5"  # Includes extension; keep aligned with save_backend.
     )
     save_all_heads: bool = False
+    # Storage-only dtype conversion applied when persisting raw intermediate
+    # predictions to disk (e.g. "float16", "uint8"). Cold decoding/evaluation
+    # still consumes the in-memory prediction dtype (inference.model.output_dtype
+    # / prediction_transform); leave unset or lossless for bit-exact parity
+    # between cold runs and intermediate-cache replay.
     save_dtype: Optional[str] = None
-    save_backend: str = "h5"  # "h5", "zarr", or "tensorstore" when implemented by runtime.
+    save_backend: str = "h5"  # "h5", "tiff", "nii.gz", or "png"; chunked inference needs "h5".
     save_compression: Optional[str] = "gzip"
-
-    # Runtime aliases consumed by existing stage code after sync.
-    head: Optional[str] = None
-    select_channel: Optional[Any] = None
-    strategy: str = "whole_volume"  # "whole_volume" or "chunked"
-    crop_pad: Optional[List[int]] = None
-    sliding_window: SlidingWindowConfig = field(default_factory=SlidingWindowConfig)
 
     test_time_augmentation: TestTimeAugmentationConfig = field(
         default_factory=TestTimeAugmentationConfig
@@ -262,72 +275,3 @@ class InferenceConfig:
     memory_cleanup: InferenceMemoryCleanupConfig = field(
         default_factory=InferenceMemoryCleanupConfig
     )
-    # If True, switch model to eval() during test/predict. Set False to keep
-    # train() mode (useful for BatchNorm recalibration or MC-Dropout workflows).
-    do_eval: bool = True
-
-    # Inference-specific runtime overrides (applied in test/tune modes)
-    # `system` overrides selected keys on top-level cfg.system during stage resolution.
-    system: SystemConfig = field(default_factory=lambda: SystemConfig(num_gpus=-1, num_workers=-1))
-
-
-def _copy_attrs(src: object, dst: object, names: list[str]) -> None:
-    for name in names:
-        if hasattr(src, name) and hasattr(dst, name):
-            setattr(dst, name, getattr(src, name))
-
-
-def sync_inference_runtime_aliases(cfg: object) -> None:
-    """Materialize canonical inference sections into runtime-owned objects.
-
-    Runtime code still consumes a few narrow owner objects (`head`,
-    `select_channel`, `crop_pad`, `sliding_window`). Canonical YAML should
-    configure `model`, `execution`, `window`, `chunking`, and `save`; this
-    sync keeps one effective runtime representation after config load and
-    stage resolution.
-    """
-    inference = getattr(cfg, "inference", None)
-    if inference is None:
-        return
-
-    model = getattr(inference, "model", None)
-    if model is not None:
-        if getattr(model, "head", None) is not None:
-            inference.head = model.head
-        if getattr(model, "select_channel", None) is not None:
-            inference.select_channel = model.select_channel
-        if getattr(model, "crop_pad", None) is not None:
-            inference.crop_pad = model.crop_pad
-
-    execution = getattr(inference, "execution", None)
-    if execution is not None and execution != InferenceExecutionConfig():
-        strategy = getattr(execution, "strategy", None)
-        if strategy is not None:
-            inference.strategy = strategy
-        inference.do_eval = bool(getattr(execution, "do_eval", getattr(inference, "do_eval", True)))
-
-    window = getattr(inference, "window", None)
-    sliding_window = getattr(inference, "sliding_window", None)
-    if window is not None and sliding_window is not None:
-        if window != SlidingWindowConfig():
-            _copy_attrs(
-                window,
-                sliding_window,
-                [
-                    "enabled",
-                    "window_size",
-                    "sw_batch_size",
-                    "overlap",
-                    "blending",
-                    "padding_mode",
-                    "cval",
-                    "keep_input_on_cpu",
-                    "distributed_sharding",
-                    "distributed_reduce_chunk_mb",
-                    "sw_device",
-                    "output_device",
-                    "snap_to_edge",
-                    "target_context",
-                    "border_mask",
-                ],
-            )

@@ -9,39 +9,18 @@ from __future__ import annotations
 
 import logging
 import random
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple, cast
 
 import numpy as np
-from monai.transforms import Compose
+
+from connectomics.utils.monai_compat import Compose
 
 from ..io import read_volume
 from .base import PatchDataset
 from .crop_sampling import random_crop_position
+from .split import normalize_numpy_pad_mode, pad_volume_to_size, parse_volume_crop, slices_to_bounds
 
 logger = logging.getLogger(__name__)
-
-
-def _parse_volume_crop(
-    crop: Optional[Sequence[int]],
-) -> Optional[Tuple[Tuple[int, int], ...]]:
-    """``[z0, z1, y0, y1, x0, x1]`` -> ``((z0, z1), (y0, y1), (x0, x1))``.
-
-    Raises rather than silently reinterpreting: a mis-ordered or odd-length crop
-    would otherwise produce an empty or transposed volume and only show up as a
-    loss that never falls.
-    """
-    if crop is None:
-        return None
-    values = [int(v) for v in crop]
-    if len(values) % 2 != 0:
-        raise ValueError(f"crop must hold (start, stop) per axis, got {len(values)} values: {crop}")
-    bounds = tuple((values[i], values[i + 1]) for i in range(0, len(values), 2))
-    for axis, (start, stop) in enumerate(bounds):
-        if start < 0 or stop <= start:
-            raise ValueError(
-                f"crop axis {axis} must satisfy 0 <= start < stop, got ({start}, {stop})"
-            )
-    return bounds
 
 
 def _apply_volume_crop(
@@ -68,11 +47,25 @@ def _apply_volume_crop(
     return np.ascontiguousarray(volume[(slice(None),) + tuple(slice(a, b) for a, b in bounds)])
 
 
+def _promote_for_negative_pad(arr: np.ndarray) -> np.ndarray:
+    """Promote bool/unsigned integer arrays to a signed dtype that preserves all IDs."""
+    if arr.dtype == np.bool_:
+        return arr.astype(np.int32, copy=False)
+    if np.issubdtype(arr.dtype, np.unsignedinteger):
+        if arr.dtype.itemsize >= 4:
+            if arr.dtype == np.uint64 and arr.size > 0 and int(arr.max()) > np.iinfo(np.int64).max:
+                raise OverflowError("uint64 label exceeds int64 range for signed -1 padding.")
+            return arr.astype(np.int64, copy=False)
+        return arr.astype(np.int32, copy=False)
+    return arr
+
+
 def crop_volume(
     volume: np.ndarray,
     size: Tuple[int, ...],
     start: Tuple[int, ...],
     pad_mode: str = "reflect",
+    constant_value: int | float = 0,
 ) -> np.ndarray:
     """
     Crop a subvolume from a volume using numpy slicing.
@@ -111,10 +104,12 @@ def crop_volume(
 
     if any(pad > 0 for _, pad in pad_width):
         full_pad = [(0, 0)] + pad_width if has_channel else pad_width
-        if cropped.size == 0 or any(s == 0 for s in cropped.shape):
-            cropped = np.pad(cropped, full_pad, mode="constant", constant_values=0)
+        if cropped.size == 0 or any(s == 0 for s in cropped.shape) or pad_mode == "constant":
+            if constant_value < 0:
+                cropped = _promote_for_negative_pad(cropped)
+            cropped = np.pad(cropped, full_pad, mode="constant", constant_values=constant_value)
         else:
-            cropped = np.pad(cropped, full_pad, mode=pad_mode)
+            cropped = np.pad(cropped, full_pad, mode=cast(Any, pad_mode))
 
     return cropped
 
@@ -151,9 +146,9 @@ class CachedVolumeDataset(PatchDataset):
     def __init__(
         self,
         image_paths: List[str],
-        label_paths: Optional[List[str]] = None,
-        label_aux_paths: Optional[List[str]] = None,
-        mask_paths: Optional[List[str]] = None,
+        label_paths: Optional[Sequence[Optional[str]]] = None,
+        label_aux_paths: Optional[Sequence[Optional[str]]] = None,
+        mask_paths: Optional[Sequence[Optional[str]]] = None,
         patch_size: Tuple[int, ...] = (112, 112, 112),
         iter_num: int = 500,
         transforms: Optional[Compose] = None,
@@ -166,6 +161,10 @@ class CachedVolumeDataset(PatchDataset):
         crop_to_nonzero_mask: bool = False,
         sample_nonzero_mask: bool = False,
         volume_crop: Optional[Sequence[int]] = None,
+        split_slices: Optional[Sequence[slice]] = None,
+        split_pad: bool = False,
+        split_pad_mode: Optional[str] = None,
+        label_pad_value: Optional[int] = None,
     ):
         super().__init__(
             patch_size=patch_size,
@@ -180,11 +179,27 @@ class CachedVolumeDataset(PatchDataset):
         self.pad_mode = pad_mode
         self.crop_to_nonzero_mask = crop_to_nonzero_mask
         self.sample_nonzero_mask = sample_nonzero_mask
-        self.volume_crop = _parse_volume_crop(volume_crop)
+        self.volume_crop = parse_volume_crop(volume_crop)
+        self.split_slices = tuple(split_slices) if split_slices is not None else None
+        self.split_pad = bool(split_pad)
+        self.split_pad_mode = split_pad_mode if split_pad_mode is not None else pad_mode
+        self.label_pad_value = label_pad_value
 
-        label_paths = label_paths or [None] * len(image_paths)
-        label_aux_paths = label_aux_paths or [None] * len(image_paths)
-        mask_paths = mask_paths or [None] * len(image_paths)
+        if self.volume_crop is not None and self.split_slices is not None:
+            raise ValueError(
+                "Cannot combine volume_crop (data.<split>.crop) with split_slices "
+                "(data.split_enabled=True)."
+            )
+
+        resolved_label_paths: List[Optional[str]] = (
+            list(label_paths) if label_paths is not None else [None] * len(image_paths)
+        )
+        resolved_label_aux_paths: List[Optional[str]] = (
+            list(label_aux_paths) if label_aux_paths is not None else [None] * len(image_paths)
+        )
+        resolved_mask_paths: List[Optional[str]] = (
+            list(mask_paths) if mask_paths is not None else [None] * len(image_paths)
+        )
 
         # Load all volumes into memory
         logger.info("Loading %d volumes into memory...", len(image_paths))
@@ -194,21 +209,27 @@ class CachedVolumeDataset(PatchDataset):
         self.cached_masks: List[Optional[np.ndarray]] = []
 
         for i, (img_path, lbl_path, aux_path, msk_path) in enumerate(
-            zip(image_paths, label_paths, label_aux_paths, mask_paths)
+            zip(image_paths, resolved_label_paths, resolved_label_aux_paths, resolved_mask_paths)
         ):
             img = self._load_volume(img_path)
             lbl = self._load_volume(lbl_path) if lbl_path else None
             aux = self._load_volume(aux_path) if aux_path else None
             msk = self._load_volume(msk_path) if msk_path else None
 
-            # data.<split>.crop: keep only the configured sub-volume, before
-            # anything else looks at the array, so every downstream size (pad,
-            # minimum-size, sampling range) is computed on the cropped extent.
-            if self.volume_crop is not None:
-                img = _apply_volume_crop(img, self.volume_crop, f"image {img_path}")
-                lbl = _apply_volume_crop(lbl, self.volume_crop, f"label {lbl_path}")
-                aux = _apply_volume_crop(aux, self.volume_crop, f"label_aux {aux_path}")
-                msk = _apply_volume_crop(msk, self.volume_crop, f"mask {msk_path}")
+            # data.<split>.crop or data.split_enabled: keep only the assigned
+            # sub-volume immediately after read, before any pre-cache transform,
+            # padding, or sampling sees the array (eliminating train/val leakage).
+            active_bounds = self.volume_crop
+            if self.split_slices is not None:
+                active_bounds = slices_to_bounds(self.split_slices, img.shape[1:])
+
+            if active_bounds is not None:
+                cropped_img = _apply_volume_crop(img, active_bounds, f"image {img_path}")
+                assert cropped_img is not None
+                img = cropped_img
+                lbl = _apply_volume_crop(lbl, active_bounds, f"label {lbl_path}")
+                aux = _apply_volume_crop(aux, active_bounds, f"label_aux {aux_path}")
+                msk = _apply_volume_crop(msk, active_bounds, f"mask {msk_path}")
 
             # Apply one-time preprocessing before caching
             if pre_cache_transforms is not None:
@@ -227,7 +248,11 @@ class CachedVolumeDataset(PatchDataset):
 
             # Pad and ensure minimum size
             img = self._prepare_volume(img)
-            lbl = self._prepare_volume(lbl) if lbl is not None else None
+            lbl = (
+                self._prepare_volume(lbl, pad_value=self.label_pad_value)
+                if lbl is not None
+                else None
+            )
             aux = self._prepare_volume(aux) if aux is not None else None
             msk = self._prepare_volume(msk) if msk is not None else None
 
@@ -284,8 +309,15 @@ class CachedVolumeDataset(PatchDataset):
         mask = self.cached_masks[vol_idx]
 
         image_crop = crop_volume(image, self.patch_size, pos, pad_mode="reflect")
+        label_pad_val = self.label_pad_value if self.label_pad_value is not None else 0
         label_crop = (
-            crop_volume(label, self.patch_size, pos, pad_mode="constant")
+            crop_volume(
+                label,
+                self.patch_size,
+                pos,
+                pad_mode="constant",
+                constant_value=label_pad_val,
+            )
             if label is not None
             else None
         )
@@ -312,13 +344,13 @@ class CachedVolumeDataset(PatchDataset):
 
     # -- Override crop position for mask-aware sampling --
 
-    def _get_random_crop_position(self, vol_idx: int) -> Tuple[int, ...]:
+    def _get_random_crop_position(self, vol_idx: int, rng: Any = random) -> Tuple[int, ...]:
         coords = self.mask_nonzero_coords[vol_idx] if self.sample_nonzero_mask else None
         bbox = self.mask_bboxes[vol_idx] if self.crop_to_nonzero_mask else None
         return random_crop_position(
             self.volume_sizes[vol_idx],
             self.patch_size,
-            rng=random,
+            rng=rng,
             mask_nonzero_coords=coords,
             mask_bbox=bbox,
         )
@@ -333,23 +365,29 @@ class CachedVolumeDataset(PatchDataset):
             vol = vol[None, ...]  # Add channel dim
         return vol
 
-    def _prepare_volume(self, volume: np.ndarray) -> np.ndarray:
+    def _prepare_volume(self, volume: np.ndarray, *, pad_value: Optional[int] = None) -> np.ndarray:
         """Apply padding and ensure minimum size."""
-        if self.pad_size is not None:
-            volume = self._apply_padding(volume)
-        volume = self._ensure_minimum_size(volume)
+        if self.pad_size is not None and any(int(p) > 0 for p in self.pad_size):
+            volume = self._apply_padding(volume, pad_value=pad_value)
+        volume = self._ensure_minimum_size(volume, pad_value=pad_value)
         return volume
 
-    def _apply_padding(self, volume: np.ndarray) -> np.ndarray:
+    def _apply_padding(self, volume: np.ndarray, *, pad_value: Optional[int] = None) -> np.ndarray:
         """Apply symmetric padding to spatial dimensions."""
-        if self.pad_size is None:
+        if self.pad_size is None or not any(int(p) > 0 for p in self.pad_size):
             return volume
-        pad_width = [(0, 0)] + [(p, p) for p in self.pad_size]
-        if self.pad_mode == "constant":
+        pad_width = [(0, 0)] + [(int(p), int(p)) for p in self.pad_size]
+        if pad_value is not None:
+            arr = _promote_for_negative_pad(volume) if pad_value < 0 else volume
+            return np.pad(arr, pad_width, mode="constant", constant_values=pad_value)
+        np_mode = normalize_numpy_pad_mode(self.pad_mode)
+        if np_mode == "constant":
             return np.pad(volume, pad_width, mode="constant", constant_values=0)
-        return np.pad(volume, pad_width, mode=self.pad_mode)
+        return np.pad(volume, pad_width, mode=cast(Any, np_mode))
 
-    def _ensure_minimum_size(self, volume: np.ndarray) -> np.ndarray:
+    def _ensure_minimum_size(
+        self, volume: np.ndarray, *, pad_value: Optional[int] = None
+    ) -> np.ndarray:
         """Pad volume to at least patch_size in all spatial dimensions."""
         ndim = len(self.patch_size)
         has_channel = volume.ndim == ndim + 1
@@ -358,14 +396,28 @@ class CachedVolumeDataset(PatchDataset):
         if all(spatial[i] >= self.patch_size[i] for i in range(ndim)):
             return volume
 
+        if pad_value is not None:
+            arr = _promote_for_negative_pad(volume) if pad_value < 0 else volume
+            return cast(
+                np.ndarray,
+                pad_volume_to_size(arr, self.patch_size, mode="constant", constant_value=pad_value),
+            )
+
+        if self.split_slices is not None:
+            effective_mode = self.split_pad_mode if self.split_pad else "constant"
+            return cast(
+                np.ndarray, pad_volume_to_size(volume, self.patch_size, mode=effective_mode)
+            )
+
         pad_width = [(0, 0)] if has_channel else []
         for i in range(ndim):
             deficit = max(0, self.patch_size[i] - spatial[i])
             pad_width.append((deficit // 2, deficit - deficit // 2))
 
-        if self.pad_mode == "constant":
+        np_mode = normalize_numpy_pad_mode(self.pad_mode)
+        if np_mode == "constant":
             return np.pad(volume, pad_width, mode="constant", constant_values=0)
-        return np.pad(volume, pad_width, mode=self.pad_mode)
+        return np.pad(volume, pad_width, mode=cast(Any, np_mode))
 
     @staticmethod
     def _compute_mask_bbox(

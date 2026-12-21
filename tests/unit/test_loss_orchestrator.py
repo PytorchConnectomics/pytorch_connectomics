@@ -5,8 +5,13 @@ import torch
 import torch.nn as nn
 
 from connectomics.models.losses import LossMetadata, create_loss
-from connectomics.models.losses.losses import WeightedBCEWithLogitsLoss, WeightedMSELoss
-from connectomics.training.losses import LossOrchestrator
+from connectomics.models.losses.losses import (
+    PerChannelBCEWithLogitsLoss,
+    ScnpLoss,
+    WeightedBCEWithLogitsLoss,
+    WeightedMSELoss,
+)
+from connectomics.training.losses import LossOrchestrator, match_target_to_output
 
 
 def _cfg(losses=None, *, heads=None, primary_head=None):
@@ -1487,3 +1492,707 @@ def test_explicit_loss_terms_deep_supervision_resizes_masks_and_respects_main_on
     assert pred_pred_loss.calls[1]["mask_shape"] == (1, 1, 3, 3, 3)
     assert "train_loss_scale_0_term_0_raw" in loss_dict
     assert "train_loss_scale_1_term_1_raw" in loss_dict
+
+
+def test_per_channel_bce_skips_orchestrator_pos_weight_and_matches_direct():
+    class _SpyPerChannelBCE(PerChannelBCEWithLogitsLoss):
+        def __init__(self, **kwargs):
+            super().__init__(**kwargs)
+            self._connectomics_loss_metadata = LossMetadata(
+                name="PerChannelBCEWithLogitsLoss",
+                call_kind="pred_target",
+                target_kind="dense",
+                spatial_weight_arg="weight",
+            )
+            self.received_weights = []
+
+        def forward(self, input, target, weight=None):
+            self.received_weights.append(weight)
+            return super().forward(input, target, weight=weight)
+
+    torch.manual_seed(0)
+    # Deliberately imbalanced channels so any global pos_weight would change the loss.
+    pred = torch.randn(2, 3, 4, 4, 4)
+    labels = torch.zeros(2, 3, 4, 4, 4)
+    labels[:, 0, :1] = 1.0  # ~25% pos
+    labels[:, 1, :3] = 1.0  # ~75% pos
+    labels[:, 2, 0, 0, 0] = 1.0  # sparse pos
+
+    # Case 1: No mask -> weight passed to PerChannelBCEWithLogitsLoss must be None.
+    spy = _SpyPerChannelBCE(auto_pos_weight=True, max_pos_weight=10.0)
+    orch = LossOrchestrator(
+        cfg=_cfg(losses=[{"weight": 1.0}]),
+        loss_functions=nn.ModuleList([spy]),
+        loss_weights=[1.0],
+        enable_nan_detection=True,
+        debug_on_nan=False,
+    )
+    p1 = pred.clone().requires_grad_(True)
+    p2 = pred.clone().requires_grad_(True)
+    loss_orch, loss_dict = orch.compute_standard_loss(p1, labels, stage="train")
+    loss_direct = PerChannelBCEWithLogitsLoss(auto_pos_weight=True, max_pos_weight=10.0)(
+        p2, labels, weight=None
+    )
+    assert spy.received_weights[-1] is None
+    assert torch.allclose(loss_orch, loss_direct, atol=1e-6)
+    assert pytest.approx(loss_dict["train_loss_total"], abs=1e-6) == loss_direct.item()
+    loss_orch.backward()
+    loss_direct.backward()
+    assert torch.allclose(p1.grad, p2.grad, atol=1e-6)
+
+    # Case 2: With affinity target_mask -> passes bool mask directly and matches float mask.
+    target_mask = torch.ones_like(labels, dtype=torch.bool)
+    target_mask[:, 0, 0] = False
+    target_mask[:, 1, :, 0] = False
+    target_mask[:, 2, :, :, 0] = False
+    p3 = pred.clone().requires_grad_(True)
+    p4 = pred.clone().requires_grad_(True)
+    loss_orch_m, _ = orch.compute_standard_loss(p3, labels, stage="train", target_mask=target_mask)
+    target_zeroed = torch.where(target_mask, labels, labels.new_zeros(()))
+    loss_direct_m = PerChannelBCEWithLogitsLoss(auto_pos_weight=True, max_pos_weight=10.0)(
+        p4, target_zeroed, weight=target_mask.float()
+    )
+    assert spy.received_weights[-1] is not None
+    assert spy.received_weights[-1].dtype == torch.bool
+    assert torch.allclose(loss_orch_m, loss_direct_m, atol=1e-6)
+    loss_orch_m.backward()
+    loss_direct_m.backward()
+    assert torch.allclose(p3.grad, p4.grad, atol=1e-6)
+
+
+def test_scnp_loss_does_not_double_reweight_in_orchestrator():
+    torch.manual_seed(7)
+    pred = torch.randn(2, 3, 5, 5, 5)
+    labels = torch.zeros(2, 3, 5, 5, 5)
+    labels[:, 0, 1:3, 1:3, 1:3] = 1.0
+    labels[:, 1, :4] = 1.0
+    labels[:, 2, 0, 0, 0] = 1.0
+    target_mask = torch.ones_like(labels, dtype=torch.bool)
+    target_mask[:, :, -1, :, :] = False
+
+    scnp_orch = create_loss("ScnpLoss", neighborhood_size=3, auto_pos_weight=True)
+    orch = LossOrchestrator(
+        cfg=_cfg(losses=[{"weight": 1.0}]),
+        loss_functions=nn.ModuleList([scnp_orch]),
+        loss_weights=[1.0],
+        enable_nan_detection=True,
+        debug_on_nan=False,
+    )
+    p1 = pred.clone().requires_grad_(True)
+    p2 = pred.clone().requires_grad_(True)
+    loss_orch, _ = orch.compute_standard_loss(p1, labels, stage="train", target_mask=target_mask)
+    target_zeroed = torch.where(target_mask, labels, labels.new_zeros(()))
+    loss_direct = ScnpLoss(neighborhood_size=3, auto_pos_weight=True)(
+        p2, target_zeroed, weight=target_mask.float()
+    )
+    assert torch.allclose(loss_orch, loss_direct, atol=1e-6)
+    loss_orch.backward()
+    loss_direct.backward()
+    assert torch.allclose(p1.grad, p2.grad, atol=1e-6)
+
+
+@pytest.mark.parametrize("loss_name", ["PerChannelBCEWithLogitsLoss", "ScnpLoss"])
+@pytest.mark.parametrize("bad_pos_weight", ["auto", 3.5])
+def test_self_balancing_bce_rejects_term_level_pos_weight(loss_name, bad_pos_weight):
+    loss_fn = create_loss(loss_name)
+    with pytest.raises(ValueError, match="class balancing internally"):
+        LossOrchestrator(
+            cfg=_cfg(losses=[{"weight": 1.0, "pos_weight": bad_pos_weight}]),
+            loss_functions=nn.ModuleList([loss_fn]),
+            loss_weights=[1.0],
+            enable_nan_detection=False,
+            debug_on_nan=False,
+        )
+
+
+@pytest.mark.parametrize("reduction", ["mean", "sum", "none"])
+@pytest.mark.parametrize("case", ["full", "batch", "empty_channel", "empty"])
+def test_per_channel_bce_bool_weight_matches_float_weight(reduction, case):
+    torch.manual_seed(11)
+    x = torch.randn(2, 3, 3, 4, 4)
+    y = (torch.rand_like(x) > 0.35).float()
+    mask = torch.rand_like(x) > 0.25
+    if case == "batch":
+        mask = mask[:1]
+    elif case == "empty_channel":
+        mask[:, 1] = False
+    elif case == "empty":
+        mask.zero_()
+
+    a = x.clone().requires_grad_(True)
+    b = x.clone().requires_grad_(True)
+    loss_fn = PerChannelBCEWithLogitsLoss(auto_pos_weight=True, reduction=reduction)
+    out_float = loss_fn(a, y, weight=mask.float())
+    out_bool = loss_fn(b, y, weight=mask)
+    assert torch.allclose(out_bool, out_float, atol=1e-6)
+    out_float.sum().backward()
+    out_bool.sum().backward()
+    assert torch.allclose(b.grad, a.grad, atol=1e-6)
+
+
+def test_match_target_to_output_clamps_unit_and_signed_ranges():
+    unit = torch.tensor([[[[[0.0, 1.0, 0.0, 1.0]]]]])
+    signed = torch.tensor([[[[[-1.0, 1.0, -1.0, 1.0]]]]])
+    out_like = torch.zeros(1, 1, 1, 1, 2)
+    r_unit = match_target_to_output(unit, out_like)
+    r_signed = match_target_to_output(signed, out_like)
+    assert r_unit.min() >= 0.0 and r_unit.max() <= 1.0
+    assert r_signed.min() >= -1.0 and r_signed.max() <= 1.0
+
+
+def test_masked_multiclass_ce_and_dice_ce_preserve_class_index_targets():
+    """Regression for PR #22 P0 #1: batch mask must never expand [B,1,...] class-index targets."""
+    logits_ce_u = torch.zeros(1, 3, 1, 1, 3, requires_grad=True)
+    logits_ce_m = torch.zeros(1, 3, 1, 1, 3, requires_grad=True)
+    labels = torch.tensor([[[[[0, 1, 2]]]]], dtype=torch.long)
+    all_valid = torch.ones(1, 1, 1, 1, 3, dtype=torch.float32)
+
+    ce_loss = create_loss("CrossEntropyLoss")
+    orch_ce = LossOrchestrator(
+        cfg=_cfg(losses=[{"weight": 1.0, "target_kind": "class_index"}]),
+        loss_functions=nn.ModuleList([ce_loss]),
+        loss_weights=[1.0],
+        enable_nan_detection=True,
+        debug_on_nan=False,
+    )
+    loss_u, _ = orch_ce.compute_standard_loss(logits_ce_u, labels, stage="train")
+    loss_m, _ = orch_ce.compute_standard_loss(logits_ce_m, labels, stage="train", mask=all_valid)
+    assert torch.isclose(loss_m, loss_u, atol=1e-6)
+    assert torch.isclose(loss_m, torch.log(torch.tensor(3.0)), atol=1e-5)
+    loss_u.backward()
+    loss_m.backward()
+    assert logits_ce_m.grad is not None and logits_ce_u.grad is not None
+    assert logits_ce_m.grad.abs().sum() > 0.0
+    assert torch.allclose(logits_ce_m.grad, logits_ce_u.grad, atol=1e-6)
+
+    # Partial mask ignores masked voxels via ignore_index
+    partial = torch.tensor([[[[[1.0, 1.0, 0.0]]]]], dtype=torch.float32)
+    logits_p = torch.zeros(1, 3, 1, 1, 3, requires_grad=True)
+    loss_p, _ = orch_ce.compute_standard_loss(logits_p, labels, stage="train", mask=partial)
+    loss_p.backward()
+    assert logits_p.grad is not None
+    assert torch.all(logits_p.grad[:, :, 0, 0, 2] == 0.0)
+    assert logits_p.grad[:, :, 0, 0, :2].abs().sum() > 0.0
+
+    # DiceCELoss(to_onehot_y=True) must not raise AssertionError under an all-valid batch mask
+    dice_ce = create_loss("DiceCELoss", to_onehot_y=True, softmax=True)
+    orch_dc = LossOrchestrator(
+        cfg=_cfg(losses=[{"weight": 1.0, "target_kind": "class_index"}]),
+        loss_functions=nn.ModuleList([dice_ce]),
+        loss_weights=[1.0],
+        enable_nan_detection=True,
+        debug_on_nan=False,
+    )
+    ld_u = torch.randn(1, 3, 2, 4, 4, requires_grad=True)
+    ld_m = ld_u.detach().clone().requires_grad_(True)
+    lbl_3d = torch.randint(0, 3, (1, 1, 2, 4, 4), dtype=torch.long)
+    mask_3d = torch.ones(1, 1, 2, 4, 4, dtype=torch.float32)
+    out_u, _ = orch_dc.compute_standard_loss(ld_u, lbl_3d, stage="train")
+    out_m, _ = orch_dc.compute_standard_loss(ld_m, lbl_3d, stage="train", mask=mask_3d)
+    assert torch.isclose(out_m, out_u, atol=1e-6)
+    out_u.backward()
+    out_m.backward()
+    assert torch.allclose(ld_m.grad, ld_u.grad, atol=1e-6)
+
+
+@pytest.mark.parametrize("loss_name", ["PerChannelBCEWithLogitsLoss", "ScnpLoss"])
+def test_self_balancing_bce_and_scnp_support_singleton_channel_batch_mask(loss_name):
+    """Regression for PR #22 P0 #2: [B,1,D,H,W] Lightning batch masks must broadcast cleanly."""
+    torch.manual_seed(5)
+    loss_fn = create_loss(loss_name)
+    orch = LossOrchestrator(
+        cfg=_cfg(losses=[{"weight": 1.0}]),
+        loss_functions=nn.ModuleList([loss_fn]),
+        loss_weights=[1.0],
+        enable_nan_detection=True,
+        debug_on_nan=False,
+    )
+    logits = torch.randn(2, 6, 4, 6, 6, requires_grad=True)
+    target = (torch.rand(2, 6, 4, 6, 6) > 0.4).float()
+    batch_mask = torch.ones(2, 1, 4, 6, 6, dtype=torch.float32)
+    batch_mask[:, :, 0] = 0.0
+
+    loss, _ = orch.compute_standard_loss(logits, target, stage="train", mask=batch_mask)
+    assert torch.isfinite(loss)
+    loss.backward()
+    assert logits.grad is not None and torch.isfinite(logits.grad).all()
+    # Invalid masked slab must receive exact zero gradient (including SCNP neighborhood pooling)
+    assert torch.all(logits.grad[:, :, 0] == 0.0)
+
+
+def test_orchestrator_fp16_ds_promotion_float64_large_and_val_nan():
+    """Regressions for PR #24 P1 #5: fp16 promotion, finite float64 > 1e38, and val NaN checks."""
+
+    class _ConstLoss(nn.Module):
+        def __init__(self, val: float, dtype: torch.dtype):
+            super().__init__()
+            self.val = val
+            self.dtype = dtype
+
+        def forward(self, pred: torch.Tensor, target: torch.Tensor) -> torch.Tensor:
+            return pred.mean().to(self.dtype) * 0.0 + torch.tensor(self.val, dtype=self.dtype)
+
+    # Two finite fp16 deep-supervision scale losses of 49984 with weights [1.0, 0.5]
+    # must accumulate in float32 to 74976 without overflowing fp16 max (65504).
+    cfg_fp16 = _cfg(losses=[{"weight": 1.0}])
+    cfg_fp16.model.loss.deep_supervision_weights = [1.0, 0.5]
+    orch_fp16 = LossOrchestrator(
+        cfg=cfg_fp16,
+        loss_functions=nn.ModuleList([_ConstLoss(49984.0, torch.float16)]),
+        loss_weights=[1.0],
+        enable_nan_detection=True,
+        debug_on_nan=False,
+    )
+    outputs_fp16 = {
+        "output": torch.zeros(1, 1, 4, 4, 4, dtype=torch.float16, requires_grad=True),
+        "ds_1": torch.zeros(1, 1, 2, 2, 2, dtype=torch.float16, requires_grad=True),
+    }
+    labels_fp16 = torch.zeros(1, 1, 4, 4, 4, dtype=torch.float16)
+    ds_total, ds_dict = orch_fp16.compute_deep_supervision_loss(
+        outputs_fp16, labels_fp16, stage="train"
+    )
+    assert ds_total.dtype == torch.float32
+    assert torch.isclose(ds_total, torch.tensor(74976.0, dtype=torch.float32), atol=1.0)
+    assert ds_dict["train_loss_total"] == pytest.approx(74976.0, abs=1.0)
+
+    # Finite float64 loss of 1e40 (> float32 max) must NOT be misclassified as inf.
+    orch_f64 = LossOrchestrator(
+        cfg=_cfg(losses=[{"weight": 1.0}]),
+        loss_functions=nn.ModuleList([_ConstLoss(1e40, torch.float64)]),
+        loss_weights=[1.0],
+        enable_nan_detection=True,
+        debug_on_nan=False,
+    )
+    p64 = torch.zeros(1, 1, 2, 2, 2, dtype=torch.float64, requires_grad=True)
+    loss_f64, dict_f64 = orch_f64.compute_standard_loss(p64, torch.zeros_like(p64), stage="train")
+    assert loss_f64.dtype == torch.float64 and torch.isfinite(loss_f64)
+    assert dict_f64["train_loss_total"] == pytest.approx(1e40, rel=1e-6)
+
+    # Genuine float32 overflow on weighted loss and NaN during validation must both raise.
+    orch_ovf = LossOrchestrator(
+        cfg=_cfg(losses=[{"weight": 1e10}]),
+        loss_functions=nn.ModuleList([_ConstLoss(1e30, torch.float32)]),
+        loss_weights=[1e10],
+        enable_nan_detection=True,
+        debug_on_nan=False,
+    )
+    p32 = torch.zeros(1, 1, 2, 2, 2, dtype=torch.float32, requires_grad=True)
+    with pytest.raises(ValueError, match="NaN/Inf"):
+        orch_ovf.compute_standard_loss(p32, torch.zeros_like(p32), stage="train")
+
+    orch_val_nan = LossOrchestrator(
+        cfg=_cfg(losses=[{"weight": 1.0}]),
+        loss_functions=nn.ModuleList([_ConstLoss(float("nan"), torch.float32)]),
+        loss_weights=[1.0],
+        enable_nan_detection=True,
+        debug_on_nan=False,
+    )
+    with pytest.raises(ValueError, match="NaN/Inf"):
+        orch_val_nan.compute_standard_loss(p32, torch.zeros_like(p32), stage="val")
+
+
+def test_masked_dice_ce_and_plain_bce_match_valid_only_reference():
+    """Regression for PR #24 P0 #3: exact masked DiceCE and plain BCEWithLogitsLoss."""
+    # DiceCELoss(softmax=True, to_onehot_y=True) with mask [1, 0, 0]
+    dice_ce = create_loss("DiceCELoss", softmax=True, to_onehot_y=True)
+    orch_dc = LossOrchestrator(
+        cfg=_cfg(losses=[{"weight": 1.0, "target_kind": "class_index"}]),
+        loss_functions=nn.ModuleList([dice_ce]),
+        loss_weights=[1.0],
+        enable_nan_detection=True,
+        debug_on_nan=False,
+    )
+    logits_full = torch.zeros(1, 3, 1, 1, 3, requires_grad=True)
+    target_full = torch.tensor([[[[[1, 0, 0]]]]], dtype=torch.long)
+    mask_100 = torch.tensor([[[[[1.0, 0.0, 0.0]]]]], dtype=torch.float32)
+
+    logits_ref = torch.zeros(1, 3, 1, 1, 1, requires_grad=True)
+    target_ref = torch.tensor([[[[[1]]]]], dtype=torch.long)
+    ref_loss = dice_ce(logits_ref, target_ref)
+    ref_loss.backward()
+
+    masked_loss, _ = orch_dc.compute_standard_loss(
+        logits_full, target_full, stage="train", mask=mask_100
+    )
+    assert torch.isclose(masked_loss, ref_loss, atol=1e-5)
+    masked_loss.backward()
+    assert logits_full.grad is not None and logits_ref.grad is not None
+    assert torch.allclose(logits_full.grad[:, :, :, :, :1], logits_ref.grad, atol=1e-5)
+    assert torch.all(logits_full.grad[:, :, :, :, 1:] == 0.0)
+
+    # Fully masked DiceCE returns differentiable zero
+    logits_zero = torch.zeros(1, 3, 1, 1, 3, requires_grad=True)
+    all_invalid = torch.zeros_like(mask_100)
+    zero_loss, _ = orch_dc.compute_standard_loss(
+        logits_zero, target_full, stage="train", mask=all_invalid
+    )
+    assert float(zero_loss.item()) == 0.0
+    zero_loss.backward()
+    assert logits_zero.grad is not None and torch.all(logits_zero.grad == 0.0)
+
+    # Plain nn.BCEWithLogitsLoss must normalize by valid voxels only (not full patch)
+    orch_bce = LossOrchestrator(
+        cfg=_cfg(losses=[{"weight": 1.0}]),
+        loss_functions=nn.ModuleList([nn.BCEWithLogitsLoss()]),
+        loss_weights=[1.0],
+        enable_nan_detection=True,
+        debug_on_nan=False,
+    )
+    bce_logits = torch.zeros(1, 1, 1, 1, 3, requires_grad=True)
+    bce_target = torch.tensor([[[[[1.0, 0.0, 0.0]]]]], dtype=torch.float32)
+    bce_loss, _ = orch_bce.compute_standard_loss(
+        bce_logits, bce_target, stage="train", mask=mask_100
+    )
+    assert torch.isclose(bce_loss, torch.log(torch.tensor(2.0)), atol=1e-6)
+    bce_loss.backward()
+    assert bce_logits.grad is not None
+    assert torch.isclose(bce_logits.grad[0, 0, 0, 0, 0], torch.tensor(-0.5), atol=1e-6)
+    assert torch.all(bce_logits.grad[0, 0, 0, 0, 1:] == 0.0)
+
+    bce_logits_empty = torch.zeros(1, 1, 1, 1, 3, requires_grad=True)
+    bce_empty, _ = orch_bce.compute_standard_loss(
+        bce_logits_empty, bce_target, stage="train", mask=all_invalid
+    )
+    assert float(bce_empty.item()) == 0.0
+    bce_empty.backward()
+    assert bce_logits_empty.grad is not None and torch.all(bce_logits_empty.grad == 0.0)
+
+
+def test_masked_ce_unsigned_targets_and_large_fp16_reduction():
+    """Regression for PR #24 P1 #6: uint8/uint16 CE targets and 65536-site fp16 CE reduction."""
+    import math
+
+    ce = create_loss("CrossEntropyLoss")
+    orch = LossOrchestrator(
+        cfg=_cfg(losses=[{"weight": 1.0, "target_kind": "class_index"}]),
+        loss_functions=nn.ModuleList([ce]),
+        loss_weights=[1.0],
+        enable_nan_detection=True,
+        debug_on_nan=False,
+    )
+    for dt in (torch.uint8, getattr(torch, "uint16", torch.uint8)):
+        logits = torch.zeros(1, 3, 1, 1, 3, requires_grad=True)
+        labels = torch.tensor([[[[[0, 1, 2]]]]], dtype=dt)
+        mask = torch.tensor([[[[[1.0, 1.0, 0.0]]]]], dtype=torch.float32)
+        loss, _ = orch.compute_standard_loss(logits, labels, stage="train", mask=mask)
+        assert torch.isclose(loss, torch.log(torch.tensor(3.0)), atol=1e-5)
+        loss.backward()
+        assert logits.grad is not None
+        assert torch.all(logits.grad[:, :, 0, 0, 2] == 0.0)
+        assert logits.grad[:, :, 0, 0, :2].abs().sum() > 0.0
+
+    # 65,536-site fp16 masked CE (denom=65535 > fp16 max 65504) must not overflow to 0 or NaN
+    for num_classes in (2, 3):
+        logits_fp16 = torch.zeros(
+            1, num_classes, 16, 64, 64, dtype=torch.float16, requires_grad=True
+        )
+        labels_fp16 = torch.zeros(1, 1, 16, 64, 64, dtype=torch.long)
+        mask_fp16 = torch.ones(1, 1, 16, 64, 64, dtype=torch.float32)
+        mask_fp16[0, 0, 0, 0, 0] = 0.0
+        loss_fp16, _ = orch.compute_standard_loss(
+            logits_fp16, labels_fp16, stage="train", mask=mask_fp16
+        )
+        expected = math.log(num_classes)
+        assert torch.isfinite(loss_fp16) and float(loss_fp16.item()) == pytest.approx(
+            expected, abs=5e-3
+        )
+        loss_fp16.backward()
+        assert logits_fp16.grad is not None and torch.isfinite(logits_fp16.grad).all()
+        assert logits_fp16.grad.abs().sum() > 0.0
+
+
+def test_uncertainty_and_gradnorm_weighting_with_partial_ds_tasks():
+    """Regression for PR #24 P2: task weighters select parameters by active task identity on DS."""
+    from connectomics.training.losses.balancing import (
+        GradNormLossWeighter,
+        UncertaintyLossWeighter,
+    )
+
+    class _UnitLoss(nn.Module):
+        def forward(self, pred: torch.Tensor, target: torch.Tensor) -> torch.Tensor:
+            return pred.mean() * 0.0 + 1.0
+
+    # 2 tasks, task 1 excluded from DS -> scale 1 loss must be 0.5 (not 1.0)
+    cfg2 = _cfg(
+        losses=[
+            {"weight": 1.0, "apply_deep_supervision": True},
+            {"weight": 1.0, "apply_deep_supervision": False},
+        ],
+    )
+    cfg2.model.loss.deep_supervision_weights = [1.0, 1.0]
+    orch2 = LossOrchestrator(
+        cfg=cfg2,
+        loss_functions=nn.ModuleList([_UnitLoss(), _UnitLoss()]),
+        loss_weights=[1.0, 1.0],
+        loss_weighter=UncertaintyLossWeighter(num_tasks=2),
+        enable_nan_detection=True,
+        debug_on_nan=False,
+    )
+    outputs = {
+        "output": torch.zeros(1, 1, 4, 4, 4, requires_grad=True),
+        "ds_1": torch.zeros(1, 1, 2, 2, 2, requires_grad=True),
+    }
+    labels = torch.zeros(1, 1, 4, 4, 4)
+    _, ld2 = orch2.compute_deep_supervision_loss(outputs, labels, stage="train")
+    assert ld2["train_loss_scale_0"] == pytest.approx(1.0, abs=1e-6)
+    assert ld2["train_loss_scale_1"] == pytest.approx(0.5, abs=1e-6)
+
+    # 3 tasks with 2 active on DS must not raise a shape error for either weighter
+    cfg3 = _cfg(
+        losses=[
+            {"weight": 1.0, "apply_deep_supervision": True},
+            {"weight": 1.0, "apply_deep_supervision": False},
+            {"weight": 1.0, "apply_deep_supervision": True},
+        ],
+    )
+    cfg3.model.loss.deep_supervision_weights = [1.0, 0.5]
+    for weighter in (UncertaintyLossWeighter(num_tasks=3), GradNormLossWeighter(num_tasks=3)):
+        orch3 = LossOrchestrator(
+            cfg=cfg3,
+            loss_functions=nn.ModuleList([_UnitLoss(), _UnitLoss(), _UnitLoss()]),
+            loss_weights=[1.0, 1.0, 1.0],
+            loss_weighter=weighter,
+            enable_nan_detection=True,
+            debug_on_nan=False,
+        )
+        total3, ld3 = orch3.compute_deep_supervision_loss(outputs, labels, stage="train")
+        assert torch.isfinite(total3)
+        assert "train_loss_scale_1" in ld3
+
+
+def test_direct_singleton_mask_and_scnp_masked_nan_isolation():
+    """Regression for PR #24 P2: direct singleton masks and masked NaN isolation in SCNP."""
+    from connectomics.models.losses.losses import ScnpLoss
+
+    torch.manual_seed(7)
+    x = torch.randn(2, 3, 4, 4, 4)
+    y = (torch.rand_like(x) > 0.4).float()
+    singleton_mask = torch.ones(2, 1, 4, 4, 4, dtype=torch.bool)
+    singleton_mask[:, :, 0] = False
+    expanded_mask = singleton_mask.expand_as(x)
+
+    for loss_fn in (
+        PerChannelBCEWithLogitsLoss(reduction="mean"),
+        PerChannelBCEWithLogitsLoss(reduction="sum"),
+        ScnpLoss(neighborhood_size=3, reduction="mean"),
+    ):
+        a = x.clone().requires_grad_(True)
+        b = x.clone().requires_grad_(True)
+        la = loss_fn(a, y, weight=singleton_mask)
+        lb = loss_fn(b, y, weight=expanded_mask)
+        assert torch.isclose(la, lb, atol=1e-6)
+        la.backward()
+        lb.backward()
+        assert a.grad is not None and b.grad is not None
+        assert torch.allclose(a.grad, b.grad, atol=1e-6)
+
+    # Masked NaNs in SCNP must not contaminate pooling of neighboring valid voxels
+    scnp = ScnpLoss(neighborhood_size=3)
+    x_nan = x.clone()
+    x_nan[:, :, 0] = float("nan")
+    x_nan.requires_grad_(True)
+    loss_nan = scnp(x_nan, y, weight=singleton_mask)
+    assert torch.isfinite(loss_nan)
+    loss_nan.backward()
+    assert x_nan.grad is not None
+    assert torch.isfinite(x_nan.grad[:, :, 1:]).all()
+    assert torch.all(x_nan.grad[:, :, 0] == 0.0)
+
+
+def test_match_target_to_output_preserves_large_int64_ids():
+    """Regression for PR #24 P2: nearest resizing must preserve int64 IDs > 2^24."""
+    big_id = 16_777_217
+    lbl = torch.full((1, 1, 4, 4, 4), big_id, dtype=torch.int64)
+    out = torch.zeros(1, 1, 2, 2, 2, dtype=torch.float32)
+    resized = match_target_to_output(lbl, out)
+    assert resized.dtype == torch.int64
+    assert torch.all(resized == big_id)
+
+
+def test_fable_n1_n2_n7_n8_masked_single_ch_dice_ce_tversky_soft_ce_and_mse():
+    """Regressions for PR #24 Fable review N1, N2, N7, N8."""
+    from monai.losses import DiceCELoss, DiceLoss, TverskyLoss
+
+    # N1: 1-channel DiceCELoss(sigmoid=True) under a mask must not crash on loss_fn.bce
+    dc1 = DiceCELoss(sigmoid=True)
+    orch_dc1 = LossOrchestrator(
+        cfg=_cfg(losses=[{"weight": 1.0}]),
+        loss_functions=nn.ModuleList([dc1]),
+        loss_weights=[1.0],
+        enable_nan_detection=True,
+        debug_on_nan=False,
+    )
+    l1 = torch.tensor([[[[[0.5, -0.5, 2.0]]]]], requires_grad=True)
+    t1 = torch.tensor([[[[[1.0, 0.0, 0.0]]]]])
+    m1 = torch.tensor([[[[[1.0, 1.0, 0.0]]]]])
+    out_dc1, _ = orch_dc1.compute_standard_loss(l1, t1, stage="train", mask=m1)
+    ref_dc1 = dc1(l1[:, :, :, :, :2], t1[:, :, :, :, :2])
+    assert torch.isclose(out_dc1, ref_dc1, atol=1e-5)
+    out_dc1.backward()
+    assert l1.grad is not None and float(l1.grad[0, 0, 0, 0, 2].item()) == 0.0
+
+    # N2: TverskyLoss(alpha=0.3, beta=0.7) must NOT be hijacked into plain DiceLoss
+    tv = TverskyLoss(sigmoid=True, alpha=0.3, beta=0.7)
+    plain_dice = DiceLoss(sigmoid=True)
+    orch_tv = LossOrchestrator(
+        cfg=_cfg(losses=[{"weight": 1.0}]),
+        loss_functions=nn.ModuleList([tv]),
+        loss_weights=[1.0],
+        enable_nan_detection=True,
+        debug_on_nan=False,
+    )
+    orch_pd = LossOrchestrator(
+        cfg=_cfg(losses=[{"weight": 1.0}]),
+        loss_functions=nn.ModuleList([plain_dice]),
+        loss_weights=[1.0],
+        enable_nan_detection=True,
+        debug_on_nan=False,
+    )
+    lt = torch.tensor([[[[[0.8, -0.2, 0.3, -0.9]]]]], requires_grad=True)
+    tt = torch.tensor([[[[[1.0, 0.0, 0.0, 1.0]]]]])
+    mt = torch.tensor([[[[[1.0, 1.0, 1.0, 0.0]]]]])
+    tv_loss, _ = orch_tv.compute_standard_loss(lt, tt, stage="train", mask=mt)
+    pd_loss, _ = orch_pd.compute_standard_loss(lt.detach().clone(), tt, stage="train", mask=mt)
+    assert not torch.isclose(tv_loss, pd_loss, atol=1e-3)
+
+    # N7: Soft-target DiceCE under a mask honors cross_entropy weight & label_smoothing
+    w_cls = torch.tensor([1.0, 3.0, 0.5])
+    dc_soft = DiceCELoss(softmax=True, weight=w_cls, label_smoothing=0.1)
+    orch_soft = LossOrchestrator(
+        cfg=_cfg(losses=[{"weight": 1.0}]),
+        loss_functions=nn.ModuleList([dc_soft]),
+        loss_weights=[1.0],
+        enable_nan_detection=True,
+        debug_on_nan=False,
+    )
+    torch.manual_seed(3)
+    ls = torch.randn(1, 3, 1, 1, 3, requires_grad=True)
+    ts = torch.softmax(torch.randn(1, 3, 1, 1, 3), dim=1)
+    ms = torch.tensor([[[[[1.0, 1.0, 0.0]]]]])
+    masked_soft, _ = orch_soft.compute_standard_loss(ls, ts, stage="train", mask=ms)
+    ref_soft = dc_soft(ls[:, :, :, :, :2], ts[:, :, :, :, :2])
+    assert torch.isclose(masked_soft, ref_soft, atol=1e-5)
+
+    # Hard-target multi-class DiceCE under partial AND all-zero mask (no NaN grad leak)
+    dc_hard = DiceCELoss(
+        to_onehot_y=True, softmax=True, weight=torch.tensor([1.0, 2.0, 0.5]), label_smoothing=0.05
+    )
+    orch_hard = LossOrchestrator(
+        cfg=_cfg(losses=[{"weight": 1.0, "target_kind": "class_index"}]),
+        loss_functions=nn.ModuleList([dc_hard]),
+        loss_weights=[1.0],
+        enable_nan_detection=True,
+        debug_on_nan=False,
+    )
+    lh = torch.randn(1, 3, 1, 1, 3, requires_grad=True)
+    th = torch.tensor([[[[[0, 2, 1]]]]], dtype=torch.long)
+    mh = torch.tensor([[[[[1.0, 1.0, 0.0]]]]])
+    hard_loss, _ = orch_hard.compute_standard_loss(lh, th, stage="train", mask=mh)
+    ref_hard = dc_hard(lh[:, :, :, :, :2], th[:, :, :, :, :2])
+    assert torch.isclose(hard_loss, ref_hard, atol=1e-5)
+    lh0 = torch.randn(1, 3, 1, 1, 2, requires_grad=True)
+    zero_hard, _ = orch_hard.compute_standard_loss(
+        lh0, th[:, :, :, :, :2], stage="train", mask=torch.zeros(1, 1, 1, 1, 2)
+    )
+    assert float(zero_hard.item()) == 0.0
+    zero_hard.backward()
+    assert lh0.grad is not None and torch.isfinite(lh0.grad).all() and (lh0.grad == 0).all()
+
+    # N8: Masked MSELoss matches valid-only reference exactly (not clamp_min=-20 squared)
+    orch_mse = LossOrchestrator(
+        cfg=_cfg(losses=[{"weight": 1.0}]),
+        loss_functions=nn.ModuleList([nn.MSELoss()]),
+        loss_weights=[1.0],
+        enable_nan_detection=True,
+        debug_on_nan=False,
+    )
+    pm = torch.tensor([[[[[1.5, -0.5, 9.0]]]]], requires_grad=True)
+    tm = torch.tensor([[[[[0.5, 0.5, -9.0]]]]])
+    mm = torch.tensor([[[[[1.0, 1.0, 0.0]]]]])
+    mse_val, _ = orch_mse.compute_standard_loss(pm, tm, stage="train", mask=mm)
+    assert torch.isclose(mse_val, torch.tensor(1.0), atol=1e-6)
+    mse_val.backward()
+    assert pm.grad is not None and float(pm.grad[0, 0, 0, 0, 2].item()) == 0.0
+
+
+def test_match_target_to_output_supports_2d_bool_and_int_ds_accumulator():
+    """Regression for PR #22 P2: 2D bilinear, bool nearest, and int labels in deep supervision."""
+    t2d = torch.linspace(0.0, 1.0, 16, dtype=torch.float32).reshape(1, 1, 4, 4)
+    out2d = torch.zeros(1, 1, 2, 2, dtype=torch.float32)
+    r2d = match_target_to_output(t2d, out2d)
+    assert tuple(r2d.shape) == (1, 1, 2, 2) and r2d.dtype == torch.float32
+
+    b3d = torch.tensor([[[[[True, False], [False, True]]]]], dtype=torch.bool)
+    rb = match_target_to_output(b3d, torch.zeros(1, 1, 1, 1, 1))
+    assert rb.dtype == torch.bool and tuple(rb.shape) == (1, 1, 1, 1, 1)
+
+    ce = create_loss("CrossEntropyLoss")
+    orch = LossOrchestrator(
+        cfg=_cfg(losses=[{"weight": 1.0, "target_kind": "class_index"}]),
+        loss_functions=nn.ModuleList([ce]),
+        loss_weights=[1.0],
+        enable_nan_detection=True,
+        debug_on_nan=False,
+    )
+    outputs = {
+        "output": torch.randn(1, 3, 4, 4, 4, requires_grad=True),
+        "ds_1": torch.randn(1, 3, 2, 2, 2, requires_grad=True),
+    }
+    int_labels = torch.randint(0, 3, (1, 1, 4, 4, 4), dtype=torch.long)
+    ds_loss, _ = orch.compute_deep_supervision_loss(outputs, int_labels, stage="train")
+    assert ds_loss.is_floating_point() and torch.isfinite(ds_loss)
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+@pytest.mark.parametrize("kind", ["standard", "scale", "deep"])
+def test_loss_scalars_deferred_on_device(monkeypatch, kind, enabled):
+    from connectomics.training.losses.balancing import UncertaintyLossWeighter
+
+    orch = LossOrchestrator(
+        cfg=_cfg(losses=[{"weight": 1.0}, {"weight": 2.0}]),
+        loss_functions=nn.ModuleList([nn.BCEWithLogitsLoss(), nn.BCEWithLogitsLoss()]),
+        loss_weights=[1.0, 2.0],
+        enable_nan_detection=enabled,
+        loss_weighter=UncertaintyLossWeighter(2),
+    )
+    pred = torch.randn(1, 1, 2, 2, 2, requires_grad=True)
+    target = torch.zeros_like(pred)
+
+    def compute(x, sync):
+        if kind == "scale":
+            return orch.compute_loss_for_scale(x, target, 0, sync_scalars=sync)
+        if kind == "deep":
+            return orch.compute_deep_supervision_loss(
+                {"output": pred, "ds_1": x}, target, sync_scalars=sync
+            )
+        return orch.compute_standard_loss(x, target, sync_scalars=sync)
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("host extraction or check on unchecked step")
+
+    with monkeypatch.context() as patch:
+        for name in ("cpu", "item", "tolist"):
+            patch.setattr(torch.Tensor, name, unexpected)
+        patch.setattr(orch, "_check_loss_is_finite", unexpected)
+        loss, metrics = compute(pred * float("nan"), False)
+    assert loss.requires_grad
+    assert all(
+        v.ndim == 0 and not v.requires_grad and v.device == pred.device for v in metrics.values()
+    )
+    if enabled:
+        flag = orch._last_step_nonfinite
+        assert flag.dtype == torch.bool and flag.ndim == 0 and flag.item()
+    else:
+        assert orch._last_step_nonfinite is None
+    transfers = []
+    cpu = torch.Tensor.cpu
+
+    def record(t):
+        transfers.append(t.numel())
+        return cpu(t)
+
+    monkeypatch.setattr(torch.Tensor, "cpu", record)
+    _, checked = compute(pred, True)
+    assert transfers == [len(checked)]
+    assert all(isinstance(v, float) for v in checked.values())
+    assert orch._last_step_nonfinite is None

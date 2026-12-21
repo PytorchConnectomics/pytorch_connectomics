@@ -2,10 +2,10 @@
 <img src="./.github/logo_fullname.png" width="450"></a>
 
 <p align="left">
-    <a href="https://www.python.org/"><img src="https://img.shields.io/badge/Python-3.11+-ff69b4.svg" /></a>
-    <a href="https://pytorch.org/"><img src="https://img.shields.io/badge/PyTorch-1.8+-2BAF2B.svg" /></a>
-    <a href="https://lightning.ai/"><img src="https://img.shields.io/badge/Lightning-2.0+-792EE5.svg" /></a>
-    <a href="https://monai.io/"><img src="https://img.shields.io/badge/MONAI-0.9+-00A3E0.svg" /></a>
+    <a href="https://www.python.org/"><img src="https://img.shields.io/badge/Python-3.11–3.12-ff69b4.svg" /></a>
+    <a href="https://pytorch.org/"><img src="https://img.shields.io/badge/PyTorch-2.2+-2BAF2B.svg" /></a>
+    <a href="https://lightning.ai/"><img src="https://img.shields.io/badge/Lightning-2.2+-792EE5.svg" /></a>
+    <a href="https://monai.io/"><img src="https://img.shields.io/badge/MONAI-1.3+-00A3E0.svg" /></a>
     <a href="https://github.com/PytorchConnectomics/pytorch_connectomics/blob/master/LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg" /></a>
     <a href="https://join.slack.com/t/pytorchconnectomics/shared_invite/zt-obufj5d1-v5_NndNS5yog8vhxy4L12w"><img src="https://img.shields.io/badge/Slack-Join-CC8899.svg" /></a>
     <a href="https://arxiv.org/abs/2112.05754"><img src="https://img.shields.io/badge/arXiv-2112.05754-FF7F50.svg" /></a>
@@ -15,41 +15,44 @@
 
 ---
 
-Research workflows are developed separately and are not part of this distribution.
-
 ## What you can segment
 
-One tutorial per dataset (`tutorials/<config>`). "PyTC" is the released checkpoint (linked to
-its weights on Hugging Face), "SOTA" the best published score on the same data and metric; the
-better of the two is **bold**. EMNeuron: mean VI over the three out-of-distribution volumes with
-`DECODER=agglo`, the best of the three decoders (added after scoring; 0.900 with the
-pre-specified default; see the tutorial README).
-
-| Structure | Dataset | Tutorial config | PyTC | Prior SOTA |
-| --- | --- | --- | --- | --- |
-| Neurons | EMNeuron (SegNeuron) | `neuron_segneuron/*` | [**VI 0.821 ↓**](https://huggingface.co/pytc/tutorial/tree/main/neuron_segneuron) | VI 0.887 ([SegNeuron](https://github.com/yanchaoz/SegNeuron)) |
-| Neurons | NISB-base | `neuron_nisb/*` | [NERL 0.601 ↑](https://huggingface.co/pytc/tutorial/tree/main/neuron_nisb) | Ours |
-| Neurons | SNEMI3D | `neuron_snemi/*` | — | — |
-| Mitochondria | Lucchi++ | `mito_lucchi++/mito_lucchi++` | [Jaccard 0.935 ↑](https://huggingface.co/pytc/tutorial/tree/main/mito_lucchi%2B%2B) | Ours |
-| Mitochondria | MitoEM | `mitoEM/*` | — | — |
-| Mitochondria | MitoLab, BetaSeg | `mito_mitolab`, `mito_betaseg` | — | — |
-| Synapses | CREMI | `syn_cremi` | — | — |
-| Vesicles | XM | `vesicle_xm` | — | — |
-| Nuclei | NucMM-Z | `nuc_nucmm-z` | — | — |
-| Blood vessel | — | (coming) | — | — |
-
-<!-- Maintainer TODO: replace "—" with scores of released checkpoints and published SOTA. -->
-
-- **Tutorial model uploads:** [`huggingface.co/pytc/tutorial`](https://huggingface.co/pytc/tutorial/tree/main)
-  (one folder per tutorial; upload targets and status in [`tutorials/README.md`](tutorials/README.md)).
-- **Data & evaluation management:** [`pytc-bench`](https://github.com/PytorchConnectomics/pytc-bench).
+| Scale           | Structure       | Datasets                                    | Tutorial config                                                  |
+|-----------------|-----------------|---------------------------------------------|------------------------------------------------------------------|
+| Tissue-scale    | Blood vessel    | —                                           | (coming)                                                         |
+| Tissue-scale    | Nuclei          | NucMM-Z                                     | `nuc_nucmm-z`                                                    |
+| Cell-scale      | Neurons         | SNEMI3D, BANIS, EMNeuron (SegNeuron), dLGN | `neuron_snemi/*`, `neuron_nisb/*`, `neuron_segneuron/*`, `neuron_seg256nm/*`, `neuron_dlgn/*` |
+| Cell-scale      | Synapses        | CREMI                                       | `syn_cremi`                                                      |
+| Cell-scale      | Fibers          | Linghu26                                    | `fiber_linghu26`                                                 |
+| Organelle-scale | Mitochondria    | Lucchi++, MitoEM, MitoLab, BetaSeg          | `mito_lucchi++/mito_lucchi++`, `mitoEM/*`, `mito_mitolab`, `mito_betaseg` |
+| Organelle-scale | Vesicles        | XM                                          | `vesicle_xm`                                                     |
 
 Download sample data for `lucchi++`, `snemi`, `mitoem`, or `cremi` with
 `just download <name>`.
 
-**Neurons in your own EM volume, no training:** the pretrained EMNeuron model runs zero-shot
-with `tutorials/neuron_segneuron/predict.sh` and fine-tunes with
-`tutorials/neuron_segneuron/finetune.sh`; see [its README](tutorials/neuron_segneuron/README.md).
+---
+
+## Benchmarks
+
+Headline metric per public benchmark. Full tables, training curves, and pretrained
+checkpoints live in **[`docs/benchmarks/`](docs/benchmarks/)**.
+
+| Dataset   | Task                    | Architecture       | Metric          | Score |
+|-----------|-------------------------|--------------------|-----------------|-------|
+| Lucchi++  | Mito — semantic         | MedNeXt-S          | Jaccard ↑       | [0.935](https://huggingface.co/pytc/tutorial/tree/main/mito_lucchi%2B%2B) |
+| MitoEM-R  | Mito — instance         | MedNeXt-L + waterz | AP ↑            | —     |
+| SNEMI3D   | Neurons — instance      | MedNeXt-S + waterz | adapted Rand ↓  | —     |
+| BANIS     | Neurons — instance      | MedNeXt-L + cc3d   | NERL ↑          | [0.601](https://huggingface.co/pytc/tutorial/tree/main/neuron_nisb) |
+| EMNeuron (SegNeuron) | Neurons — instance | MedNeXt-L + agglo | VI ↓          | [**0.821**](https://huggingface.co/pytc/tutorial/tree/main/neuron_segneuron) |
+| CREMI     | Synapse — semantic      | MONAI U-Net        | F1 ↑            | —     |
+
+<!-- Maintainer TODO: replace "—" with current scores from the latest released
+checkpoints, prune rows you don't have data for, and link the docs/benchmarks/
+folder once it exists. -->
+
+- **Tutorial model uploads:** [`huggingface.co/pytc/tutorial`](https://huggingface.co/pytc/tutorial/tree/main)
+  (one folder per tutorial; upload targets and status in [`tutorials/README.md`](tutorials/README.md)).
+- **Data & evaluation management:** [`pytc-bench`](https://github.com/PytorchConnectomics/pytc-bench).
 
 ---
 
@@ -92,7 +95,8 @@ See **[INSTALLATION.md](INSTALLATION.md)** for CUDA versions, extras, and troubl
 
 ```bash
 python scripts/check_install.py   # imports + GPU kernel check; must print PASS
-python scripts/main.py --demo     # ~30 s CPU training on synthetic data
+pytc --demo                       # one CPU training step on synthetic data
+pytc-download --list              # available tutorial datasets
 ```
 
 ---
@@ -111,30 +115,34 @@ just tensorboard mito_lucchi++                     # monitor
 **2. Train on your own EM volume** — copy the closest tutorial, point at your data:
 
 ```bash
-cp tutorials/mito_lucchi++/mito_lucchi++.yaml tutorials/<name>.yaml
-# edit train.data.{train,val}.{image,label} paths inside the new YAML
-just train <name>
+name=my_mito.yaml
+cp tutorials/mito_lucchi++/mito_lucchi++.yaml "tutorials/$name"
+# edit data.{train,val}.{image,label} paths inside my_mito.yaml
+just train my_mito
 ```
 
 …or override on the CLI without copying:
 
 ```bash
 python scripts/main.py --config tutorials/mito_lucchi++/mito_lucchi++.yaml \
-    train.data.train.image=/path/to/train.h5 \
-    train.data.train.label=/path/to/label.h5
+    data.train.image=/path/to/train.h5 \
+    data.train.label=/path/to/label.h5
 ```
 
 **3. Fine-tune from a published checkpoint:**
 
 ```bash
-just resume <name> <pretrained.ckpt>
+just resume my_mito <pretrained.ckpt>
 ```
 
 **4. Predict on a new volume (no labels needed):**
 
 ```bash
-just test <name> <ckpt> test.evaluation.enabled=false
+just test my_mito <ckpt> evaluation.enabled=false
 ```
+
+For blockwise affinity segmentation on independent workers, see the
+[experimental bucket-backed workflow](docs/bucket_affinity_cc.md).
 
 **5. Sweep decode params with Optuna:**
 
@@ -179,7 +187,7 @@ EM volume ─[train]─▶ checkpoint ─[infer]─▶ representation ─[decode
 Single CLI dispatches all of them; any field is overridable from the command line:
 
 ```bash
-python scripts/main.py --config <cfg> train.data.dataloader.batch_size=4 train.optimization.max_epochs=200
+python scripts/main.py --config <cfg> data.dataloader.batch_size=4 optimization.max_epochs=200
 ```
 
 ---

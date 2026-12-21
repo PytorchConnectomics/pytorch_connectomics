@@ -4,7 +4,7 @@ For each chunk: read segmentation crop, run kimimaro on it, rasterize
 the resulting per-instance skeleton vertices back into a same-shape
 volume (matching the input dtype) where each skeleton voxel stores
 its instance ID and non-skeleton voxels are 0. The output is consumed
-by ``connectomics.data.processing.distance.skeleton_aware_edt_from_skeleton_vol``
+by ``connectomics.data.processing.skeleton_edt.skeleton_aware_edt_from_skeleton_vol``
 at training time.
 
 Tradeoff: skeletons of neurites crossing chunk boundaries are split.
@@ -20,6 +20,8 @@ from dataclasses import dataclass
 from typing import Tuple
 
 import numpy as np
+
+from connectomics.utils.coordinates import triple
 
 from .chunk_grid import ChunkRef
 from .processor import ChunkedProcessor, ChunkedProcessorConfig
@@ -40,7 +42,7 @@ class SkeletonVolumeConfig(ChunkedProcessorConfig):
 
 class SkeletonVolumeProcessor(ChunkedProcessor):
     """Chunked variant of
-    :func:`connectomics.data.processing.distance.precompute_skeleton_volume`.
+    :func:`connectomics.data.processing.skeleton_edt.precompute_skeleton_volume`.
 
     Output dtype matches the input segmentation dtype (each voxel holds
     an instance ID, so the source dtype is by construction wide enough).
@@ -51,13 +53,11 @@ class SkeletonVolumeProcessor(ChunkedProcessor):
 
     def __init__(self, config: SkeletonVolumeConfig):
         if not isinstance(config, SkeletonVolumeConfig):
-            raise TypeError(
-                f"config must be SkeletonVolumeConfig, got {type(config).__name__}."
-            )
+            raise TypeError(f"config must be SkeletonVolumeConfig, got {type(config).__name__}.")
         super().__init__(config)
 
     def process_chunk(self, chunk_data: np.ndarray, chunk: ChunkRef) -> np.ndarray:
-        from connectomics.data.processing.distance import _batch_skeletonize
+        from connectomics.data.processing.skeleton_edt import _batch_skeletonize
 
         cfg: SkeletonVolumeConfig = self.config  # type: ignore[assignment]
         resolution = tuple(float(v) for v in cfg.resolution)
@@ -84,7 +84,7 @@ class SkeletonVolumeProcessor(ChunkedProcessor):
         for inst_id, verts in vertices_by_id.items():
             if verts.shape[0] == 0:
                 continue
-            v = verts.astype(np.int64, copy=False)
+            v: np.ndarray = verts.astype(np.int64, copy=False)
             mask = np.all((v >= inner_lo) & (v < inner_hi), axis=1)
             v = v[mask] - inner_lo
             if v.shape[0] > 0:
@@ -112,4 +112,4 @@ class SkeletonVolumeProcessor(ChunkedProcessor):
         # symmetrically. For the non-edge case this just gives `overlap`;
         # for edge chunks at the start of an axis, the halo is shorter so
         # the inner_offset matches what was actually trimmed.
-        return tuple(max(0, crop_shape[axis] - inner_shape[axis]) for axis in range(3))
+        return triple(max(0, crop_shape[axis] - inner_shape[axis]) for axis in range(3))

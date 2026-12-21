@@ -5,14 +5,13 @@ import torch
 
 from connectomics.config import Config
 from connectomics.training.lightning.runtime import (
+    _timestamp_file,
     cleanup_run_directory,
+    modify_checkpoint_state,
+    setup_run_directory,
 )
-from connectomics.training.lightning.runtime import modify_checkpoint_state
 from connectomics.training.lightning.runtime import (
     modify_checkpoint_state as runtime_modify_checkpoint_state,
-)
-from connectomics.training.lightning.runtime import (
-    setup_run_directory,
 )
 
 
@@ -27,7 +26,7 @@ def test_setup_run_directory_train_creates_timestamped_layout(tmp_path):
     assert (run_dir / "checkpoints").exists()
     assert (run_dir / "config.yaml").exists()
 
-    timestamp_file = output_base / ".latest_timestamp"
+    timestamp_file = _timestamp_file(output_base)
     assert timestamp_file.exists()
     assert timestamp_file.read_text().strip() == run_dir.name
     assert Path(cfg.save_path) == run_dir / "checkpoints"
@@ -39,7 +38,7 @@ def test_setup_run_directory_train_ddp_reuses_timestamp_file(tmp_path, monkeypat
     output_base.mkdir(parents=True, exist_ok=True)
 
     timestamp = "20250208_112233"
-    (output_base / ".latest_timestamp").write_text(timestamp)
+    _timestamp_file(output_base).write_text(timestamp)
     monkeypatch.setenv("LOCAL_RANK", "1")
 
     run_dir = setup_run_directory("train", cfg, str(output_base))
@@ -67,7 +66,7 @@ def test_setup_run_directory_train_resume_reuses_existing_run_directory(tmp_path
     assert Path(cfg.save_path) == existing_checkpoint_dir
     assert (existing_run_dir / "config.yaml").exists()
 
-    timestamp_file = existing_run_dir.parent / ".latest_timestamp"
+    timestamp_file = _timestamp_file(existing_run_dir.parent)
     assert timestamp_file.exists()
     assert timestamp_file.read_text().strip() == existing_run_dir.name
 
@@ -84,7 +83,7 @@ def test_setup_run_directory_non_train_modes_create_requested_directory(tmp_path
 def test_cleanup_run_directory_removes_timestamp_file(tmp_path):
     output_base = tmp_path / "outputs" / "exp"
     output_base.mkdir(parents=True, exist_ok=True)
-    timestamp_file = output_base / ".latest_timestamp"
+    timestamp_file = _timestamp_file(output_base)
     timestamp_file.write_text("20250208_112233")
 
     cleanup_run_directory(output_base)
@@ -138,9 +137,11 @@ def test_modify_checkpoint_state_applies_selected_resets(tmp_path):
     assert modified_path.name == "temp_modified_checkpoint.ckpt"
 
     loaded = torch.load(modified_path, map_location="cpu", weights_only=False)
-    assert "optimizer_states" not in loaded
-    assert "lr_schedulers" not in loaded
+    assert loaded["optimizer_states"] == []
+    assert loaded["lr_schedulers"] == []
     assert loaded["epoch"] == 0
     assert loaded["global_step"] == 0
+    assert "loops" not in loaded
     assert loaded["callbacks"]["EarlyStopping"]["wait_count"] == 0
-    assert loaded["callbacks"]["EarlyStopping"]["best_score"] is None
+    assert torch.isinf(loaded["callbacks"]["EarlyStopping"]["best_score"])
+    assert loaded["callbacks"]["EarlyStopping"]["best_score"].item() > 0

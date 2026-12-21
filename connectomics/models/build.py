@@ -26,7 +26,7 @@ def build_model(cfg):
     Build model from configuration using architecture registry.
 
     Args:
-        cfg: Hydra config object with model configuration
+        cfg: OmegaConf config object with model configuration
     Returns:
         Instantiated model (left on default device)
 

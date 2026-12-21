@@ -9,23 +9,25 @@ import pytest
 import torch
 
 from connectomics.config.schema.data import AugmentationConfig
-from connectomics.data.augmentation.build import _build_augmentations
-from connectomics.data.augmentation.transforms import (
-    RandAxisPermuted,
-    RandCopyPasted,
+from connectomics.data.augmentation.artifact_sim import (
     RandCutBlurd,
     RandCutNoised,
     RandLostSectiond,
     RandMisAlignmentd,
     RandMissingPartsd,
     RandMissingSectiond,
-    RandMixupd,
     RandMotionBlurd,
-    RandRotate90Alld,
     RandSliceDropd,
     RandSliceDropZd,
     RandSliceShiftd,
     RandSliceShiftZd,
+)
+from connectomics.data.augmentation.build_augmentations import _build_augmentations
+from connectomics.data.augmentation.intensity import RandMixupd
+from connectomics.data.augmentation.spatial import (
+    RandAxisPermuted,
+    RandCopyPasted,
+    RandRotate90Alld,
 )
 
 

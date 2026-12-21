@@ -2,8 +2,8 @@ experiment_name: mednext_s_snemi_deepem
 description: >
   SNEMI3D neuron affinity learning using the DeepEM 12-affinity target setup
   with MedNeXt-S, DeepEM-style EM augmentation, AdamW warmup/cosine training,
-  deep supervision, bf16 mixed precision, full-volume training, and
-  TTA-ready inference.
+  BANIS+ balanced BCE and EMA, bf16 mixed precision, full-volume training,
+  and ABISS-ready XYZ affinity inference.
 
 _base_:
 - ../../connectomics/config/all_profiles.yaml
@@ -23,7 +23,13 @@ default:
       dim: 3d
       checkpoint_style: outside_block
     loss:
-      deep_supervision: true
+      deep_supervision: false
+      losses:
+      - function: PerChannelBCEWithLogitsLoss
+        weight: 1.0
+        kwargs:
+          auto_pos_weight: true
+          max_pos_weight: 10.0
   data:
     # Use all 100 labeled z-slices for training. SNEMI3D has no separate
     # validation volume, so model selection uses the training loss.
@@ -64,6 +70,7 @@ default:
     augmentation:
       profile: aug_em_neuron
   inference:
+    checkpoint_weights: ema
     model:
       # DeepEM uses long-range affinities as training auxiliaries; decode from
       # nearest-neighbor affinities only.
@@ -74,32 +81,47 @@ default:
       crop_pad: [15, 16, 79, 80, 79, 80]
     window:
       window_size: [32, 160, 160]
-      sw_batch_size: 4
+      sw_batch_size: 1
       overlap: 0.5
       blending: bump
-      keep_input_on_cpu: false
+      keep_input_on_cpu: true
     test_time_augmentation:
       enabled: true
-      patch_first_local: true
+      patch_first_local: false
       flip_axes: all
       rotation90_axes: [[1, 2]]
-      ensemble_mode: min
+      rotate90_k: [0, 1, 2, 3]
+      ensemble_mode: mean
     save_results: true
     save_dtype: float32
 
   decoding:
     steps:
-    - template: decoding_waterz
+    - name: decode_abiss
       kwargs:
-        thresholds: 0.5
-        merge_function: aff85_his256
-        aff_threshold: [0.1, 0.999]
-        dust_merge: true
-        dust_merge_size: 800
-        dust_merge_affinity: 0.3
-        dust_remove_size: 600
+        command:
+        - "{python_exe}"
+        - -m
+        - connectomics.decoding.abiss_runner
+        - "{abiss_home_arg}"
+        - --input
+        - "{input_h5}"
+        - --output
+        - "{output_h5}"
+        input_dataset: main
+        output_dataset: main
+        channels: [0, 1, 2]  # CZYX ch0=X, ch1=Y, ch2=Z; DeepEM destination edges.
+        timeout_sec: 7200
+        cli_args:
+          edge_storage: destination
+          ws_high_threshold: 0.965
+          ws_low_threshold: 0.001
+          ws_size_threshold: 100
+          ws_dust_threshold: 50
+          ws_merge_threshold: 0.02
+          ws_merge_function: max
     postprocessing:
-      enabled: true
+      enabled: false
   evaluation:
     enabled: true
     metrics: [adapted_rand]
@@ -114,78 +136,39 @@ train:
 
   optimization:
     profile: warmup_cosine_lr
-    max_epochs: 200
-    n_steps_per_epoch: 1000
-    accumulate_grad_batches: 4
+    max_epochs: 80
+    n_steps_per_epoch: 200
+    accumulate_grad_batches: 1
     precision: "bf16-mixed"
     gradient_clip_val: 1.0
+    ema:
+      enabled: true
+      decay: 0.999
+      warmup_steps: 500
+      validate_with_ema: false
   monitor:
     logging:
-      scalar:
-        loss: [train_loss_total_epoch]
-        loss_every_n_steps: 50
       images:
         log_every_n_epochs: 10
         max_images: 8
         num_slices: 2
         channel_mode: all
     checkpoint:
-      save_top_k: 3
+      save_top_k: 0
+      save_last: true
       monitor: train_loss_total_epoch
       mode: min
+      save_every_n_epochs: 1
+      # Retain step=00002000.ckpt ... step=00016000.ckpt beside the rolling last.ckpt.
+      save_every_n_steps: 2000
 
 test:
+  system:
+    num_gpus: 0
+    accelerator: cpu
   data:
     test:
       path: datasets/SNEMI/
-      # image: [train-input.tif, test-input_z29.h5]
-      # label: [train-labels.tif, test-labels.h5]
-      # image: train-input.tif
-      # label: train-labels.tif
-      # image: test-input_z29.h5
       image: test-input.tif
       label: test-labels.h5
       resolution: [30, 6, 6]
-
-
-# ============================================================================
-# Parameter tuning for waterz agglomeration thresholds (--mode tune)
-# ============================================================================
-tune:
-  profile: tune_waterz
-  n_trials: 25
-  trial_timeout: 300
-  study_name: snemi_waterz_tuning
-  data:
-    val:
-      image: datasets/SNEMI/test-input.tif
-      label: datasets/SNEMI/test-labels.h5
-      resolution: [30, 6, 6]
-      # image: datasets/SNEMI/train-input.tif
-      # label: datasets/SNEMI/train-labels.tif
-  # Override profile defaults for SNEMI-specific search ranges.
-  parameter_space:
-    decoding:
-      defaults:
-        thresholds: 0.5
-        merge_function: aff85_his256
-        aff_threshold: [0.1, 0.999]
-      parameters:
-        merge_function:
-          type: categorical
-          choices: [aff85_his256, aff75_his256, aff50_his256, aff25_his256,
-            aff15_his256]
-          description: "Agglomeration scoring function (quantile via histogram)"
-        thresholds:
-          range: [0.1, 0.9]
-          step: 0.1
-        aff_threshold_low:
-          range: [0, 0.5]
-          step: 0.1
-          param_group: aff_threshold
-          tuple_index: 0
-        aff_threshold_high:
-          range: [0.7, 1]
-          step: 0.1
-          param_group: aff_threshold
-          tuple_index: 1

@@ -3,12 +3,12 @@ import copy
 import pytest
 import torch
 
-import connectomics.inference.tta as tta_module
+import connectomics.inference.tta_patch_first as tta_patch_first_module
 from connectomics.config import Config
 from connectomics.config.schema.model import ModelHeadConfig
-from connectomics.inference.window import build_sliding_inferer
 from connectomics.inference.tta import TTAPredictor
-from connectomics.runtime.output_naming import compute_tta_passes
+from connectomics.inference.window import build_sliding_inferer
+from connectomics.utils.output_naming import compute_tta_passes
 
 
 def _forward_constant(x: torch.Tensor) -> torch.Tensor:
@@ -97,9 +97,7 @@ def test_channel_activations_remap_per_head_for_merged_output():
     )
 
     predictor._requested_output_head_override = "aff"
-    assert predictor._resolve_channel_activation_specs(6) == [
-        ([0, 1, 2, 3, 4, 5], "scale_sigmoid")
-    ]
+    assert predictor._resolve_channel_activation_specs(6) == [([0, 1, 2, 3, 4, 5], "scale_sigmoid")]
 
     predictor._requested_output_head_override = "sdt"
     # The absolute "6:7" entry maps to local channel 0 of the 1-channel sdt head;
@@ -128,7 +126,7 @@ def test_channel_activations_single_tensor_unchanged():
 def test_tta_masking_can_be_disabled_explicitly():
     cfg = Config()
     cfg.inference.test_time_augmentation.enabled = False
-    setattr(cfg.inference.test_time_augmentation, "apply_mask", False)
+    cfg.inference.test_time_augmentation.apply_mask = False
 
     predictor = TTAPredictor(cfg=cfg, sliding_inferer=None, forward_fn=_forward_constant)
 
@@ -143,7 +141,7 @@ def test_tta_masking_can_be_disabled_explicitly():
 def test_tta_raises_on_mismatched_mask_shape():
     cfg = Config()
     cfg.inference.test_time_augmentation.enabled = False
-    setattr(cfg.inference.test_time_augmentation, "apply_mask", True)
+    cfg.inference.test_time_augmentation.apply_mask = True
 
     predictor = TTAPredictor(cfg=cfg, sliding_inferer=None, forward_fn=_forward_expand_width)
 
@@ -158,7 +156,7 @@ def test_tta_raises_on_mismatched_mask_shape():
 def test_tta_allows_minor_mask_alignment_when_enabled():
     cfg = Config()
     cfg.inference.test_time_augmentation.enabled = False
-    setattr(cfg.inference.test_time_augmentation, "apply_mask", True)
+    cfg.inference.test_time_augmentation.apply_mask = True
 
     predictor = TTAPredictor(cfg=cfg, sliding_inferer=None, forward_fn=_forward_expand_width)
 
@@ -177,7 +175,7 @@ def test_tta_allows_minor_mask_alignment_when_enabled():
 def test_tta_accepts_nested_singleton_list_masks():
     cfg = Config()
     cfg.inference.test_time_augmentation.enabled = False
-    setattr(cfg.inference.test_time_augmentation, "apply_mask", True)
+    cfg.inference.test_time_augmentation.apply_mask = True
 
     predictor = TTAPredictor(cfg=cfg, sliding_inferer=None, forward_fn=_forward_constant)
 
@@ -376,10 +374,10 @@ def test_patch_first_local_tta_matches_standard_sliding_output():
     cfg.inference.test_time_augmentation.rotation90_axes = [[1, 2]]
     cfg.inference.test_time_augmentation.rotate90_k = [0, 1]
     cfg.inference.model.channel_activations = [{"channels": ":", "activation": "sigmoid"}]
-    cfg.inference.sliding_window.window_size = [2, 2, 2]
-    cfg.inference.sliding_window.sw_batch_size = 2
-    cfg.inference.sliding_window.overlap = 0.5
-    cfg.inference.sliding_window.padding_mode = "constant"
+    cfg.inference.window.window_size = [2, 2, 2]
+    cfg.inference.window.sw_batch_size = 2
+    cfg.inference.window.overlap = 0.5
+    cfg.inference.window.padding_mode = "constant"
 
     images = torch.arange(1, 1 + 4 * 4 * 4, dtype=torch.float32).reshape(1, 1, 4, 4, 4) / 64.0
     mask = torch.ones((1, 1, 4, 4, 4), dtype=torch.float32)
@@ -417,7 +415,7 @@ def test_patch_first_local_tta_rejects_odd_rotations_on_unequal_axes():
     cfg.inference.test_time_augmentation.flip_axes = None
     cfg.inference.test_time_augmentation.rotation90_axes = [[0, 1]]
     cfg.inference.test_time_augmentation.rotate90_k = [1]
-    cfg.inference.sliding_window.window_size = [2, 2, 2]
+    cfg.inference.window.window_size = [2, 2, 2]
 
     predictor = TTAPredictor(
         cfg=cfg,
@@ -451,15 +449,15 @@ def test_patch_first_local_tta_reports_progress(monkeypatch):
         progress_instances.append(bar)
         return bar
 
-    monkeypatch.setattr(tta_module, "tqdm", _fake_tqdm)
+    monkeypatch.setattr(tta_patch_first_module, "tqdm", _fake_tqdm)
 
     cfg = Config()
     cfg.inference.test_time_augmentation.enabled = True
     cfg.inference.test_time_augmentation.patch_first_local = True
     cfg.inference.test_time_augmentation.flip_axes = [0]
     cfg.inference.test_time_augmentation.rotation90_axes = None
-    cfg.inference.sliding_window.window_size = [2, 2, 2]
-    cfg.inference.sliding_window.sw_batch_size = 2
+    cfg.inference.window.window_size = [2, 2, 2]
+    cfg.inference.window.sw_batch_size = 2
 
     predictor = TTAPredictor(
         cfg=cfg,

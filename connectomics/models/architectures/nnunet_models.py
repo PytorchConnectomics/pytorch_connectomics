@@ -5,7 +5,7 @@ Provides wrappers for pretrained nnUNet v2 models that conform to the
 ConnectomicsModel interface. Supports loading pretrained checkpoints
 with automatic configuration from plans.json and dataset.json.
 
-Uses Hydra/OmegaConf configuration.
+Uses OmegaConf configuration.
 """
 
 from __future__ import annotations
@@ -18,8 +18,6 @@ from typing import Any, Dict
 import torch
 import torch.nn as nn
 
-from ...config.hardware import resolve_accelerator_type
-
 try:
     import nnunetv2
     from batchgenerators.utilities.file_and_folder_operations import load_json
@@ -29,6 +27,7 @@ try:
 
     NNUNET_AVAILABLE = True
 except ImportError:
+    nnunetv2 = None
     NNUNET_AVAILABLE = False
 
 from .base import ConnectomicsModel
@@ -172,7 +171,7 @@ def build_nnunet(cfg) -> ConnectomicsModel:
             device: auto
 
     Args:
-        cfg: Hydra config object
+        cfg: OmegaConf config object
 
     Returns:
         nnUNetWrapper containing the pretrained model
@@ -205,15 +204,12 @@ def build_nnunet(cfg) -> ConnectomicsModel:
     if not dataset_path.exists():
         raise FileNotFoundError(f"Dataset file not found: {dataset_path}")
 
-    # Get device
-    device_str = getattr(cfg.model.nnunet, "device", "auto")
-    device = torch.device(resolve_accelerator_type(device_str))
-
+    # Keep model construction device-neutral on CPU (matching build_model contract
+    # and avoiding GPU-0 memory spikes under DDP); callers/Lightning own .to(device).
     logger.info("Loading nnUNet pretrained model...")
     logger.info("  Checkpoint: %s", checkpoint_path)
     logger.info("  Plans: %s", plans_path)
     logger.info("  Dataset: %s", dataset_path)
-    logger.info("  Device: %s", device)
 
     # Load configuration files
     plans = load_json(str(plans_path))
@@ -268,12 +264,9 @@ def build_nnunet(cfg) -> ConnectomicsModel:
         enable_deep_supervision=False,  # Disable for inference
     )
 
-    # Load weights
+    # Load weights (remains on CPU until placed by Lightning / caller)
     logger.info("Loading model weights...")
     network.load_state_dict(checkpoint["network_weights"])
-
-    # Move to device
-    network = network.to(device)
 
     spatial_dims = getattr(cfg.model.nnunet, "spatial_dims", None)
     if spatial_dims is None:

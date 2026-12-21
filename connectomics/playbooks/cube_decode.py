@@ -129,42 +129,32 @@ def _cube_steps(params, tutorial: Path) -> list[Step]:
     reports = output_root / "reports"
     keep_mask = Path(str(params.data.keep_mask))
 
-    # Preserve the existing tutorial's public command strings and wrapper flags.
-    moritz = tutorial.name == "neuron_moritz_l4"
-    mask_tool = (
-        "python scripts/build_moritz_l4_keep_mask.py"
-        if moritz
-        else f"python scripts/build_keep_mask.py --params {_cli_path(tutorial / 'params.yaml')}"
-    )
+    mask_tool = f"python scripts/build_keep_mask.py --params {_cli_path(tutorial / 'params.yaml')}"
+    scorer = shlex.quote(str(params.data.scorer))
+    frame = params.frame
     frame_flags = ""
-    if not moritz:
-        frame = params.frame
-        for flag, values in (
-            ("--volume-shape-zyx", frame.volume_shape_zyx),
-            ("--global-origin-zyx", frame.volume_origin_global_zyx),
-            ("--resolution-xyz-nm", frame.resolution_xyz_nm),
-        ):
-            frame_flags += f" {flag} " + shlex.join([str(v) for v in values])
+    for flag, values in (
+        ("--volume-shape-zyx", frame.volume_shape_zyx),
+        ("--global-origin-zyx", frame.volume_origin_global_zyx),
+        ("--resolution-xyz-nm", frame.resolution_xyz_nm),
+    ):
+        frame_flags += f" {flag} " + shlex.join([str(v) for v in values])
+
+    def _abiss_status() -> Status:
+        layer_status = check_layer(seg, _storage_chunks(abiss))
+        return Status(layer_status.done, layer_status.detail + check_abiss_progress(workdir))
 
     return [
         Step(
             name="mask",
-            title=(
-                "0. keep mask: NOT(blood vessel) AND tissue, on the 4x8x8 grid"
-                if moritz
-                else "0. keep mask: combine source masks and the tissue border"
-            ),
+            title="0. keep mask: combine source masks and the tissue border",
             command=f"{mask_tool} --out {shlex.quote(str(keep_mask))}",
             status=lambda: check_paths(keep_mask),
             resources=sbatch_resources(params, "mask"),
         ),
         Step(
             name="smoke",
-            title=(
-                "1. pre-flight: the same recipe on 1.2% of the volume"
-                if moritz
-                else "1. pre-flight: the same recipe on a bounded volume"
-            ),
+            title="1. pre-flight: the same recipe on a bounded volume",
             command=f"python scripts/run_abiss_chunk.py --config {_cli_path(smoke_yaml)}",
             status=lambda: check_layer(smoke_seg, _storage_chunks(smoke)),
             resources=sbatch_resources(params, "smoke"),
@@ -174,10 +164,7 @@ def _cube_steps(params, tutorial: Path) -> list[Step]:
             name="abiss",
             title="2. whole-volume decode: masked affinity -> watershed -> nuclei -> agglomeration",
             command=f"python scripts/run_abiss_chunk.py --config {_cli_path(abiss_yaml)}",
-            status=lambda: Status(
-                check_layer(seg, _storage_chunks(abiss)).done,
-                check_layer(seg, _storage_chunks(abiss)).detail + check_abiss_progress(workdir),
-            ),
+            status=_abiss_status,
             resources=sbatch_resources(params, "abiss"),
         ),
         Step(
@@ -193,14 +180,10 @@ def _cube_steps(params, tutorial: Path) -> list[Step]:
         ),
         Step(
             name="score",
-            title=(
-                "4. NERL + skeleton VOI against the 96 manual reconstructions"
-                if moritz
-                else "4. NERL + skeleton VOI against the supplied reconstructions"
-            ),
+            title="4. NERL + skeleton VOI against the supplied reconstructions",
             command=(
                 f"mkdir -p {shlex.quote(str(reports))} && "
-                f"python scripts/score_moritz_l4_nerl.py {shlex.quote(str(seg))} "
+                f"{PYTHON} {scorer} {shlex.quote(str(seg))} "
                 f"--skeletons {shlex.quote(str(params.data.gt_skeletons))} "
                 f"--out {shlex.quote(str(reports / 'nerl.json'))}{frame_flags}"
             ),
@@ -225,10 +208,16 @@ def _from_scratch_steps(params, tutorial: Path) -> list[Step]:
     infer_suffix = str(infer_cfg.decoding.save_suffix or "")
 
     abiss = _load_abiss(abiss_yaml)
+    ec = load_workflow_yaml(ec_yaml).error_correction
+    prepare_abiss = None
+    prepare_ec_resolved = None
 
     if list(params.download.em_bbox):
         z0, z1, y0, y1, x0, x1 = (int(v) for v in params.download.em_bbox)
         shape_xyz = [x1 - x0, y1 - y0, z1 - z0]
+
+        # Build cropped configs purely in-memory so --check / --dry-run remain
+        # 100% side-effect-free; disk writes happen only in step prepare_fn hooks.
         cropped = OmegaConf.load(abiss_yaml)
         cropped["_base_"] = str(tutorial / "params.yaml")
         cropped.abiss_chunk.param.BBOX = [0, 0, 0, *shape_xyz]
@@ -236,49 +225,83 @@ def _from_scratch_steps(params, tutorial: Path) -> list[Step]:
         cropped.abiss_chunk.param.CHUNK_SIZE = [min(chunk[i], shape_xyz[i]) for i in range(3)]
 
         keep_src = str(abiss.param.get("AFF_KEEP_MASK") or "")
+        keep_dst = Path(str(output_root)) / "abiss" / "keep_mask_cropped.zarr"
         if keep_src:
-            keep_dst = Path(str(output_root)) / "abiss" / "keep_mask_cropped.zarr"
-            if not any((keep_dst / n).exists() for n in ("zarr.json", ".zarray")):
+            cropped.abiss_chunk.param.AFF_KEEP_MASK = str(keep_dst)
+
+        resolved_abiss_yaml = Path(str(output_root)) / "abiss" / "3_abiss.resolved.yaml"
+
+        # Update in-memory abiss view for downstream step metadata without writing to disk.
+        abiss = OmegaConf.create(OmegaConf.to_container(abiss, resolve=True))
+        abiss.param.BBOX = [0, 0, 0, *shape_xyz]
+        abiss.param.CHUNK_SIZE = [min(int(chunk[i]), shape_xyz[i]) for i in range(3)]
+        if keep_src:
+            abiss.param.AFF_KEEP_MASK = str(keep_dst)
+
+        def _prepare_abiss_crop(
+            _keep_src=keep_src,
+            _keep_dst=keep_dst,
+            _cropped=cropped,
+            _out_yaml=resolved_abiss_yaml,
+            _bounds=(z0, z1, y0, y1, x0, x1),
+            _shape_xyz=shape_xyz,
+        ) -> None:
+            bz0, bz1, by0, by1, bx0, bx1 = _bounds
+            if _keep_src and not any((_keep_dst / n).exists() for n in ("zarr.json", ".zarray")):
                 import zarr
 
-                src = zarr.open(keep_src, mode="r")
+                src = zarr.open(_keep_src, mode="r")
                 if hasattr(src, "keys") and "main" in list(src.keys()):
                     src = src["main"]
-                sub = src[z0:z1, y0:y1, x0:x1]
-                keep_dst.parent.mkdir(parents=True, exist_ok=True)
+                sub = src[bz0:bz1, by0:by1, bx0:bx1]
+                _keep_dst.parent.mkdir(parents=True, exist_ok=True)
                 chunks = tuple(min(c, d) for c, d in zip((126, 504, 504), sub.shape))
                 try:
                     out = zarr.create_array(
-                        store=str(keep_dst), shape=sub.shape, dtype=sub.dtype, chunks=chunks
+                        store=str(_keep_dst), shape=sub.shape, dtype=sub.dtype, chunks=chunks
                     )
                 except AttributeError:
                     out = zarr.open(
-                        str(keep_dst), mode="w", shape=sub.shape, dtype=sub.dtype, chunks=chunks
+                        str(_keep_dst), mode="w", shape=sub.shape, dtype=sub.dtype, chunks=chunks
                     )
                 out[:] = sub
-            cropped.abiss_chunk.param.AFF_KEEP_MASK = str(keep_dst)
+            _out_yaml.parent.mkdir(parents=True, exist_ok=True)
+            OmegaConf.save(_cropped, _out_yaml)
+            print(f"em_bbox is set: wrote {_out_yaml} with BBOX {[0, 0, 0, *_shape_xyz]}")
 
-        abiss_yaml = Path(str(output_root)) / "abiss" / "3_abiss.resolved.yaml"
-        abiss_yaml.parent.mkdir(parents=True, exist_ok=True)
-        OmegaConf.save(cropped, abiss_yaml)
-        abiss = load_workflow_yaml(abiss_yaml).abiss_chunk
-        print(f"em_bbox is set: wrote {abiss_yaml} with BBOX {[0, 0, 0, *shape_xyz]}")
+        abiss_yaml = resolved_abiss_yaml
+        prepare_abiss = _prepare_abiss_crop
 
         ec_cropped = OmegaConf.load(ec_yaml)
         ec_cropped["_base_"] = str(tutorial / "params.yaml")
         ec_cropped.error_correction.volume_shape_zyx = [z1 - z0, y1 - y0, x1 - x0]
         core = list(ec_cropped.error_correction.core_xyz)
-        ec_cropped.error_correction.expected_chunks = (
+        expected_ec_chunks = (
             -(-shape_xyz[0] // core[0]) * -(-shape_xyz[1] // core[1]) * -(-(z1 - z0) // core[2])
         )
-        ec_yaml = Path(str(output_root)) / "error_correction_v7" / "4_ec.resolved.yaml"
-        ec_yaml.parent.mkdir(parents=True, exist_ok=True)
-        OmegaConf.save(ec_cropped, ec_yaml)
-        print(
-            f"em_bbox is set: wrote {ec_yaml} with volume_shape_zyx "
-            f"{[z1 - z0, y1 - y0, x1 - x0]} and expected_chunks "
-            f"{ec_cropped.error_correction.expected_chunks}\n"
-        )
+        ec_cropped.error_correction.expected_chunks = expected_ec_chunks
+        resolved_ec_yaml = Path(str(output_root)) / "error_correction_v7" / "4_ec.resolved.yaml"
+
+        ec = OmegaConf.create(OmegaConf.to_container(ec, resolve=True))
+        ec.volume_shape_zyx = [z1 - z0, y1 - y0, x1 - x0]
+        ec.expected_chunks = expected_ec_chunks
+
+        def _prepare_ec_crop(
+            _ec_cropped=ec_cropped,
+            _out_yaml=resolved_ec_yaml,
+            _vol_zyx=[z1 - z0, y1 - y0, x1 - x0],  # noqa: B006 - bound once, only printed
+            _expected=expected_ec_chunks,
+        ) -> None:
+            _out_yaml.parent.mkdir(parents=True, exist_ok=True)
+            OmegaConf.save(_ec_cropped, _out_yaml)
+            print(
+                f"em_bbox is set: wrote {_out_yaml} with volume_shape_zyx "
+                f"{_vol_zyx} and expected_chunks {_expected}\n"
+            )
+
+        ec_yaml = resolved_ec_yaml
+        prepare_ec_resolved = _prepare_ec_crop
+
     seg_info = Path(str(abiss.param.SEG_PATH).replace("file://", "")) / "info"
     _bbox = [int(v) for v in abiss.param.BBOX]
     _seg_chunk = [int(v) for v in abiss.seg_chunk_size_xyz]
@@ -290,11 +313,23 @@ def _from_scratch_steps(params, tutorial: Path) -> list[Step]:
         str(abiss.get("source_affinity_h5") or abiss.param.AFF_PATH).replace("file://", "")
     )
 
-    ec = load_workflow_yaml(ec_yaml).error_correction
     ec_tasks = int(ec.get("task_count", 80))
+    base_ec_tokens = shlex.split(sbatch_resources(params, "error_correction"))
+    preserved_tokens: list[str] = []
+    override_flags = {"-c", "--cpus-per-task", "--mem", "-t", "--time"}
+    tok_idx = 0
+    while tok_idx < len(base_ec_tokens):
+        tok = base_ec_tokens[tok_idx]
+        if tok in override_flags:
+            tok_idx += 2
+            continue
+        if any(tok.startswith(f"{flag}=") for flag in override_flags):
+            tok_idx += 1
+            continue
+        preserved_tokens.append(tok)
+        tok_idx += 1
     ec_task_resources = shlex.join(
-        shlex.split(sbatch_resources(params, "error_correction"))[:2]  # keep -p <partition>
-        + ["-c", "8", "--mem", "64G", "-t", str(params.error_correction.time)]
+        preserved_tokens + ["-c", "8", "--mem", "64G", "-t", str(params.error_correction.time)]
     )
     _ec_seg = Path(str(ec.output_segmentation))
     eval_seg = (
@@ -319,13 +354,26 @@ def _from_scratch_steps(params, tutorial: Path) -> list[Step]:
         / params.download.checkpoint_url.rsplit("/", 1)[-1]
     )
 
-    # The trained checkpoint lands in a timestamped run directory, so it cannot be
-    # named when the job is submitted; resolve it in the job's own shell instead.
-    infer_ckpt = (
-        f'"$(ls -t {shlex.quote(str(train_save))}/*/checkpoints/*.ckpt | head -1)"'
-        if training
-        else shlex.quote(str(checkpoint))
+    # The trained checkpoint lands in a timestamped run directory, so resolve it
+    # deterministically inside the job shell (prefer latest run dir's last.ckpt,
+    # falling back to lexicographically/mtime-sorted *.ckpt; fail loudly if none).
+    _resolve_ckpt_code = (
+        "import pathlib, sys; "
+        f"root = pathlib.Path({str(train_save)!r}); "
+        "runs = sorted(p for p in root.iterdir() if p.is_dir() and (p / 'checkpoints').is_dir()) "
+        "if root.is_dir() else []; "
+        "ckpts = [runs[-1] / 'checkpoints' / 'last.ckpt'] "
+        "if runs and (runs[-1] / 'checkpoints' / 'last.ckpt').is_file() else "
+        "sorted(root.glob('*/checkpoints/*.ckpt'), key=lambda p: (p.stat().st_mtime, p.name)); "
+        "sys.exit('No trained checkpoint found under ' + str(root)) if not ckpts else "
+        "print(ckpts[-1])"
     )
+    # A failing `$(...)` inside the main.py command line would not stop the shell (main.py
+    # would still run with --checkpoint ""), so the lookup is its own `&&` link.
+    resolve_ckpt = (
+        f'ckpt="$({PYTHON} -c {shlex.quote(_resolve_ckpt_code)})" && ' if training else ""
+    )
+    infer_ckpt = '"$ckpt"' if training else shlex.quote(str(checkpoint))
 
     dl = params.download
     em_bbox = " ".join(str(int(v)) for v in dl.em_bbox)
@@ -339,11 +387,13 @@ def _from_scratch_steps(params, tutorial: Path) -> list[Step]:
     fetch_parts = []
     if training:
         zip_path = dataset_root / "j0126-train-33vol.zip"
+        train_dir_q = shlex.quote(str(dataset_root / "train"))
+        zip_path_q = shlex.quote(str(zip_path))
         fetch_parts.append(
-            f"mkdir -p {shlex.quote(str(dataset_root / 'train'))}"
-            f" && curl -fL {shlex.quote(str(dl.train_zip))} -o {shlex.quote(str(zip_path))}"
-            f" && unzip -q -o {shlex.quote(str(zip_path))} -d {shlex.quote(str(dataset_root / 'train'))}"
-            f" && rm -f {shlex.quote(str(zip_path))}"
+            f"mkdir -p {train_dir_q}"
+            f" && curl -fL {shlex.quote(str(dl.train_zip))} -o {zip_path_q}"
+            f" && unzip -q -o {zip_path_q} -d {train_dir_q}"
+            f" && rm -f {zip_path_q}"
         )
     else:
         fetch_parts.append(
@@ -363,6 +413,11 @@ def _from_scratch_steps(params, tutorial: Path) -> list[Step]:
 
     download_off = "" if params.download.enabled else "download.enabled is false"
     mask_off = "" if params.mask.enabled else "mask.enabled is false"
+
+    def _prepare_ec_step() -> None:
+        if prepare_ec_resolved is not None:
+            prepare_ec_resolved()
+        stub_nucleus_manifest(params, nucleus_manifest)
 
     return [
         Step(
@@ -432,7 +487,7 @@ def _from_scratch_steps(params, tutorial: Path) -> list[Step]:
             name="infer",
             title="2. predict affinity",
             command=(
-                f"{PYTHON} scripts/main.py --config {infer_yaml} --mode test"
+                f"{resolve_ckpt}{PYTHON} scripts/main.py --config {infer_yaml} --mode test"
                 f" --checkpoint {infer_ckpt}"
             ),
             status=lambda: check_affinity(infer_save, infer_suffix),
@@ -454,6 +509,7 @@ def _from_scratch_steps(params, tutorial: Path) -> list[Step]:
             ),
             status=lambda: check_layer(seg_info.parent, seg_chunk_count),
             resources=sbatch_resources(params, "abiss"),
+            prepare_fn=prepare_abiss,
             inputs=[("ABISS build", Path(str(abiss.abiss_home))), ("keep mask", keep)],
         ),
         Step(
@@ -477,7 +533,7 @@ def _from_scratch_steps(params, tutorial: Path) -> list[Step]:
             ],
             status=lambda: check_paths(ec_manifest),
             resources=sbatch_resources(params, "error_correction"),
-            prepare_fn=lambda: stub_nucleus_manifest(params, nucleus_manifest),
+            prepare_fn=_prepare_ec_step,
             inputs=[
                 ("segmentation", Path(str(ec.segmentation))),
                 ("affinity chunks", Path(str(ec.affinity_chunks))),

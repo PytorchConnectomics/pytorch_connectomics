@@ -3,8 +3,6 @@ from __future__ import annotations
 import cc3d
 import fastremap
 import numpy as np
-from scipy.ndimage import grey_dilation, grey_erosion
-from skimage.morphology import binary_dilation, disk
 
 from .affinity import (
     AffinityTarget,
@@ -12,7 +10,6 @@ from .affinity import (
     seg_to_affinity,
     seg_to_thin_affinity_weight,
 )
-from .flow import seg2d_to_flows
 
 __all__ = [
     "AffinityTarget",
@@ -38,7 +35,12 @@ def seg_to_flows(label: np.ndarray) -> np.ndarray:
     Returns:
         (2, y, x) for 2D or (2, z, y, x) for 3D (channel first)
     """
-    masks = label.squeeze().astype(np.int32)
+    from connectomics.utils.monai_compat import require_optional_packages
+
+    require_optional_packages("seg_to_flows", [("scipy", "scipy")])
+    from .flow import seg2d_to_flows
+
+    masks: np.ndarray = label.squeeze().astype(np.int32)
 
     if masks.ndim == 3:
         nz, ny, nx = masks.shape
@@ -137,6 +139,11 @@ def seg_to_instance_bd(
     Returns:
         Binary boundary map (uint8) of same shape as seg.
     """
+    if thickness != 1:
+        from connectomics.utils.monai_compat import require_optional_packages
+
+        require_optional_packages("seg_to_instance_bd", [("scipy", "scipy")])
+        from scipy.ndimage import grey_dilation, grey_erosion
     sz = seg.shape
     bd = np.zeros(sz, np.uint8)
 
@@ -180,7 +187,7 @@ def seg_to_instance_bd(
     return bd
 
 
-def seg_to_binary(label, segment_id=[]):
+def seg_to_binary(label, segment_id=()):
     """Convert segmentation to binary mask.
 
     Args:
@@ -238,6 +245,11 @@ def seg_to_polarity(label: np.ndarray, exclusive: bool = False) -> np.ndarray:
 
 def seg_to_synapse_instance(label: np.ndarray):
     """Convert semantic polarity annotation to instance annotation."""
+    from connectomics.utils.monai_compat import require_optional_packages
+
+    require_optional_packages("seg_to_synapse_instance", [("skimage", "scikit-image")])
+    from skimage.morphology import binary_dilation, disk
+
     indices = np.unique(label)
     if not np.array_equal(indices, [0, 1, 2]):
         raise ValueError(f"Expected labels [0, 1, 2], got {indices}")
@@ -288,7 +300,10 @@ def seg_erosion_dilation(
         operation: 'erosion', 'dilation', or 'both'
         kernel_size: Kernel size for morphological operation
     """
-    from skimage.morphology import dilation, erosion
+    from connectomics.utils.monai_compat import require_optional_packages
+
+    require_optional_packages("seg_erosion_dilation", [("skimage", "scikit-image")])
+    from skimage.morphology import dilation, disk, erosion
 
     struct_elem = disk(kernel_size, dtype=bool)
     footprint_2d = struct_elem

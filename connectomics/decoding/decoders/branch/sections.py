@@ -1,6 +1,6 @@
 """Build volume-unique 2D sections from three-channel affinities.
 
-This is the packaged form of the validated MIT-ExM strong-section seed:
+This is the packaged form of the validated strong-section seed:
 ``decode_axon.build_strong_sections(..., small=0)`` and the exact reachable
 ``decode_lib.waterz_2d_spacefill`` watershed/agglomeration path.  The cache and
 filesystem handling from the research script intentionally stay outside this
@@ -10,7 +10,7 @@ pure graph op.
 from __future__ import annotations
 
 import os
-from typing import Optional
+from typing import Iterable, Optional
 
 import fastremap
 import mahotas
@@ -30,9 +30,9 @@ def _get_score_func(score_name: str) -> Optional[str]:
     config = {x[:3]: x[3:] for x in score_name.split("_")}
     if "aff" in config:
         if "his" in config and config["his"] != "0":
-            return "OneMinus<HistogramQuantileAffinity<RegionGraphType, %s, " "ScoreValue, %s>>" % (
-                config["aff"],
-                config["his"],
+            return (
+                f"OneMinus<HistogramQuantileAffinity<RegionGraphType, {config['aff']}, "
+                f"ScoreValue, {config['his']}>>"
             )
         return "OneMinus<QuantileAffinity<RegionGraphType, " + config["aff"] + ", ScoreValue>>"
     if "max" in config:
@@ -70,7 +70,7 @@ def _section_slice(
     small_size: int,
     aff_low: float,
     rg_zero: bool,
-    score: str,
+    score: Optional[str],
     aff_bg: float,
 ) -> np.ndarray:
     """Section one z-slice, returning locally renumbered ids (0 = background).
@@ -173,6 +173,7 @@ def _waterz_2d_spacefill(
     params = (thr, small_size, aff_low, rg_zero, score, aff_bg)
 
     workers = min(_resolve_workers(num_workers), z_size)
+    local: Iterable[tuple[int, np.ndarray]]
     if workers <= 1:
         local = (
             (z, _section_slice(aff_chunk[:, z : z + 1], mask_zyx[z], *params))

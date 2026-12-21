@@ -26,22 +26,16 @@ coding agent (Claude Code / Codex), see
 
 ## Step 2: Verify Installation
 
-### Quick Demo (30 seconds)
+### Quick demo
 
 ```bash
 conda activate pytc
-python scripts/main.py --demo
+pytc --demo
 ```
 
-`--demo` creates synthetic data and runs one training batch and one validation batch on CPU. Run `python scripts/check_install.py` for GPU checks.
-
-**Expected output:**
-```
-🎯 PyTorch Connectomics Demo Mode
-...
-✅ DEMO COMPLETED SUCCESSFULLY!
-Your installation is working correctly! 🎉
-```
+The packaged demo runs one training step on synthetic data using the CPU.
+Look for `DEMO COMPLETED SUCCESSFULLY`. You can also run `pytc-demo` from
+any directory or `python scripts/main.py --demo` from the repository root.
 
 ---
 
@@ -52,10 +46,14 @@ Your installation is working correctly! 🎉
 The Lucchi++ dataset contains mitochondria segmentation data from EM images.
 
 ```bash
-python scripts/download_data.py lucchi++
+# Download from HuggingFace (recommended)
+mkdir -p datasets/
+wget https://huggingface.co/datasets/pytc/tutorial/resolve/main/lucchi%2B%2B.zip
+unzip lucchi++.zip -d datasets/
+rm lucchi++.zip
 ```
 
-**Size:** ~211 MiB
+**Size:** ~100 MB
 
 ### Run Training
 
@@ -71,7 +69,7 @@ python scripts/main.py --config tutorials/mito_lucchi++/mito_lucchi++.yaml
 
 ```bash
 # Launch TensorBoard (in a separate terminal)
-tensorboard --logdir outputs/mito_lucchi++
+tensorboard --logdir outputs/lucchi++_monai_unet
 
 # Open browser to http://localhost:6006
 ```
@@ -87,7 +85,7 @@ For installation problems, see
 
 **Solution:** Reduce batch size in config:
 ```bash
-python scripts/main.py --config tutorials/mito_lucchi++/mito_lucchi++.yaml train.data.dataloader.batch_size=1
+python scripts/main.py --config tutorials/mito_lucchi++/mito_lucchi++.yaml data.dataloader.batch_size=1
 ```
 
 ---
@@ -117,20 +115,16 @@ python scripts/main.py --config my_config.yaml
 **Use different models:**
 ```yaml
 # In your config file:
-train:
-  model:
-    arch:
-      type: mednext
-    mednext:
-      size: S  # S, B, M, or L
-    loss:
-      deep_supervision: true
+model:
+  architecture: mednext  # Try MedNeXt (state-of-the-art)
+  mednext_size: S        # S, B, M, or L
+  deep_supervision: true
 ```
 
 **Distributed training:**
 ```yaml
-train:
-  system:
+system:
+  training:
     num_gpus: 4  # Automatically uses DDP
 ```
 

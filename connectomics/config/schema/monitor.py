@@ -42,21 +42,11 @@ class EarlyStoppingConfig:
 
 
 @dataclass
-class ScalarLoggingConfig:
-    """Scalar logging configuration."""
-
-    enabled: bool = True
-    interval: str = "step"  # "step" or "epoch"
-    loss: Optional[List[str]] = None
-    loss_every_n_steps: int = 100
-    benchmark: Optional[bool] = None
-
-
-@dataclass
 class ImageLoggingConfig:
     """Image logging configuration."""
 
-    enabled: bool = True
+    enabled: bool = False
+    include_val: bool = False
     interval: str = "epoch"  # "step" or "epoch"
     max_images: int = 4
     num_slices: int = 4
@@ -69,23 +59,26 @@ class ImageLoggingConfig:
     head: Optional[str] = None
 
 
-@dataclass
-class PredictionSavingConfig:
-    """Prediction saving configuration during validation."""
+def normalize_progress_bar(value: str) -> str:
+    progress = value.strip().lower() if isinstance(value, str) else ""
+    if progress not in ("auto", "true", "false"):
+        raise ValueError("monitor.logging.progress_bar must be 'auto', 'true' or 'false'")
+    return progress
 
-    enabled: bool = False
-    interval: str = "epoch"
-    max_samples: int = 2
-    output_subdir: str = "val_predictions"
+
+def validate_nan_check_interval(value: int) -> None:
+    if type(value) is not int or value < 1:
+        raise ValueError("monitor.nan_detection.check_every_n_steps must be >= 1")
 
 
 @dataclass
 class LoggingConfig:
     """Logging behavior configuration."""
 
-    scalar: ScalarLoggingConfig = field(default_factory=ScalarLoggingConfig)
+    csv: bool = True
+    progress_bar: str = "auto"
+    detailed_losses: bool = True
     images: ImageLoggingConfig = field(default_factory=ImageLoggingConfig)
-    prediction_saving: PredictionSavingConfig = field(default_factory=PredictionSavingConfig)
 
 
 @dataclass
@@ -93,6 +86,8 @@ class NaNDetectionConfig:
     """NaN/Inf detection and debugging configuration."""
 
     enabled: bool = True
+    # Larger intervals allow unchecked optimizer updates between checks.
+    check_every_n_steps: int = 1
     debug_on_nan: bool = True
 
 

@@ -41,7 +41,7 @@ from typing import cast
 import numpy as np
 
 from connectomics.data.io.tiles import reconstruct_volume_from_tiles
-from connectomics.inference.lazy import _load_tile_metadata
+from connectomics.inference.lazy_readers import _load_tile_metadata
 
 VERIFY_DIR = "_verify_ok"
 

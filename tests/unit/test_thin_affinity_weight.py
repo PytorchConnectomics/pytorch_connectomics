@@ -46,7 +46,7 @@ def test_weight_is_higher_on_the_thin_instance():
     # so the whole instance must sit at weight 1 -- INCLUDING the voxels touching
     # its own membrane. Keying the weight off the raw boundary EDT instead of the
     # caliber gives those membrane voxels the full thin weight, which is the bug
-    # this target had: on real exm data 76.8% of the voxels an EDT rule calls
+    # this target had: on real microscopy data 76.8% of the voxels an EDT rule calls
     # "thin" live in processes wider than 72 nm.
     assert thick_w.max() == pytest.approx(1.0)
 
@@ -65,8 +65,12 @@ def test_cross_instance_and_background_edges_keep_weight_one():
 def test_include_negative_weights_every_edge():
     seg = _two_bars()
     w = seg_to_thin_affinity_weight(
-        seg, offsets=OFFSETS, affinity_mode="banis", radius_ref=4.0,
-        max_weight=5.0, include_negative=True,
+        seg,
+        offsets=OFFSETS,
+        affinity_mode="banis",
+        radius_ref=4.0,
+        max_weight=5.0,
+        include_negative=True,
     )
     aff = seg_to_affinity(seg, offsets=OFFSETS, affinity_mode="banis")
     # boundary voxels of the thick bar are cross-instance/background edges but
@@ -78,12 +82,20 @@ def test_resolution_makes_an_anisotropic_axis_count_more():
     seg = np.zeros((16, 16, 16), np.int32)
     seg[:, 6:10, :] = 1  # 4 voxels wide along axis 1
     iso = seg_to_thin_affinity_weight(
-        seg, offsets=OFFSETS, affinity_mode="banis",
-        resolution=(1.0, 1.0, 1.0), radius_ref=8.0, max_weight=5.0,
+        seg,
+        offsets=OFFSETS,
+        affinity_mode="banis",
+        resolution=(1.0, 1.0, 1.0),
+        radius_ref=8.0,
+        max_weight=5.0,
     )
     aniso = seg_to_thin_affinity_weight(
-        seg, offsets=OFFSETS, affinity_mode="banis",
-        resolution=(1.0, 4.0, 1.0), radius_ref=8.0, max_weight=5.0,
+        seg,
+        offsets=OFFSETS,
+        affinity_mode="banis",
+        resolution=(1.0, 4.0, 1.0),
+        radius_ref=8.0,
+        max_weight=5.0,
     )
     # with axis 1 stretched 4x the bar is physically thicker, so it is weighted less
     assert aniso.mean() < iso.mean()
@@ -95,8 +107,7 @@ def test_shape_matches_the_paired_affinity_target():
         w = seg_to_thin_affinity_weight(
             seg, offsets=offsets, long_range=long_range, affinity_mode="banis"
         )
-        aff = seg_to_affinity(seg, offsets=offsets, long_range=long_range,
-                              affinity_mode="banis")
+        aff = seg_to_affinity(seg, offsets=offsets, long_range=long_range, affinity_mode="banis")
         assert w.shape == aff.values.shape
         assert w.dtype == np.float32
 
@@ -129,8 +140,12 @@ def test_registered_in_the_label_transform_and_channel_count():
         {"name": "affinity", "kwargs": {"offsets": OFFSETS, "affinity_mode": "banis"}},
         {
             "name": "thin_affinity_weight",
-            "kwargs": {"offsets": OFFSETS, "affinity_mode": "banis",
-                       "radius_ref": 4.0, "max_weight": 5.0},
+            "kwargs": {
+                "offsets": OFFSETS,
+                "affinity_mode": "banis",
+                "radius_ref": 4.0,
+                "max_weight": 5.0,
+            },
         },
     ]
     assert count_stacked_label_transform_channels({"targets": tasks}) == 6
@@ -152,6 +167,7 @@ def test_local_caliber_is_process_thickness_not_depth_below_membrane():
     seg[:, 30:31, :] = 2  # 1 wide  -> caliber ~0.5
 
     from scipy import ndimage as ndi
+
     edt = ndi.distance_transform_edt(seg > 0)
     cal = local_caliber(seg)
 

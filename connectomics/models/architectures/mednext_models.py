@@ -33,6 +33,7 @@ except ImportError:
     MedNeXtBase = None
     MedNeXtBlock = None
 
+from ...utils.config_access import cfg_get
 from .base import ConnectomicsModel
 from .registry import register_architecture
 
@@ -91,13 +92,6 @@ class MedNeXtWrapper(ConnectomicsModel):
             }
         else:
             return outputs
-
-
-def _cfg_value(cfg: Any, key: str, default: Any = None) -> Any:
-    """Read a config value from either a mapping or an attribute-based object."""
-    if isinstance(cfg, Mapping):
-        return cfg.get(key, default)
-    return getattr(cfg, key, default)
 
 
 def _infer_mednext_head_block_kwargs(model: nn.Module) -> dict[str, Any]:
@@ -237,9 +231,9 @@ class MedNeXtMultiHeadWrapper(ConnectomicsModel):
         task_heads = {}
         head_specs = {}
         for head_name, head_cfg in heads.items():
-            out_channels = int(_cfg_value(head_cfg, "out_channels", head_cfg))
-            num_blocks = int(_cfg_value(head_cfg, "num_blocks", 0))
-            hidden_channels = _cfg_value(head_cfg, "hidden_channels", None)
+            out_channels = int(cfg_get(head_cfg, "out_channels", head_cfg))
+            num_blocks = int(cfg_get(head_cfg, "num_blocks", 0))
+            hidden_channels = cfg_get(head_cfg, "hidden_channels", None)
             hidden_channels = int(hidden_channels) if hidden_channels is not None else None
             task_heads[head_name] = MedNeXtTaskHead(
                 in_channels=self.feature_channels,
@@ -290,7 +284,7 @@ def _resolve_mednext_num_classes(cfg, head_cfg: Mapping[str, Any]) -> int:
     if head_cfg:
         total_head_channels = 0
         for spec in head_cfg.values():
-            total_head_channels += int(_cfg_value(spec, "out_channels", 0))
+            total_head_channels += int(cfg_get(spec, "out_channels", 0))
         return max(1, total_head_channels)
     return int(cfg.model.out_channels)
 
@@ -401,7 +395,7 @@ def build_mednext(cfg) -> ConnectomicsModel:
         - Use kernel_size=3 first, then optionally use UpKern to initialize kernel_size=5
 
     Args:
-        cfg: Hydra config object
+        cfg: OmegaConf config object
 
     Returns:
         MedNeXtWrapper containing MedNeXt model
@@ -419,7 +413,7 @@ def build_mednext(cfg) -> ConnectomicsModel:
     """
     _check_mednext_available()
 
-    # Extract config from Hydra/OmegaConf
+    # Extract config from OmegaConf
     in_channels = cfg.model.in_channels
     model_size = getattr(cfg.model.mednext, "size", "S")
     kernel_size = getattr(cfg.model.mednext, "kernel_size", 3)
@@ -500,7 +494,7 @@ def build_mednext_custom(cfg) -> ConnectomicsModel:
         - model.mednext.grn: Global Response Normalization (default: False)
 
     Args:
-        cfg: Hydra config object
+        cfg: OmegaConf config object
 
     Returns:
         MedNeXtWrapper containing custom MedNeXt model
@@ -522,7 +516,7 @@ def build_mednext_custom(cfg) -> ConnectomicsModel:
     _check_mednext_available()
     head_cfg, primary_head = _get_mednext_heads_cfg(cfg)
 
-    # Extract all custom parameters (Hydra only)
+    # Extract all custom parameters (OmegaConf only)
     params = {
         "in_channels": cfg.model.in_channels,
         "n_channels": getattr(cfg.model.mednext, "base_channels", 32),
@@ -599,11 +593,11 @@ def upkern_load_weights(
     """
     try:
         from nnunet_mednext.run.load_weights import upkern_load_weights as _upkern_load
-    except ImportError:
+    except ImportError as err:
         raise ImportError(
             "UpKern utility not found in MedNeXt installation.\n"
             "Reinstall: pip install git+https://github.com/PytorchConnectomics/MedNeXt.git"
-        )
+        ) from err
 
     # Extract the actual MedNeXt models from wrappers
     target_inner = target_model.model

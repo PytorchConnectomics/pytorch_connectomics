@@ -142,7 +142,8 @@ class TestWeightedConcatDataset:
 
         with pytest.raises(ValueError, match="Number of datasets.*must match"):
             WeightedConcatDataset(
-                datasets=[dataset1, dataset2], weights=[0.5, 0.3, 0.2]  # 3 weights for 2 datasets
+                datasets=[dataset1, dataset2],
+                weights=[0.5, 0.3, 0.2],  # 3 weights for 2 datasets
             )
 
 

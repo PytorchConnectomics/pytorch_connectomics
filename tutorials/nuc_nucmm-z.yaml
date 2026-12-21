@@ -78,8 +78,6 @@ default:
       - 16
       pad_mode: reflect
   inference:
-    system:
-      num_workers: 4
     window:
       window_size:
       - 64

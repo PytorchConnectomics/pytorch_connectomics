@@ -38,16 +38,4 @@ def as_plain_dict(value: Any) -> Dict[str, Any]:
     return container if isinstance(container, dict) else {}
 
 
-def cfg_get(obj: Any, key: str, default: Any = None) -> Any:
-    """Read a key from dict-like or attribute-like config objects.
-
-    Handles plain dicts, OmegaConf DictConfig, and dataclass-style objects.
-    """
-    if obj is None:
-        return default
-    if isinstance(obj, dict):
-        return obj.get(key, default)
-    return getattr(obj, key, default)
-
-
-__all__ = ["to_plain", "as_plain_dict", "cfg_get"]
+__all__ = ["to_plain", "as_plain_dict"]

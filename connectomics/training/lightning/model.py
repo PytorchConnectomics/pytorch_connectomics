@@ -2,79 +2,56 @@
 PyTorch Lightning module for PyTorch Connectomics.
 
 This module implements the Lightning interface with:
-- Hydra/OmegaConf configuration
+- OmegaConf configuration
 - MONAI native models
 - Modern loss functions
 - Automatic distributed training, mixed precision, checkpointing
 
 The implementation delegates to specialized modules:
 - connectomics.training.losses: Loss orchestration and weighting (PyTorch-only)
-- connectomics.inference: Sliding window inference and test-time augmentation
-- connectomics.training.debugging: NaN detection and debugging utilities
+- connectomics.runtime.test_runner: test/decode/evaluate orchestration, attached to the test hooks
 """
 
 from __future__ import annotations
 
 import hashlib
 import logging
-import os
-import warnings
-from pathlib import Path
-from typing import Any, Optional, Union
+from typing import Any, Dict, List, Optional, Union
 
 import numpy as np
-import pytorch_lightning as pl
 import torch
 import torch.nn as nn
 import torchmetrics
-from monai.data import MetaTensor
 from omegaconf import DictConfig, OmegaConf
 from pytorch_lightning.trainer.states import TrainerFn
 from pytorch_lightning.utilities.types import STEP_OUTPUT
 
+from connectomics.utils.monai_compat import MetaTensor
+
 # Import existing components
 from ...config import Config
-from ...data.io import read_volume
-from ...evaluation import EvaluationContext, log_test_epoch_metrics, save_metrics_to_file
-from ...inference import (
-    InferenceManager,
-    resolve_output_filenames,
-)
-from ...metrics.metrics_seg import (
-    AdaptedRandError,
-    InstanceAccuracy,
-    InstanceAccuracySimple,
-    VariationOfInformation,
-)
+from ...config.schema.monitor import validate_nan_check_interval
 from ...models import build_model
 from ...models.losses import create_loss, get_loss_metadata_for_module
-from ...runtime.output_naming import (
-    final_prediction_output_tag,
-    intermediate_prediction_cache_suffix,
-    intermediate_prediction_cache_suffix_candidates,
-    is_raw_cache_suffix,
-    resolve_prediction_cache_suffix,
-)
+from ...models.memory_format import apply_channels_last_3d, to_channels_last_3d_if_5d
 from ...utils import (
     resolve_channel_range,
     resolve_configured_output_head,
     resolve_head_target_slice,
     select_output_tensor,
 )
-from ...utils.model_outputs import get_inference_channel_activations
-from ..debugging import DebugManager
 
 # Import training/inference components
 from ..losses import LossOrchestrator, build_loss_weighter, infer_num_loss_tasks_from_config
 from ..model_weights import load_external_weights
 from ..optimization import build_lr_scheduler, build_optimizer
 from .callbacks import load_ema_state_dict
-from .test_pipeline import run_test_step
+from .runner_host import RunnerHostModule
 
 logger = logging.getLogger(__name__)
 
 
-class ConnectomicsModule(pl.LightningModule):
+class ConnectomicsModule(RunnerHostModule):
     """
     PyTorch Lightning module for connectomics tasks.
 
@@ -87,7 +64,7 @@ class ConnectomicsModule(pl.LightningModule):
     - Learning rate scheduling
 
     Args:
-        cfg: Hydra Config object or OmegaConf DictConfig
+        cfg: Config object or OmegaConf DictConfig
         model: Optional pre-built model (if None, builds from config)
     """
 
@@ -97,21 +74,25 @@ class ConnectomicsModule(pl.LightningModule):
         model: Optional[nn.Module] = None,
         skip_loss: bool = False,
     ):
-        super().__init__()
-        self.cfg = cfg
+        super().__init__(cfg)
         self.save_hyperparameters(ignore=["cfg", "model"])
 
         # Build model
         self.model = model if model is not None else self._build_model(cfg)
         self._model_compiled: bool = False
+        self.channels_last_3d = bool(getattr(cfg.model, "channels_last_3d", False))
+        logging_cfg = getattr(getattr(cfg, "monitor", None), "logging", None)
+        self.detailed_losses = getattr(logging_cfg, "detailed_losses", True)
+        self._accum_step_count = 0
+        self._deferred_nonfinite: torch.Tensor | None = None
 
         self.loss_functions: nn.ModuleList
-        self.loss_weights: list[float]
-        self.loss_metadata: list[Any]
+        self.loss_weights: List[float]
+        self.loss_metadata: List[Any]
         self.loss_weighter: Optional[nn.Module]
         self.loss_orchestrator: Optional[LossOrchestrator]
 
-        # Skip loss/optimizer setup for decode-only mode
+        # Prediction does not need training losses, balancing parameters or augmentation.
         if skip_loss:
             self.loss_functions = nn.ModuleList()
             self.loss_weights = []
@@ -123,20 +104,6 @@ class ConnectomicsModule(pl.LightningModule):
         else:
             self._init_losses(cfg)
 
-        # Inference manager is built lazily on first access so train-only runs
-        # do not validate inference-only knobs (e.g. window blending) at init.
-        self._inference_manager: InferenceManager | None = None
-
-        self.debug_manager = DebugManager(model=self.model)
-
-        # Test metrics (initialized lazily during test mode if specified in config)
-        self.test_jaccard = None
-        self.test_dice = None
-        self.test_accuracy = None
-        self.test_adapted_rand = None
-        self.test_voi = None
-        self.test_instance_accuracy = None
-        self.test_instance_accuracy_detail = None
         self.val_jaccard = None
         self.val_dice = None
         self.val_accuracy = None
@@ -144,6 +111,24 @@ class ConnectomicsModule(pl.LightningModule):
 
         # Prediction saving state
         self._prediction_save_counter = 0
+
+        # Optional GPU-first native augmentation backend (data.augmentation.backend='native')
+        self._native_gpu_augment: Optional[Any] = None
+        self._native_aug_rng: Optional[Any] = None
+        self._pending_native_aug_ckpt: Optional[Dict[str, Any]] = None
+        self._batch_augmented_in_transfer: bool = False
+        if not skip_loss:
+            from ...data.augmentation.native_adapter import (
+                build_native_gpu_pipeline,
+                is_native_augmentation_backend,
+            )
+
+            if is_native_augmentation_backend(cfg):
+                from ...augment import make_rng
+
+                self._native_gpu_augment = build_native_gpu_pipeline(cfg)
+                seed = getattr(getattr(cfg, "system", None), "seed", None)
+                self._native_aug_rng = make_rng(seed)
 
     def _init_losses(self, cfg):
         """Initialize loss functions, weights, and orchestrator."""
@@ -160,6 +145,8 @@ class ConnectomicsModule(pl.LightningModule):
 
         # Enable inline NaN detection
         nan_cfg = getattr(getattr(cfg, "monitor", None), "nan_detection", None)
+        self.nan_check_every_n_steps = getattr(nan_cfg, "check_every_n_steps", 1)
+        validate_nan_check_interval(self.nan_check_every_n_steps)
         self.enable_nan_detection = getattr(nan_cfg, "enabled", True)
         self.debug_on_nan = getattr(nan_cfg, "debug_on_nan", True)
 
@@ -215,29 +202,9 @@ class ConnectomicsModule(pl.LightningModule):
         losses_list = self._get_losses_list(cfg)
         return [float(entry.get("weight", 1.0)) for entry in losses_list]
 
-    def _get_runtime_inference_config(self):
-        """Return merged runtime inference config (resolved before module construction)."""
-        inference_cfg = getattr(self.cfg, "inference", None)
-        if inference_cfg is None:
-            raise ValueError("Missing runtime cfg.inference configuration")
-        return inference_cfg
-
-    @property
-    def inference_manager(self) -> InferenceManager:
-        """Lazily build the inference manager on first access.
-
-        Train-only runs never trigger this and therefore never validate
-        inference-only knobs (e.g., ``inference.window.blending``).
-        """
-        if self._inference_manager is None:
-            self._inference_manager = InferenceManager(
-                cfg=self.cfg,
-                model=self.model,
-                forward_fn=self.forward,
-            )
-        return self._inference_manager
-
     def configure_model(self) -> None:
+        if self.channels_last_3d:
+            apply_channels_last_3d(self.model)
         self._maybe_compile_model()
 
     def _maybe_compile_model(self) -> None:
@@ -288,9 +255,43 @@ class ConnectomicsModule(pl.LightningModule):
 
         This is required so Lightning can execute the module during training/inference.
         """
-        return self.model(x)
+        return self.model(to_channels_last_3d_if_5d(x, self.channels_last_3d))
 
-    def on_save_checkpoint(self, checkpoint: dict[str, Any]) -> None:
+    @staticmethod
+    def _serialize_rng_state(rng: Any) -> Dict[str, Any]:
+        """Convert NumPy Generator state to weights_only-safe Python primitives."""
+
+        def _to_prim(obj: Any) -> Any:
+            if isinstance(obj, np.ndarray):
+                return {"__ndarray__": True, "dtype": str(obj.dtype), "data": obj.tolist()}
+            if isinstance(obj, np.integer):
+                return int(obj)
+            if isinstance(obj, np.floating):
+                return float(obj)
+            if isinstance(obj, dict):
+                return {str(k): _to_prim(v) for k, v in obj.items()}
+            if isinstance(obj, (list, tuple)):
+                return [_to_prim(v) for v in obj]
+            return obj
+
+        return _to_prim(rng.bit_generator.state)
+
+    @staticmethod
+    def _deserialize_rng_state(prim: Dict[str, Any]) -> Dict[str, Any]:
+        """Restore NumPy Generator state from primitive checkpoint payload."""
+
+        def _from_prim(obj: Any) -> Any:
+            if isinstance(obj, dict):
+                if obj.get("__ndarray__") is True:
+                    return np.asarray(obj["data"], dtype=np.dtype(obj["dtype"]))
+                return {k: _from_prim(v) for k, v in obj.items()}
+            if isinstance(obj, list):
+                return [_from_prim(v) for v in obj]
+            return obj
+
+        return _from_prim(prim)
+
+    def on_save_checkpoint(self, checkpoint: Dict[str, Any]) -> None:
         """Persist primitive PyTC metadata without embedding config objects."""
         hyper_parameters = checkpoint.get("hyper_parameters")
         if isinstance(hyper_parameters, dict):
@@ -298,9 +299,53 @@ class ConnectomicsModule(pl.LightningModule):
             hyper_parameters.pop("model", None)
 
         checkpoint["pytc_metadata"] = self._checkpoint_metadata()
+        if self._native_aug_rng is not None:
+            # Never run distributed collectives inside on_save_checkpoint (single-rank
+            # SLURM SIGUSR1 or save_on_exception checkpoints would deadlock). Persist the
+            # saving rank's state and derive distinct streams for other ranks on resume.
+            rank = int(getattr(self, "global_rank", 0))
+            world_size = int(getattr(self._trainer, "world_size", 1) if self._trainer else 1)
+            local_state = self._serialize_rng_state(self._native_aug_rng)
+            checkpoint["pytc_native_aug_rng_state"] = {
+                "version": 2,
+                "world_size": world_size,
+                "global_step": int(checkpoint.get("global_step", getattr(self, "global_step", 0))),
+                "by_rank": {str(rank): local_state},
+            }
 
-    def on_load_checkpoint(self, checkpoint: dict[str, Any]) -> None:
+    def _restore_native_aug_rng(self, payload: Dict[str, Any]) -> None:
+        """Restore this rank's native augmentation RNG stream from a checkpoint payload."""
+        if self._native_aug_rng is None:
+            return
+        from ...augment import make_rng
+
+        base_seed = getattr(getattr(self.cfg, "system", None), "seed", None)
+        rank = int(getattr(self, "global_rank", 0))
+        by_rank = payload.get("by_rank")
+        if isinstance(by_rank, dict) and str(rank) in by_rank:
+            self._native_aug_rng.bit_generator.state = self._deserialize_rng_state(
+                by_rank[str(rank)]
+            )
+            return
+        if "bit_generator" in payload and rank == 0:
+            self._native_aug_rng.bit_generator.state = self._deserialize_rng_state(payload)
+            return
+        # World size changed or rank not present in checkpoint: derive a deterministic,
+        # rank-distinct stream (or fresh entropy when unseeded) rather than duplicating rank 0.
+        if base_seed is None:
+            self._native_aug_rng = make_rng(None)
+            return
+        step_salt = int(payload.get("global_step", 0)) + 1
+        seed = int(base_seed) + 1009 * rank + 100003 * step_salt
+        self._native_aug_rng = make_rng(seed)
+
+    def on_load_checkpoint(self, checkpoint: Dict[str, Any]) -> None:
         """Select inference weights before Lightning restores the model state."""
+        if self._native_aug_rng is not None and "pytc_native_aug_rng_state" in checkpoint:
+            payload = checkpoint["pytc_native_aug_rng_state"]
+            if isinstance(payload, dict):
+                self._pending_native_aug_ckpt = payload
+                self._restore_native_aug_rng(payload)
         source = self.cfg.inference.checkpoint_weights
         if source not in {"raw", "ema"}:
             raise ValueError("inference.checkpoint_weights must be 'raw' or 'ema'")
@@ -334,7 +379,7 @@ class ConnectomicsModule(pl.LightningModule):
         }
         logger.info("Loading saved EMA checkpoint weights (%d tensors)", len(ema_state))
 
-    def _checkpoint_metadata(self) -> dict[str, Any]:
+    def _checkpoint_metadata(self) -> Dict[str, Any]:
         metadata = {
             "format_version": 1,
             "config_embedded": False,
@@ -360,14 +405,18 @@ class ConnectomicsModule(pl.LightningModule):
             logger.debug("Unable to compute checkpoint config hash", exc_info=True)
             return None
 
-    def load_state_dict(self, state_dict: dict[str, torch.Tensor], strict: bool = True):
+    def load_state_dict(self, state_dict: Dict[str, torch.Tensor], strict: bool = True):
         """Load checkpoint state with compatibility filtering for stale loss-function buffers."""
         if strict and isinstance(state_dict, dict):
             current_keys = set(self.state_dict().keys())
+            ignored_prefixes: tuple[str, ...] = ("loss_functions.",)
+            if self.loss_orchestrator is None:
+                # Inference can load checkpoints trained with adaptive loss weighting.
+                ignored_prefixes = ("loss_functions.", "loss_weighter.")
             dropped_keys = [
                 key
                 for key in state_dict.keys()
-                if key not in current_keys and key.startswith("loss_functions.")
+                if key not in current_keys and key.startswith(ignored_prefixes)
             ]
             if dropped_keys:
                 state_dict = {
@@ -379,39 +428,6 @@ class ConnectomicsModule(pl.LightningModule):
                 logger.info(f"Ignoring stale loss-function checkpoint key(s): {preview}")
 
         return super().load_state_dict(state_dict, strict=strict)
-
-    def _get_test_evaluation_config(self):
-        """Return merged runtime evaluation config."""
-        return getattr(self.cfg, "evaluation", None)
-
-    def _is_test_evaluation_enabled(self) -> bool:
-        """Return whether test-time metric computation is enabled."""
-        evaluation_config = self._get_test_evaluation_config()
-        if evaluation_config is None:
-            return False
-
-        return bool(self._cfg_value(evaluation_config, "enabled", False))
-
-    @staticmethod
-    def _cfg_value(cfg_obj: Any, key: str, default: Any = None) -> Any:
-        """Unified dict/attribute config accessor (delegates to shared utility)."""
-        from ...config.pipeline.dict_utils import cfg_get
-
-        return cfg_get(cfg_obj, key, default)
-
-    @classmethod
-    def _cfg_float(cls, cfg_obj: Any, key: str, default: float) -> float:
-        """Unified float accessor for dict/attribute config objects."""
-        value = cls._cfg_value(cfg_obj, key, default)
-        try:
-            return float(value)
-        except (TypeError, ValueError):
-            warnings.warn(
-                f"Config key '{key}' value {value!r} cannot be converted to float, "
-                f"using default {default}",
-                stacklevel=2,
-            )
-            return float(default)
 
     def _require_loss_orchestrator(self) -> LossOrchestrator:
         if self.loss_orchestrator is None:
@@ -425,20 +441,6 @@ class ConnectomicsModule(pl.LightningModule):
             term for term in loss_orchestrator.loss_term_specs if term.call_kind == "pred_target"
         ]
         return len(pred_target_terms) > 1
-
-    def _resolve_named_output_channels(self, *, purpose: str) -> Optional[int]:
-        model_heads = getattr(self.cfg.model, "heads", None) or {}
-        if not model_heads:
-            return None
-
-        selected_head = resolve_configured_output_head(
-            self.cfg,
-            purpose=purpose,
-            allow_none=True,
-        )
-        if selected_head is None or selected_head not in model_heads:
-            return None
-        return int(self._cfg_value(model_heads[selected_head], "out_channels", 0))
 
     @staticmethod
     def _slice_tensor_channels(
@@ -498,7 +500,7 @@ class ConnectomicsModule(pl.LightningModule):
                     "Binary metric computation expects a single target channel, got "
                     f"{tuple(target.shape)}."
                 )
-            preds = (prediction.squeeze(1) > prediction_threshold).long()
+            preds = (torch.sigmoid(prediction.squeeze(1)) > prediction_threshold).long()
             targets = target.squeeze(1).long()
             return preds, targets
 
@@ -516,15 +518,9 @@ class ConnectomicsModule(pl.LightningModule):
             )
         return preds, targets
 
-    def _create_metrics(
-        self,
-        prefix: str,
-        metrics: list,
-        num_classes: int,
-        use_binary: bool,
-        instance_iou_threshold: float = 0.5,
-    ):
-        """Create and attach torchmetrics with the given prefix (test_ or val_)."""
+    def _create_validation_overlap_metrics(
+        self, prefix: str, metrics: list, num_classes: int, use_binary: bool
+    ) -> None:
         if "jaccard" in metrics:
             setattr(
                 self,
@@ -538,8 +534,8 @@ class ConnectomicsModule(pl.LightningModule):
                 ),
             )
         if "dice" in metrics:
-            # Dice is the F1 score of the foreground (2TP / (2TP + FP + FN)).
-            # torchmetrics.Dice was removed in torchmetrics 1.7.
+            # torchmetrics removed top-level torchmetrics.Dice in v1.7+.
+            # F1Score equals Dice (2*TP / (2*TP + FP + FN)) for binary and multiclass.
             setattr(
                 self,
                 f"{prefix}dice",
@@ -563,62 +559,22 @@ class ConnectomicsModule(pl.LightningModule):
                     )
                 ),
             )
-        # Instance-level metrics only for test
+
+    def _create_metrics(
+        self,
+        prefix: str,
+        metrics: list,
+        num_classes: int,
+        use_binary: bool,
+        instance_iou_threshold: float = 0.5,
+    ):
+        """Create and attach torchmetrics with the given prefix (test_ or val_)."""
         if prefix == "test_":
-            if "adapted_rand" in metrics:
-                setattr(self, f"{prefix}adapted_rand", AdaptedRandError().to(self.device))
-            if "voi" in metrics:
-                setattr(self, f"{prefix}voi", VariationOfInformation().to(self.device))
-            if "instance_accuracy" in metrics:
-                setattr(
-                    self,
-                    f"{prefix}instance_accuracy",
-                    InstanceAccuracy(
-                        thresh=instance_iou_threshold,
-                        criterion="iou",
-                    ).to(self.device),
-                )
-            if "instance_accuracy_detail" in metrics:
-                setattr(
-                    self,
-                    f"{prefix}instance_accuracy_detail",
-                    InstanceAccuracySimple(
-                        thresh=instance_iou_threshold,
-                        criterion="iou",
-                    ).to(self.device),
-                )
-
-    def _setup_test_metrics(self):
-        """Initialize test metrics based on test or inference config."""
-        evaluation_config = self._get_test_evaluation_config()
-        if evaluation_config is None:
-            return
-        if not self._is_test_evaluation_enabled():
-            return
-        metrics = self._cfg_value(evaluation_config, "metrics", None)
-        if metrics is None:
-            return
-
-        evaluation_defaults = getattr(self.cfg, "evaluation", None)
-        instance_iou_threshold = float(
-            self._cfg_value(
-                evaluation_config,
-                "instance_iou_threshold",
-                self._cfg_value(evaluation_defaults, "instance_iou_threshold", 0.5),
+            super()._create_metrics(
+                prefix, metrics, num_classes, use_binary, instance_iou_threshold
             )
-        )
-        named_output_channels = self._resolve_named_output_channels(
-            purpose="test metric setup",
-        )
-        if named_output_channels == 1:
-            num_classes = 1
         else:
-            num_classes = (
-                self.cfg.model.out_channels if hasattr(self.cfg.model, "out_channels") else 2
-            )
-        self._create_metrics(
-            "test_", metrics, num_classes, num_classes == 1, instance_iou_threshold
-        )
+            self._create_validation_overlap_metrics(prefix, metrics, num_classes, use_binary)
 
     def _setup_validation_metrics(self):
         """Initialize validation metrics once (avoid lazy init in validation loop)."""
@@ -652,280 +608,38 @@ class ConnectomicsModule(pl.LightningModule):
         self._create_metrics("val_", metrics, num_classes, use_binary)
         self._val_metrics_initialized = True
 
+    def on_fit_start(self) -> None:
+        if self._native_gpu_augment is not None:
+            from ...augment import make_rng
+
+            ckpt_payload = self._pending_native_aug_ckpt
+            self._pending_native_aug_ckpt = None
+            if ckpt_payload is not None and self._native_aug_rng is not None:
+                self._restore_native_aug_rng(ckpt_payload)
+                return
+
+            base_seed = getattr(getattr(self.cfg, "system", None), "seed", None)
+            rank = int(getattr(self, "global_rank", 0))
+            seed = None if base_seed is None else int(base_seed) + 1009 * rank
+            self._native_aug_rng = make_rng(seed)
+
+    def on_after_batch_transfer(self, batch: Any, dataloader_idx: int) -> Any:
+        """Apply GPU-first native augmentation on training batches before callbacks see them."""
+        self._batch_augmented_in_transfer = False
+        if (
+            self._native_gpu_augment is not None
+            and self._trainer is not None
+            and bool(getattr(self._trainer, "training", False))
+            and isinstance(batch, dict)
+            and "image" in batch
+        ):
+            batch = self._native_gpu_augment.apply_gpu_batch(batch, rng=self._native_aug_rng)
+            self._batch_augmented_in_transfer = True
+        return batch
+
     def on_validation_start(self) -> None:
         """Called before validation starts."""
         self._setup_validation_metrics()
-
-    def _resolve_test_output_config(
-        self, batch: dict[str, Any]
-    ) -> tuple[str, Optional[str], str, list[str]]:
-        """Determine output dir/cache suffix from merged runtime inference config."""
-        mode = "test"
-        inference_cfg = self._get_runtime_inference_config()
-        output_dir_value = getattr(inference_cfg, "save_path", None)
-        cache_suffix = resolve_prediction_cache_suffix(
-            self.cfg,
-            mode=mode,
-            checkpoint_path=self._get_prediction_checkpoint_path(),
-        )
-
-        filenames = resolve_output_filenames(self.cfg, batch, global_step=self.global_step)
-        return mode, output_dir_value, cache_suffix, filenames
-
-    def _get_prediction_checkpoint_path(self) -> str:
-        """Return the checkpoint/weights path whose stem should tag prediction caches."""
-        explicit_path = getattr(self, "_prediction_checkpoint_path", None)
-        if explicit_path is not None:
-            path_value = str(explicit_path).strip()
-            if path_value:
-                return path_value
-
-        trainer = getattr(self, "_trainer", None)
-        trainer_ckpt_path = getattr(trainer, "ckpt_path", None) if trainer is not None else None
-        if trainer_ckpt_path is not None:
-            path_value = str(trainer_ckpt_path).strip()
-            if path_value:
-                return path_value
-
-        external_weights_path = getattr(
-            getattr(self.cfg, "model", None), "external_weights_path", None
-        )
-        if isinstance(external_weights_path, str) and external_weights_path.strip():
-            return external_weights_path.strip()
-
-        return ""
-
-    def _resolve_tta_result_path_override(self) -> str:
-        """Return explicit intermediate prediction file from inference.load_tta_path."""
-        inference_cfg = self._get_runtime_inference_config()
-        value = getattr(inference_cfg, "load_tta_path", "")
-        if isinstance(value, str) and value.strip():
-            return value.strip()
-        return ""
-
-    def _load_cached_predictions(
-        self, output_dir_value: Optional[str], filenames: list[str], cache_suffix: str, mode: str
-    ):
-        """Attempt to load cached predictions from disk."""
-        # Check decoding.load_prediction_path first (decode-only mode)
-        saved_path = getattr(getattr(self.cfg, "decoding", None), "load_prediction_path", "")
-        if saved_path and isinstance(saved_path, str) and saved_path.strip():
-            pred_file = Path(saved_path.strip()).expanduser()
-            if not pred_file.is_absolute():
-                pred_file = Path.cwd() / pred_file
-            if pred_file.exists():
-                logger.info(f"Loading saved prediction (decode-only): {pred_file}")
-                pred = read_volume(str(pred_file), dataset="main")
-                if pred.ndim < 4:
-                    pred = pred[np.newaxis, ...]
-                return pred, True, "_prediction.h5"
-            else:
-                raise FileNotFoundError(f"decoding.load_prediction_path not found: {pred_file}")
-
-        explicit_prediction = self._resolve_tta_result_path_override()
-        if isinstance(explicit_prediction, str) and explicit_prediction.strip():
-            pred_file = Path(explicit_prediction).expanduser()
-            if not pred_file.is_absolute():
-                pred_file = Path.cwd() / pred_file
-
-            if os.path.exists(pred_file):
-                try:
-                    logger.info(f"Using explicit inference.load_tta_path file: {pred_file}")
-                    pred = read_volume(str(pred_file), dataset="main")
-                    if pred.ndim < 4:
-                        pred = pred[np.newaxis, ...]
-                    if len(filenames) > 1:
-                        logger.warning(
-                            f"inference.load_tta_path is a single file while batch has "
-                            f"{len(filenames)} filenames; decoding will use the explicit file only."
-                        )
-                    # Treat explicit file as intermediate prediction so decoding still runs.
-                    return (
-                        pred,
-                        True,
-                        intermediate_prediction_cache_suffix(
-                            self.cfg,
-                            checkpoint_path=self._get_prediction_checkpoint_path(),
-                        ),
-                    )
-                except Exception as e:
-                    logger.warning(
-                        f"Failed to load explicit inference.load_tta_path file {pred_file}: {e}. "
-                        f"Falling back to computed cache paths."
-                    )
-            else:
-                logger.warning(
-                    f"inference.load_tta_path file not found: {pred_file}. "
-                    f"Falling back to computed cache paths."
-                )
-
-        if not output_dir_value:
-            return None, False, cache_suffix
-
-        output_dir = Path(output_dir_value)
-
-        # Raw/intermediate cache suffixes are tried after decoded-final caches.
-        suffixes_to_try: list[str] = []
-        suffixes_to_try.append(cache_suffix)
-
-        # Prefer the exact decoded final file over any intermediate cache or
-        # looser decoded glob variant. Per-volume layout: <out>/<volume>/<file>.
-        final_suffix = final_prediction_output_tag(
-            self.cfg,
-            checkpoint_path=self._get_prediction_checkpoint_path(),
-        )
-        exact_final_files: list[Path] = []
-        for filename in filenames:
-            pred_file = output_dir / filename / final_suffix
-            if not os.path.exists(pred_file):
-                exact_final_files = []
-                break
-            exact_final_files.append(pred_file)
-        if exact_final_files and len(exact_final_files) == len(filenames):
-            try:
-                preds = [read_volume(str(p), dataset="main") for p in exact_final_files]
-            except Exception as e:
-                logger.warning(
-                    f"Failed to load exact decoded final match {exact_final_files[0]}: {e}; "
-                    f"falling back to decoded glob matching."
-                )
-                preds = None
-            if preds is not None:
-                logger.info(
-                    "Loaded exact decoded final prediction(s) (%s); "
-                    "skipping inference and decoding.",
-                    exact_final_files[0].name,
-                )
-                if len(preds) == 1:
-                    predictions_np = preds[0]
-                    if predictions_np.ndim < 4:
-                        predictions_np = predictions_np[np.newaxis, ...]
-                else:
-                    predictions_np = np.stack(
-                        [p[np.newaxis, ...] if p.ndim < 4 else p for p in preds],
-                        axis=0,
-                    )
-                return predictions_np, True, final_suffix
-
-        # NOTE: a permissive glob fallback used to live here that loaded any
-        # decoded file matching the TTA/head/channel/checkpoint prefix, even
-        # when the current config's decoder kwargs (thresholds, etc.) differed
-        # from the cached file. That silently produced eval outputs whose
-        # filenames advertised the *new* kwargs but whose numbers came from
-        # the *cached* decode. Removed: only exact-suffix decoded matches are
-        # reused; mismatched kwargs trigger a re-decode from the raw cache.
-
-        for try_suffix in suffixes_to_try:
-            existing_predictions = []
-            all_exist = True
-            for filename in filenames:
-                pred_file = output_dir / filename / try_suffix
-                if os.path.exists(pred_file):
-                    try:
-                        pred = read_volume(str(pred_file), dataset="main")
-                        existing_predictions.append(pred)
-                    except Exception as e:
-                        logger.warning(f"Failed to load {pred_file}: {e}, will re-run inference")
-                        all_exist = False
-                        break
-                else:
-                    all_exist = False
-                    break
-
-            if all_exist and len(existing_predictions) == len(filenames):
-                logger.info(
-                    "All prediction files exist (%s). Loading %d predictions and "
-                    "skipping inference.",
-                    try_suffix,
-                    len(existing_predictions),
-                )
-                if len(existing_predictions) == 1:
-                    predictions_np = existing_predictions[0]
-                    if predictions_np.ndim < 4:
-                        predictions_np = predictions_np[np.newaxis, ...]
-                else:
-                    predictions_np = np.stack(
-                        [p[np.newaxis, ...] if p.ndim < 4 else p for p in existing_predictions],
-                        axis=0,
-                    )
-                return predictions_np, True, try_suffix
-
-        # Targeted fallback: look for the exact TTA intermediate cache suffix
-        # matching the current config rather than any arbitrary TTA file.
-        if mode == "test" and not is_raw_cache_suffix(cache_suffix):
-            fallback_suffixes = intermediate_prediction_cache_suffix_candidates(
-                self.cfg,
-                checkpoint_path=self._get_prediction_checkpoint_path(),
-            )
-            for try_suffix in fallback_suffixes:
-                existing_predictions = []
-                all_exist = True
-                for filename in filenames:
-                    pred_file = output_dir / filename / try_suffix
-                    if not os.path.exists(pred_file):
-                        all_exist = False
-                        break
-                    try:
-                        pred = read_volume(str(pred_file), dataset="main")
-                        existing_predictions.append(pred)
-                    except Exception as e:
-                        logger.warning(f"Failed to load {pred_file}: {e}")
-                        all_exist = False
-                        break
-                if all_exist and len(existing_predictions) == len(filenames):
-                    logger.debug(
-                        "Loaded fallback TTA prediction(s) using exact suffix %s",
-                        try_suffix,
-                    )
-                    if len(existing_predictions) == 1:
-                        predictions_np = existing_predictions[0]
-                        if predictions_np.ndim < 4:
-                            predictions_np = predictions_np[np.newaxis, ...]
-                    else:
-                        predictions_np = np.stack(
-                            [p[np.newaxis, ...] if p.ndim < 4 else p for p in existing_predictions],
-                            axis=0,
-                        )
-                    return predictions_np, True, try_suffix
-
-        return None, False, cache_suffix
-
-    def _is_distributed_single_volume_sharding_active(self) -> bool:
-        manager = self.inference_manager
-        tta_active = bool(manager.is_distributed_tta_sharding_enabled())
-        window_active = (
-            bool(manager.is_distributed_window_sharding_enabled())
-            if hasattr(manager, "is_distributed_window_sharding_enabled")
-            else False
-        )
-        return tta_active or window_active
-
-    def _test_metric_handles(self) -> dict[str, Any]:
-        return {
-            "jaccard": self.test_jaccard,
-            "dice": self.test_dice,
-            "accuracy": self.test_accuracy,
-            "adapted_rand": self.test_adapted_rand,
-            "voi": self.test_voi,
-            "instance_accuracy": self.test_instance_accuracy,
-            "instance_accuracy_detail": self.test_instance_accuracy_detail,
-        }
-
-    def _evaluation_context(self) -> EvaluationContext:
-        return EvaluationContext(
-            cfg=self.cfg,
-            evaluation_cfg=self._get_test_evaluation_config(),
-            inference_cfg=self._get_runtime_inference_config(),
-            device=self.device,
-            enabled=self._is_test_evaluation_enabled(),
-            checkpoint_path=self._get_prediction_checkpoint_path(),
-            metrics=self._test_metric_handles(),
-            log_fn=self.log,
-            distributed_single_volume_sharding=self._is_distributed_single_volume_sharding_active(),
-        )
-
-    def _save_metrics_to_file(self, metrics_dict: dict[str, Any]):
-        save_metrics_to_file(self._evaluation_context(), metrics_dict)
 
     def _compute_loss(
         self,
@@ -935,23 +649,66 @@ class ConnectomicsModule(pl.LightningModule):
         mask: Optional[torch.Tensor] = None,
         target_mask: Optional[torch.Tensor] = None,
         gt_seg: Optional[torch.Tensor] = None,
+        sync_scalars: bool = True,
     ):
         """Compute loss handling both standard and deep supervision outputs."""
         loss_orchestrator = self._require_loss_orchestrator()
         is_deep_supervision = isinstance(outputs, dict) and any(
             k.startswith("ds_") for k in outputs.keys()
         )
-        if is_deep_supervision:
-            return loss_orchestrator.compute_deep_supervision_loss(
-                outputs, labels, stage=stage, mask=mask, target_mask=target_mask, gt_seg=gt_seg
-            )
-        return loss_orchestrator.compute_standard_loss(
-            outputs, labels, stage=stage, mask=mask, target_mask=target_mask, gt_seg=gt_seg
+        compute = (
+            loss_orchestrator.compute_deep_supervision_loss
+            if is_deep_supervision
+            else loss_orchestrator.compute_standard_loss
+        )
+        deferred = None
+        if stage == "train" and sync_scalars and self.enable_nan_detection:
+            # Consume the pending flag in the same host transfer as this batch's metrics.
+            deferred, self._deferred_nonfinite = self._deferred_nonfinite, None
+        return compute(
+            outputs,
+            labels,
+            stage=stage,
+            mask=mask,
+            target_mask=target_mask,
+            gt_seg=gt_seg,
+            sync_scalars=sync_scalars,
+            deferred_nonfinite=deferred,
         )
 
-    def training_step(self, batch: dict[str, torch.Tensor], batch_idx: int) -> STEP_OUTPUT:
+    def _trainer_is_last_batch(self) -> bool:
+        epoch_loop = getattr(getattr(self._trainer, "fit_loop", None), "epoch_loop", None)
+        return bool(getattr(getattr(epoch_loop, "batch_progress", None), "is_last_batch", False))
+
+    def _should_sync_losses(self, batch_idx: int) -> bool:
+        accum = max(1, int(getattr(self._trainer, "accumulate_grad_batches", 1)))
+        count = getattr(self._trainer, "num_training_batches", None)
+        last = self._trainer_is_last_batch() or (
+            isinstance(count, int) and count > 0 and batch_idx + 1 >= count
+        )
+        if not last and (batch_idx + 1) % accum:
+            return False
+        self._accum_step_count += 1
+        return last or self._accum_step_count % self.nan_check_every_n_steps == 0
+
+    def _flush_deferred_nonfinite(self) -> None:
+        """Fallback for a late last-batch signal or a truncated epoch."""
+        if self.enable_nan_detection and self._deferred_nonfinite is not None:
+            pending, self._deferred_nonfinite = self._deferred_nonfinite, None
+            if pending.item():
+                raise ValueError("NaN/Inf detected during deferred training steps")
+
+    def on_before_optimizer_step(self, optimizer) -> None:
+        if self._trainer_is_last_batch():
+            self._flush_deferred_nonfinite()
+
+    def training_step(self, batch: Dict[str, torch.Tensor], batch_idx: int) -> STEP_OUTPUT:
         """Training step with deep supervision support."""
 
+        augmented_in_transfer = self._batch_augmented_in_transfer
+        self._batch_augmented_in_transfer = False
+        if self._native_gpu_augment is not None and not augmented_in_transfer:
+            batch = self._native_gpu_augment.apply_gpu_batch(batch, rng=self._native_aug_rng)
         if self.cfg.model.compile:
             batch = self._plain_batch(batch)
         images = batch["image"]
@@ -965,10 +722,16 @@ class ConnectomicsModule(pl.LightningModule):
         # Forward pass
         outputs = self(images)
 
-        # Compute loss using the loss orchestrator
+        sync_scalars = self._should_sync_losses(batch_idx)
         try:
             total_loss, loss_dict = self._compute_loss(
-                outputs, labels, stage="train", mask=mask, target_mask=target_mask, gt_seg=gt_seg
+                outputs,
+                labels,
+                stage="train",
+                mask=mask,
+                target_mask=target_mask,
+                gt_seg=gt_seg,
+                sync_scalars=sync_scalars,
             )
         except ValueError:
             # The orchestrator's NaN dump sees only pred/target/mask, so an
@@ -988,10 +751,27 @@ class ConnectomicsModule(pl.LightningModule):
             )
             raise
 
-        # Keep full training curves in TensorBoard while avoiding console spam.
+        if self.enable_nan_detection and not sync_scalars:
+            flag = self._require_loss_orchestrator()._last_step_nonfinite
+            if flag is not None:
+                pending = self._deferred_nonfinite
+                self._deferred_nonfinite = flag if pending is None else pending | flag
+
+        if not self.detailed_losses:
+            total = loss_dict.pop("train_loss_total")
+            self.log(
+                "train_loss_total",
+                total,
+                on_step=True,
+                on_epoch=True,
+                prog_bar=False,
+                logger=True,
+                sync_dist=False,
+            )
+            loss_dict = {f"{key}_epoch": value for key, value in loss_dict.items()}
         self.log_dict(
             loss_dict,
-            on_step=True,
+            on_step=self.detailed_losses,
             on_epoch=True,
             prog_bar=False,
             logger=True,
@@ -1000,7 +780,7 @@ class ConnectomicsModule(pl.LightningModule):
 
         return total_loss
 
-    def validation_step(self, batch: dict[str, torch.Tensor], batch_idx: int) -> STEP_OUTPUT:
+    def validation_step(self, batch: Dict[str, torch.Tensor], batch_idx: int) -> STEP_OUTPUT:
         """Validation step with deep supervision support."""
         if self.cfg.model.compile:
             batch = self._plain_batch(batch)
@@ -1064,13 +844,13 @@ class ConnectomicsModule(pl.LightningModule):
             elif is_multi_task:
                 binary_output = main_output[:, 0:1, ...]
                 binary_target = labels[:, 0:1, ...]
-                preds = (binary_output.squeeze(1) > prediction_threshold).long()
+                preds = (torch.sigmoid(binary_output.squeeze(1)) > prediction_threshold).long()
                 targets = binary_target.squeeze(1).long()
             elif main_output.shape[1] > 1:
                 preds = torch.argmax(main_output, dim=1)
                 targets = labels.squeeze(1).long()
             else:
-                preds = (main_output.squeeze(1) > prediction_threshold).long()
+                preds = (torch.sigmoid(main_output.squeeze(1)) > prediction_threshold).long()
                 targets = labels.squeeze(1).long()
 
             if "jaccard" in metrics and self.val_jaccard is not None:
@@ -1121,29 +901,6 @@ class ConnectomicsModule(pl.LightningModule):
 
         return total_loss
 
-    def on_test_start(self):
-        """Called at the beginning of testing to initialize metrics and inferer."""
-        self._setup_test_metrics()
-        inference_cfg = self._get_runtime_inference_config()
-
-        # Explicitly set eval mode if configured (Lightning does this by default, but be explicit)
-        if getattr(inference_cfg, "do_eval", True):
-            self.eval()
-        else:
-            # Keep in training mode (e.g., for Monte Carlo Dropout uncertainty estimation)
-            self.train()
-
-        sliding_cfg = getattr(inference_cfg, "sliding_window", None)
-        if bool(getattr(sliding_cfg, "keep_input_on_cpu", False)):
-            logger.debug(
-                "Sliding-window CPU input mode enabled: keeping test image tensors on CPU "
-                "and letting MONAI move window batches to the configured sw_device."
-            )
-
-    def on_test_epoch_end(self) -> None:
-        """Log aggregated test metrics after all ranks finish their assigned volumes."""
-        log_test_epoch_metrics(self._evaluation_context())
-
     def transfer_batch_to_device(
         self, batch: Any, device: torch.device, dataloader_idx: int
     ) -> Any:
@@ -1153,8 +910,8 @@ class ConnectomicsModule(pl.LightningModule):
             getattr(trainer, "testing", False) or getattr(trainer, "predicting", False)
         )
         inference_cfg = self._get_runtime_inference_config() if is_test_or_predict else None
-        sliding_cfg = getattr(inference_cfg, "sliding_window", None)
-        keep_input_on_cpu = bool(getattr(sliding_cfg, "keep_input_on_cpu", False))
+        window_cfg = getattr(inference_cfg, "window", None)
+        keep_input_on_cpu = bool(getattr(window_cfg, "keep_input_on_cpu", False))
 
         preserve_cpu_input = keep_input_on_cpu and is_test_or_predict and isinstance(batch, dict)
 
@@ -1167,87 +924,26 @@ class ConnectomicsModule(pl.LightningModule):
                 return list(value)
             return None
 
-        cpu_image = None
-        cpu_label = None
-        cpu_mask = None
+        preserved_cpu_items: Dict[str, Any] = {}
+        batch_to_move: Any = batch
         if preserve_cpu_input:
-            image = batch.get("image")
-            label = batch.get("label")
-            mask = batch.get("mask")
-            cpu_image = _preserve_cpu_value(image)
-            cpu_label = _preserve_cpu_value(label)
-            cpu_mask = _preserve_cpu_value(mask)
+            for key in ("image", "label", "mask"):
+                if key in batch:
+                    preserved = _preserve_cpu_value(batch[key])
+                    if preserved is not None:
+                        preserved_cpu_items[key] = preserved
+            if preserved_cpu_items:
+                batch_to_move = {k: v for k, v in batch.items() if k not in preserved_cpu_items}
 
-        moved_batch = super().transfer_batch_to_device(batch, device, dataloader_idx)
+        moved_batch = super().transfer_batch_to_device(batch_to_move, device, dataloader_idx)
 
-        if preserve_cpu_input and isinstance(moved_batch, dict):
-            if cpu_image is not None:
-                moved_batch["image"] = cpu_image
-            if cpu_label is not None:
-                moved_batch["label"] = cpu_label
-            if cpu_mask is not None:
-                moved_batch["mask"] = cpu_mask
+        if preserved_cpu_items and isinstance(moved_batch, dict):
+            moved_batch = dict(moved_batch)
+            moved_batch.update(preserved_cpu_items)
 
         return moved_batch
 
-    @staticmethod
-    def _tta_cfg_len(value: Any) -> int:
-        """Return sequence length for TTA config lists (supports OmegaConf ListConfig)."""
-        if value is None or isinstance(value, str):
-            return 0
-        try:
-            return len(value)
-        except TypeError:
-            return 0
-
-    def _summarize_tta_plan(self, image_ndim: int) -> str:
-        """Build a concise, accurate TTA summary for inference logs."""
-        inference_cfg = self._get_runtime_inference_config()
-        tta_cfg = getattr(inference_cfg, "test_time_augmentation", None)
-
-        if tta_cfg is None:
-            return "Disabled"
-
-        if not bool(getattr(tta_cfg, "enabled", False)):
-            return "Disabled"
-
-        flip_axes_cfg = getattr(tta_cfg, "flip_axes", None)
-        rotation90_axes_cfg = getattr(tta_cfg, "rotation90_axes", None)
-        channel_activations_cfg = get_inference_channel_activations(self.cfg)
-
-        spatial_dims = 3 if image_ndim == 5 else 2 if image_ndim == 4 else 0
-
-        if flip_axes_cfg == "all" or flip_axes_cfg == []:
-            flip_variants = 2**spatial_dims if spatial_dims > 0 else 1
-        elif flip_axes_cfg is None:
-            flip_variants = 1
-        else:
-            flip_variants = 1 + self._tta_cfg_len(flip_axes_cfg)
-
-        if rotation90_axes_cfg == "all":
-            rotation_planes = 3 if image_ndim == 5 else 1 if image_ndim == 4 else 0
-        elif rotation90_axes_cfg is None:
-            rotation_planes = 0
-        else:
-            rotation_planes = self._tta_cfg_len(rotation90_axes_cfg)
-
-        passes_per_flip = 1 if rotation_planes == 0 else rotation_planes * 4
-        total_passes = flip_variants * passes_per_flip
-        geometric_transforms = max(total_passes - 1, 0)
-        channel_activation_groups = self._tta_cfg_len(channel_activations_cfg)
-
-        if geometric_transforms > 0:
-            return f"Enabled ({geometric_transforms} geometric transforms, {total_passes} passes)"
-        if channel_activation_groups > 0:
-            return (
-                f"Enabled (0 geometric transforms; channel_activations={channel_activation_groups})"
-            )
-        return "Enabled (0 transforms; single pass)"
-
-    def test_step(self, batch: dict[str, torch.Tensor], batch_idx: int) -> STEP_OUTPUT:
-        return run_test_step(self, batch, batch_idx)
-
-    def configure_optimizers(self) -> dict[str, Any]:
+    def configure_optimizers(self) -> Dict[str, Any]:
         """Configure optimizers and learning rate schedulers."""
         # Optimize the full Lightning module so trainable auxiliaries such as
         # adaptive loss weighters are included alongside the base network.
@@ -1322,6 +1018,7 @@ class ConnectomicsModule(pl.LightningModule):
 
     def on_train_epoch_end(self) -> None:
         """Called at the end of training epoch."""
+        self._flush_deferred_nonfinite()
         # Log learning rate
         if self.optimizers():
             optimizer = self.optimizers()
@@ -1339,7 +1036,7 @@ def create_lightning_module(
     Factory function to create ConnectomicsModule.
 
     Args:
-        cfg: Hydra Config object or OmegaConf DictConfig
+        cfg: Config object or OmegaConf DictConfig
         model: Optional pre-built model
 
     Returns:

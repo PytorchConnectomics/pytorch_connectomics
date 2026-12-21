@@ -5,7 +5,7 @@ import numpy as np
 import pytest
 import torch
 
-import connectomics.inference.tta as tta_module
+import connectomics.inference.tta_patch_first as tta_patch_first_module
 from connectomics.config import Config
 from connectomics.config.schema.model import ModelHeadConfig
 from connectomics.data.processing.affinity import (
@@ -21,9 +21,9 @@ from connectomics.inference.tta_affinity import (
     invert_view,
     transform_offset,
 )
-from connectomics.inference.tta_combinations import resolve_tta_augmentation_combinations
 from connectomics.inference.tta_ensemble import TTAEnsembleAccumulator
 from connectomics.inference.window import build_sliding_inferer
+from connectomics.utils.tta_combinations import resolve_tta_augmentation_combinations
 
 
 def _segmentation(shape=(13, 14, 15)) -> np.ndarray:
@@ -425,7 +425,10 @@ def _coordinate_oracle(offsets, mode, segmentation):
                 basis.append(coord[(slice(None), *partner)] - coord[(slice(None), *origin)])
             channels = []
             for offset in offsets:
-                displacement = sum(int(offset[axis]) * basis[axis] for axis in range(spatial_rank))
+                displacement = sum(
+                    (int(offset[axis]) * basis[axis] for axis in range(spatial_rank)),
+                    torch.zeros_like(basis[0]),
+                )
                 source = coord if mode == "banis" else coord - displacement[:, None, None, None]
                 destination = (
                     coord + displacement[:, None, None, None] if mode == "banis" else coord
@@ -464,10 +467,10 @@ def test_patch_first_affinity_tta_matches_standard_without_internal_seams(
     cfg.inference.test_time_augmentation.enabled = True
     cfg.inference.test_time_augmentation.flip_axes = "all"
     cfg.inference.test_time_augmentation.rotation90_axes = None
-    cfg.inference.sliding_window.window_size = [5, 5, 5]
-    cfg.inference.sliding_window.sw_batch_size = 2
-    cfg.inference.sliding_window.overlap = 0.6
-    cfg.inference.sliding_window.blending = blending
+    cfg.inference.window.window_size = [5, 5, 5]
+    cfg.inference.window.sw_batch_size = 2
+    cfg.inference.window.overlap = 0.6
+    cfg.inference.window.blending = blending
     oracle = _coordinate_oracle(offsets, mode, segmentation)
 
     standard_cfg = copy.deepcopy(cfg)
@@ -509,10 +512,10 @@ def test_patch_first_affinity_tta_matches_standard_for_all_quarter_turns(mode):
     cfg.inference.test_time_augmentation.flip_axes = None
     cfg.inference.test_time_augmentation.rotation90_axes = [[1, 2]]
     cfg.inference.test_time_augmentation.rotate90_k = [0, 1, 2, 3]
-    cfg.inference.sliding_window.window_size = [5, 5, 5]
-    cfg.inference.sliding_window.sw_batch_size = 2
-    cfg.inference.sliding_window.overlap = 0.6
-    cfg.inference.sliding_window.blending = "constant"
+    cfg.inference.window.window_size = [5, 5, 5]
+    cfg.inference.window.sw_batch_size = 2
+    cfg.inference.window.overlap = 0.6
+    cfg.inference.window.blending = "constant"
     oracle = _coordinate_oracle(offsets, mode, segmentation)
 
     standard_cfg = copy.deepcopy(cfg)
@@ -549,10 +552,10 @@ def test_end_to_end_affinity_tta_rejects_zero_coverage(monkeypatch, patch_first)
     cfg.inference.test_time_augmentation.patch_first_local = patch_first
     cfg.inference.test_time_augmentation.flip_axes = [0]
     cfg.inference.test_time_augmentation.rotation90_axes = None
-    cfg.inference.sliding_window.window_size = [5, 5, 5]
-    cfg.inference.sliding_window.sw_batch_size = 2
-    cfg.inference.sliding_window.overlap = 0.6
-    cfg.inference.sliding_window.blending = "constant"
+    cfg.inference.window.window_size = [5, 5, 5]
+    cfg.inference.window.sw_batch_size = 2
+    cfg.inference.window.overlap = 0.6
+    cfg.inference.window.blending = "constant"
     monkeypatch.setattr(
         TTAPredictor,
         "_build_augmentation_combinations",
@@ -633,23 +636,25 @@ def test_mixed_patch_output_keeps_scalar_on_legacy_normalization_path(monkeypatc
     cfg.inference.test_time_augmentation.patch_first_local = True
     cfg.inference.test_time_augmentation.flip_axes = [0]
     cfg.inference.test_time_augmentation.rotation90_axes = None
-    cfg.inference.sliding_window.window_size = [5, 5, 5]
-    cfg.inference.sliding_window.sw_batch_size = 2
-    cfg.inference.sliding_window.overlap = 0.6
-    cfg.inference.sliding_window.blending = "constant"
+    cfg.inference.window.window_size = [5, 5, 5]
+    cfg.inference.window.sw_batch_size = 2
+    cfg.inference.window.overlap = 0.6
+    cfg.inference.window.blending = "constant"
     affinity_forward = _coordinate_oracle(offsets, "banis", segmentation)
 
     def forward(x):
         return torch.cat([affinity_forward(x), x[:, 0:1]], dim=1)
 
     normalization_calls = []
-    original_normalize = tta_module.normalize_weighted_accumulator
+    original_normalize = tta_patch_first_module.normalize_weighted_accumulator
 
     def tracking_normalize(values, weights):
         normalization_calls.append((values.shape, weights.shape))
         return original_normalize(values, weights)
 
-    monkeypatch.setattr(tta_module, "normalize_weighted_accumulator", tracking_normalize)
+    monkeypatch.setattr(
+        tta_patch_first_module, "normalize_weighted_accumulator", tracking_normalize
+    )
     result = TTAPredictor(
         cfg,
         build_sliding_inferer(cfg),
@@ -770,11 +775,14 @@ def test_ambiguous_head_and_channel_mappings_raise_actionable_errors():
         )
 
 
-@pytest.mark.parametrize("head,expected", [
-    ("aff_r1", [(0, 0, 1), (0, 1, 0), (1, 0, 0)]),
-    ("aff_r5", [(0, 0, 5), (0, 5, 0), (5, 0, 0)]),
-    ("aff_r9", [(0, 0, 9), (0, 9, 0), (9, 0, 0)]),
-])
+@pytest.mark.parametrize(
+    "head,expected",
+    [
+        ("aff_r1", [(0, 0, 1), (0, 1, 0), (1, 0, 0)]),
+        ("aff_r5", [(0, 0, 5), (0, 5, 0), (5, 0, 0)]),
+        ("aff_r9", [(0, 0, 9), (0, 9, 0), (9, 0, 0)]),
+    ],
+)
 def test_multi_radius_group_split_across_heads_by_target_slice(head, expected):
     """One affinity target, many radii, split across heads -- the SNEMI/BANIS shape.
 
@@ -784,9 +792,15 @@ def test_multi_radius_group_split_across_heads_by_target_slice(head, expected):
     head's positional sub-range rather than refusing it.
     """
     offsets = [
-        (0, 0, 1), (0, 1, 0), (1, 0, 0),
-        (0, 0, 5), (0, 5, 0), (5, 0, 0),
-        (0, 0, 9), (0, 9, 0), (9, 0, 0),
+        (0, 0, 1),
+        (0, 1, 0),
+        (1, 0, 0),
+        (0, 0, 5),
+        (0, 5, 0),
+        (5, 0, 0),
+        (0, 0, 9),
+        (0, 9, 0),
+        (9, 0, 0),
     ]
     cfg = _affinity_cfg(offsets, "deepem", extra_targets=[{"name": "binary"}], out_channels=3)
     cfg.model.heads = {
@@ -795,13 +809,10 @@ def test_multi_radius_group_split_across_heads_by_target_slice(head, expected):
         "aff_r9": ModelHeadConfig(out_channels=3, target_slice="6:9"),
     }
     # Kisuk's 16-view group: XY dihedral (4 rotations x XY flip) x z-flip.
-    combos = [
-        (flips, (1, 2), k)
-        for flips in ([], [1], [0], [0, 1])
-        for k in (0, 1, 2, 3)
-    ]
-    plan = build_affinity_tta_plan(cfg, augmentation_combinations=combos,
-                                   num_raw=3, requested_head=head)
+    combos = [(flips, (1, 2), k) for flips in ([], [1], [0], [0, 1]) for k in (0, 1, 2, 3)]
+    plan = build_affinity_tta_plan(
+        cfg, augmentation_combinations=combos, num_raw=3, requested_head=head
+    )
     assert plan is not None
     assert len(plan.views) == 16
     assert plan.num_channels == 3

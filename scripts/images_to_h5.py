@@ -10,7 +10,7 @@ Supports various image formats:
 - And any other formats supported by the I/O backend
 
 Usage:
-    python scripts/images_to_h5.py <input_pattern> <output_file.h5> [dataset_key]
+    python scripts/images_to_h5.py <input_pattern> <output_file.h5> [image_type] [dataset_key]
 
 Examples:
     # TIFF files (default dataset key: 'main')
@@ -25,6 +25,7 @@ Examples:
 Note: Use quotes around the input pattern to prevent shell expansion.
 """
 
+import argparse
 import os
 import sys
 
@@ -33,23 +34,14 @@ from connectomics.data.io import read_images, write_hdf5
 
 def main():
     """Main conversion function."""
-    if len(sys.argv) < 3:
-        print(
-            "Usage: python scripts/images_to_h5.py <input_pattern> <output_file.h5> [dataset_key]"
-        )
-        print("")
-        print("Examples:")
-        print('  python scripts/images_to_h5.py "datasets/images/*.tiff" output.h5 seg')
-        print('  python scripts/images_to_h5.py "/path/to/images/*.png" output.h5')
-        print('  python scripts/images_to_h5.py "/path/to/labels/*.png" labels.h5 seg')
-        print("")
-        print("Note: Use quotes around the input pattern to prevent shell expansion.")
-        sys.exit(1)
-
-    input_pattern = sys.argv[1]
-    output_file = sys.argv[2]
-    image_type = sys.argv[3] if len(sys.argv) > 3 else "image"
-    dataset_key = sys.argv[4] if len(sys.argv) > 4 else "main"
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("input_pattern", help="Quoted glob for image slices")
+    parser.add_argument("output_file", help="Destination HDF5 file")
+    parser.add_argument("image_type", nargs="?", default="image")
+    parser.add_argument("dataset_key", nargs="?", default="main")
+    args = parser.parse_args()
+    input_pattern, output_file = args.input_pattern, args.output_file
+    image_type, dataset_key = args.image_type, args.dataset_key
 
     # Ensure output directory exists
     output_dir = os.path.dirname(output_file)

@@ -5,7 +5,7 @@ import pytest
 
 from connectomics.config import Config
 from connectomics.data.io import save_volume
-from connectomics.training.lightning.data_factory import _maybe_precompute_label_aux
+from connectomics.training.lightning.aux_precompute import _maybe_precompute_label_aux
 
 
 def test_maybe_precompute_label_aux_reuses_existing_zarr_cache(monkeypatch, tmp_path: Path):
@@ -23,7 +23,7 @@ def test_maybe_precompute_label_aux_reuses_existing_zarr_cache(monkeypatch, tmp_
         raise AssertionError("existing zarr cache should be reused")
 
     monkeypatch.setattr(
-        "connectomics.data.processing.distance.precompute_skeleton_volume",
+        "connectomics.data.processing.skeleton_edt.precompute_skeleton_volume",
         fail,
     )
 
@@ -57,7 +57,7 @@ def test_maybe_precompute_label_aux_uses_configured_cache_dir(monkeypatch, tmp_p
         return output_path_arg
 
     monkeypatch.setattr(
-        "connectomics.data.processing.distance.precompute_skeleton_volume",
+        "connectomics.data.processing.skeleton_edt.precompute_skeleton_volume",
         fake_precompute,
     )
 

@@ -88,7 +88,7 @@ def label_sizes(vol, slab_z: int = 256) -> dict:
     """Voxel count per label, streamed in Z-slabs."""
     from collections import Counter
 
-    acc = Counter()
+    acc: Counter[int] = Counter()
     for z0 in range(0, vol.shape[0], slab_z):
         sub = np.asarray(vol[z0 : min(vol.shape[0], z0 + slab_z)])
         lab, cnt = np.unique(sub, return_counts=True)
@@ -144,13 +144,13 @@ def slab_contacts(vol, sid: int, slab_z: int, yx: int, keep: np.ndarray) -> tupl
                     uu = np.concatenate([folded[0], u])
                     cc = np.concatenate([folded[1], c.astype(np.int64)])
                     u2, inv = np.unique(uu, return_inverse=True)
-                    c2 = np.zeros(len(u2), np.int64)
+                    c2: np.ndarray = np.zeros(len(u2), np.int64)
                     np.add.at(c2, inv, cc)
                     folded = (u2, c2)
             del v
         log(
             f"  y {y0}/{shp[1]}: {0 if folded is None else len(folded[0]):,} pairs "
-            f"[{time.time()-t0:.0f}s]"
+            f"[{time.time() - t0:.0f}s]"
         )
     if folded is None:
         return np.zeros(0, np.uint64), np.zeros(0, np.uint64), np.zeros(0, np.int64)
@@ -207,11 +207,11 @@ def main() -> None:
         N = np.concatenate(N)
         uq = np.unique(np.concatenate([A, B]))
         bits = int(np.ceil(np.log2(len(uq) + 2)))
-        ia = np.searchsorted(uq, A).astype(np.uint64)
-        ib = np.searchsorted(uq, B).astype(np.uint64)
+        ia: np.ndarray = np.searchsorted(uq, A).astype(np.uint64)
+        ib: np.ndarray = np.searchsorted(uq, B).astype(np.uint64)
         key = (ia << np.uint64(bits)) | ib
         u, inv = np.unique(key, return_inverse=True)
-        n = np.zeros(len(u), np.int64)
+        n: np.ndarray = np.zeros(len(u), np.int64)
         np.add.at(n, inv, N)
         np.savez_compressed(
             merged,

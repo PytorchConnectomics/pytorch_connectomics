@@ -68,10 +68,15 @@ class WarmupCosineLR(torch.optim.lr_scheduler._LRScheduler):
         super().__init__(optimizer, last_epoch)
 
     def get_lr(self) -> List[float]:
+        cur_iter = min(max(self.last_epoch, 0), self.max_iters) if self.max_iters > 0 else 0
         warmup_factor = _get_warmup_factor_at_iter(
-            self.warmup_method, self.last_epoch, self.warmup_iters, self.warmup_factor
+            self.warmup_method, cur_iter, self.warmup_iters, self.warmup_factor
         )
-        cosine = 0.5 * (1.0 + math.cos(math.pi * self.last_epoch / self.max_iters))
+        cosine = (
+            0.5 * (1.0 + math.cos(math.pi * cur_iter / self.max_iters))
+            if self.max_iters > 0
+            else 0.0
+        )
         # Different definitions of half-cosine with warmup are possible. For
         # simplicity we multiply the standard half-cosine schedule by the warmup
         # factor. An alternative is to start the period of the cosine at warmup_iters
@@ -113,4 +118,4 @@ def _get_warmup_factor_at_iter(
         alpha = iter / warmup_iters
         return warmup_factor * (1 - alpha) + alpha
     else:
-        raise ValueError("Unknown warmup method: {}".format(method))
+        raise ValueError(f"Unknown warmup method: {method}")

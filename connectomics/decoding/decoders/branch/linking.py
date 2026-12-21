@@ -32,9 +32,9 @@ def _section_index(seg2d: np.ndarray) -> np.ndarray:
         labels = np.unique(seg2d[z])
         labels = labels[labels > 0].astype(np.int64, copy=False)
         repeated = labels[z_of[labels] >= 0]
-        assert (
-            not repeated.size
-        ), f"nonzero section label {int(repeated[0])} appears on multiple z-slices"
+        assert not repeated.size, (
+            f"nonzero section label {int(repeated[0])} appears on multiple z-slices"
+        )
         z_of[labels] = z
     return z_of
 

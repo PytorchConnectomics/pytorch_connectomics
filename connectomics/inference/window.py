@@ -3,7 +3,7 @@ Sliding-window inference helpers for PyTorch Connectomics.
 
 Single in-house engine for both eager (in-memory tensor) and lazy
 (disk-backed zarr/h5/tiff) inputs. The lazy reader lives in
-``connectomics/inference/lazy.py``; this module owns:
+``connectomics/inference/lazy_readers.py``; this module owns:
 
 - ROI / overlap / runtime knob resolution
 - scan-interval and importance-map kernels
@@ -15,13 +15,14 @@ Single in-house engine for both eager (in-memory tensor) and lazy
 from __future__ import annotations
 
 import logging
-from collections.abc import Mapping, Sequence
-from typing import Callable, Optional, Union, cast
+from typing import Any, Callable, Literal, Optional, Sequence, Tuple, Union, overload
 
 import torch
 import torch.nn.functional as F
 
 from ..config.hardware import resolve_accelerator_type
+from ..models.memory_format import to_channels_last_3d_if_5d
+from ..utils.config_access import cfg_get
 
 logger = logging.getLogger(__name__)
 
@@ -34,14 +35,6 @@ _DISTANCE_TRANSFORM_BLEND_MODES = {
     "banis",
     "banis_distance",
 }
-
-
-def _cfg_value(obj, key: str, default=None):
-    if obj is None:
-        return default
-    if isinstance(obj, Mapping):
-        return obj.get(key, default)
-    return getattr(obj, key, default)
 
 
 def _normalize_blending_mode(mode: str) -> str:
@@ -70,10 +63,10 @@ def compute_scan_interval(
     """
     del num_spatial_dims  # derived from len(roi_size)
     spatial_dims = len(roi_size)
-    if isinstance(overlap, (list, tuple)):
+    if isinstance(overlap, Sequence):
         overlaps = [float(overlap[i]) for i in range(spatial_dims)]
     else:
-        overlaps = [float(cast(float, overlap))] * spatial_dims
+        overlaps = [float(overlap)] * spatial_dims
     overlaps = [max(0.0, min(o, 0.99)) for o in overlaps]
 
     intervals: list[int] = []
@@ -86,6 +79,24 @@ def compute_scan_interval(
         stride = max(1, int(round(roi * (1.0 - overlaps[axis]))))
         intervals.append(stride)
     return tuple(intervals)
+
+
+@overload
+def dense_patch_slices(
+    image_size: Sequence[int],
+    roi_size: Sequence[int],
+    scan_interval: Sequence[int],
+    return_slice: Literal[True] = True,
+) -> list[tuple[slice, ...]]: ...
+
+
+@overload
+def dense_patch_slices(
+    image_size: Sequence[int],
+    roi_size: Sequence[int],
+    scan_interval: Sequence[int],
+    return_slice: Literal[False],
+) -> list[tuple[int, ...]]: ...
 
 
 def dense_patch_slices(
@@ -124,11 +135,11 @@ def dense_patch_slices(
             out.extend(_walk(axis + 1, prefix + (s,)))
         return out
 
-    patch_starts = _walk(0, ())
+    grid_starts = _walk(0, ())
     if not return_slice:
-        return list(patch_starts)
+        return list(grid_starts)
     return [
-        tuple(slice(s, s + int(roi_size[i])) for i, s in enumerate(start)) for start in patch_starts
+        tuple(slice(s, s + int(roi_size[i])) for i, s in enumerate(start)) for start in grid_starts
     ]
 
 
@@ -153,7 +164,7 @@ def compute_importance_map(
       peak-normalized to ``1.0`` and floor-clamped to ``finfo.tiny`` so
       the weight accumulator never divides by zero.
 
-    See ``deepem.test.mask.bump_map_wu`` for the reference
+    See ``lib/DeepEM/deepem/test/mask.py::bump_map_wu`` for the reference
     implementation we follow.
     """
     spatial = tuple(int(v) for v in roi_size)
@@ -202,7 +213,7 @@ def build_sliding_importance_map(
 ) -> torch.Tensor:
     """Build per-window blending weights.
 
-    ``distance_transform`` matches BANIS:
+    ``distance_transform`` matches ``lib/banis``:
     ``distance_transform_cdt(np.pad(np.ones(roi), 1))[1:-1]``. For a solid
     rectangular window this is exactly ``min(distance_to_each_face) + 1``.
 
@@ -303,7 +314,7 @@ def apply_border_mask(importance_map: torch.Tensor, border_mask: Sequence[int]) 
         size = int(spatial_shape[axis])
         if 2 * k >= size:
             raise ValueError(
-                f"inference.sliding_window.border_mask[{axis}]={k} is too large "
+                f"inference.window.border_mask[{axis}]={k} is too large "
                 f"for window size {size} on that axis."
             )
         idx = [slice(None)] * importance_map.ndim
@@ -328,13 +339,16 @@ _MODEL_OUTPUT_DTYPE_ALIASES: dict[str, torch.dtype] = {
 
 def resolve_model_output_dtype(cfg) -> torch.dtype:
     """Return the configured inference model-output dtype, defaulting to float32."""
-    inference_cfg = _cfg_value(cfg, "inference", None)
-    inference_model_cfg = _cfg_value(inference_cfg, "model", None)
-    raw = _cfg_value(inference_model_cfg, "output_dtype", None)
+    inference_cfg = cfg_get(cfg, "inference", None)
+    inference_model_cfg = cfg_get(inference_cfg, "model", None)
+    raw = cfg_get(inference_model_cfg, "output_dtype", None)
     if raw is None:
         return torch.float32
     name = str(raw).strip().lower().removeprefix("torch.")
     if name in _MODEL_OUTPUT_DTYPE_ALIASES:
+        window = cfg_get(inference_cfg, "window", None)
+        if cfg_get(window, "autocast_dtype", None) is not None:
+            return torch.float32
         return _MODEL_OUTPUT_DTYPE_ALIASES[name]
     raise ValueError(
         "inference.model.output_dtype must be one of "
@@ -344,7 +358,7 @@ def resolve_model_output_dtype(cfg) -> torch.dtype:
 
 def resolve_border_mask(cfg, spatial_dims: int) -> list[int]:
     """Return the configured per-axis border mask, normalized to length ``spatial_dims``."""
-    sliding_cfg = getattr(getattr(cfg, "inference", None), "sliding_window", None)
+    sliding_cfg = getattr(getattr(cfg, "inference", None), "window", None)
     raw = getattr(sliding_cfg, "border_mask", None) if sliding_cfg else None
     if not raw:
         return []
@@ -353,8 +367,7 @@ def resolve_border_mask(cfg, spatial_dims: int) -> list[int]:
         values = values * spatial_dims
     if len(values) != spatial_dims:
         raise ValueError(
-            f"inference.sliding_window.border_mask must have length 1 or {spatial_dims}, "
-            f"got {len(values)}."
+            f"inference.window.border_mask must have length 1 or {spatial_dims}, got {len(values)}."
         )
     return values
 
@@ -366,10 +379,10 @@ def is_2d_inference_mode(cfg) -> bool:
     return bool(getattr(train_cfg, "do_2d", False) or getattr(val_cfg, "do_2d", False))
 
 
-def resolve_inferer_roi_size(cfg) -> Optional[tuple[int, ...]]:
+def resolve_inferer_roi_size(cfg) -> Optional[Tuple[int, ...]]:
     """Determine the ROI size for sliding-window inference."""
-    if hasattr(cfg, "inference") and hasattr(cfg.inference, "sliding_window"):
-        window_size = getattr(cfg.inference.sliding_window, "window_size", None)
+    if hasattr(cfg, "inference") and hasattr(cfg.inference, "window"):
+        window_size = getattr(cfg.inference.window, "window_size", None)
         if window_size:
             return tuple(int(v) for v in window_size)
 
@@ -392,12 +405,12 @@ def resolve_inferer_roi_size(cfg) -> Optional[tuple[int, ...]]:
     return None
 
 
-def resolve_inferer_overlap(cfg, roi_size: tuple[int, ...]) -> Union[float, tuple[float, ...]]:
+def resolve_inferer_overlap(cfg, roi_size: Tuple[int, ...]) -> Union[float, Tuple[float, ...]]:
     """Resolve overlap parameter using inference config."""
-    if not hasattr(cfg, "inference") or not hasattr(cfg.inference, "sliding_window"):
+    if not hasattr(cfg, "inference") or not hasattr(cfg.inference, "window"):
         return 0.5
 
-    overlap = getattr(cfg.inference.sliding_window, "overlap", None)
+    overlap = getattr(cfg.inference.window, "overlap", None)
     if overlap is not None:
         if isinstance(overlap, (list, tuple)):
             return tuple(float(max(0.0, min(o, 0.99))) for o in overlap)
@@ -406,12 +419,12 @@ def resolve_inferer_overlap(cfg, roi_size: tuple[int, ...]) -> Union[float, tupl
     return 0.5
 
 
-def _resolve_sliding_window_runtime(cfg, roi_size: tuple[int, ...]) -> dict:
+def _resolve_sliding_window_runtime(cfg, roi_size: Tuple[int, ...]) -> dict:
     overlap = resolve_inferer_overlap(cfg, roi_size)
     data_cfg = getattr(cfg, "data", None)
     data_loader_cfg = getattr(data_cfg, "dataloader", None) if data_cfg else None
     data_batch_value = getattr(data_loader_cfg, "batch_size", 1) if data_loader_cfg else 1
-    sliding_cfg = getattr(getattr(cfg, "inference", None), "sliding_window", None)
+    sliding_cfg = getattr(getattr(cfg, "inference", None), "window", None)
     config_sw_batch_size = getattr(sliding_cfg, "sw_batch_size", None) if sliding_cfg else None
     sw_batch_size = max(
         1, int(config_sw_batch_size if config_sw_batch_size is not None else data_batch_value)
@@ -441,7 +454,7 @@ def _resolve_sliding_window_runtime(cfg, roi_size: tuple[int, ...]) -> dict:
             output_device = "cpu"
         if sw_device is None:
             logger.warning(
-                "inference.sliding_window.keep_input_on_cpu=True but no sw_device was set "
+                "inference.window.keep_input_on_cpu=True but no sw_device was set "
                 "and no accelerator is available. Sliding-window inference will run on CPU."
             )
 
@@ -522,6 +535,8 @@ def _extract_padded_patch_batch(
         patches.append(inner)
         locations.append(location)
 
+    if len(patches) == 1:
+        return patches[0].contiguous().clone(), locations
     return torch.cat(patches, dim=0), locations
 
 
@@ -547,21 +562,50 @@ class EagerSlidingWindowEngine:
         sw_device: torch.device | str | None,
         output_device: torch.device | str | None,
         progress: bool = False,
+        channels_last_3d: bool = False,
     ) -> None:
         self.roi_size = tuple(int(v) for v in roi_size)
         self.sw_batch_size = max(1, int(sw_batch_size))
-        self.overlap = overlap
+        self.overlap: float | tuple[float, ...] = (
+            tuple(float(v) for v in overlap) if isinstance(overlap, Sequence) else float(overlap)
+        )
         self.mode = _normalize_blending_mode(mode)
         self.padding_mode = padding_mode
         self.cval = float(cval)
         self.sw_device = sw_device
         self.output_device = output_device
         self.progress = bool(progress)
+        self.channels_last_3d = channels_last_3d
+        self._weight_map_cache: dict[tuple[Any, ...], tuple[torch.Tensor, torch.Tensor]] = {}
+
+    def _get_weight_maps(
+        self,
+        output_device: torch.device,
+        out_dtype: torch.dtype,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        cache_key = (self.roi_size, self.mode, str(output_device), out_dtype)
+        cached = self._weight_map_cache.get(cache_key)
+        if cached is None:
+            value_map, weight_map = build_sliding_accumulator_weight_maps(
+                self.roi_size,
+                mode=self.mode,
+                device=output_device,
+                value_dtype=out_dtype,
+            )
+            cached = (
+                value_map.view(1, 1, *self.roi_size),
+                weight_map.view(1, 1, *self.roi_size),
+            )
+            if len(self._weight_map_cache) < 8:
+                self._weight_map_cache[cache_key] = cached
+        return cached
 
     def __call__(
         self,
         inputs: torch.Tensor,
         network: Callable[[torch.Tensor], torch.Tensor],
+        *,
+        _workspace: dict[str, Any] | None = None,
     ) -> torch.Tensor:
         if inputs.dim() < len(self.roi_size) + 2:
             raise ValueError(
@@ -598,27 +642,25 @@ class EagerSlidingWindowEngine:
             inputs = F.pad(inputs, tuple(f_pad), mode="constant", value=self.cval)
         image_size = tuple(int(v) for v in inputs.shape[-spatial_dims:])
         scan_interval = compute_scan_interval(image_size, self.roi_size, overlap=self.overlap)
-        patch_slices = cast(
-            list[tuple[slice, ...]],
-            dense_patch_slices(image_size, self.roi_size, scan_interval),
-        )
+        patch_slices = dense_patch_slices(image_size, self.roi_size, scan_interval)
 
         sw_device = torch.device(self.sw_device) if self.sw_device else inputs.device
         output_device = torch.device(self.output_device) if self.output_device else inputs.device
 
-        # Probe one window through the same padded extraction the rest of the
-        # batch uses, so image-smaller-than-ROI cases still produce a probe of
-        # shape (1, C_in, *roi_size) that the network and weight maps expect.
-        probe_input, probe_locations = _extract_padded_patch_batch(
-            inputs,
-            [patch_slices[0]],
-            roi_size=self.roi_size,
-            padding_mode=self.padding_mode,
-            cval=self.cval,
-        )
-        probe_input = probe_input.to(device=sw_device, non_blocking=True)
-        with torch.no_grad():
-            probe_output = network(probe_input)
+        def predict_batch(slices):
+            patches, locations = _extract_padded_patch_batch(
+                inputs,
+                slices,
+                roi_size=self.roi_size,
+                padding_mode=self.padding_mode,
+                cval=self.cval,
+            )
+            patches = patches.to(device=sw_device, non_blocking=True)
+            with torch.inference_mode():
+                return network(to_channels_last_3d_if_5d(patches, self.channels_last_3d)), locations
+
+        # Infer the output layout with the first real batch to reuse its compiled graph.
+        probe_output, probe_locations = predict_batch(patch_slices[: self.sw_batch_size])
         if not isinstance(probe_output, torch.Tensor):
             raise ValueError(
                 "EagerSlidingWindowEngine: `network` must return a torch.Tensor; "
@@ -627,51 +669,80 @@ class EagerSlidingWindowEngine:
         out_channels = int(probe_output.shape[1])
         out_dtype = probe_output.dtype
 
-        value_map, weight_map = build_sliding_accumulator_weight_maps(
-            self.roi_size,
-            mode=self.mode,
-            device=output_device,
-            value_dtype=out_dtype,
-        )
-        # Reshape to broadcast over (B, C, *spatial) and (B, 1, *spatial) targets.
-        value_map_b = value_map.view(1, 1, *self.roi_size)
-        weight_map_b = weight_map.view(1, 1, *self.roi_size)
+        value_map_b, weight_map_b = self._get_weight_maps(output_device, out_dtype)
 
         accum_shape = (1, out_channels, *image_size)
-        value_accum = torch.zeros(accum_shape, device=output_device, dtype=out_dtype)
-        weight_accum = torch.zeros(
-            (1, 1, *image_size), device=output_device, dtype=weight_map.dtype
+        divisor_cache: dict[tuple[Any, ...], torch.Tensor] | None = None
+        divisor_key: tuple[Any, ...] | None = None
+        cached_divisor: torch.Tensor | None = None
+
+        if _workspace is not None:
+            value_key = (accum_shape, str(output_device), out_dtype)
+            if _workspace.get("value_key") == value_key:
+                value_accum = _workspace["value_accum"]
+                value_accum.zero_()
+            else:
+                value_accum = torch.zeros(accum_shape, device=output_device, dtype=out_dtype)
+                _workspace["value_key"] = value_key
+                _workspace["value_accum"] = value_accum
+
+            divisor_cache = _workspace.setdefault("divisors", {})
+            divisor_key = (
+                image_size,
+                self.roi_size,
+                self.overlap,
+                self.mode,
+                str(output_device),
+                out_dtype,
+            )
+            cached_divisor = divisor_cache.get(divisor_key)
+        else:
+            value_accum = torch.zeros(accum_shape, device=output_device, dtype=out_dtype)
+
+        weight_accum: torch.Tensor | None = (
+            None
+            if cached_divisor is not None
+            else torch.zeros((1, 1, *image_size), device=output_device, dtype=weight_map_b.dtype)
         )
 
         def _accumulate(window_output: torch.Tensor, location: tuple[int, ...]) -> None:
-            target = tuple(
+            target = (slice(None), slice(None)) + tuple(
                 slice(location[i], location[i] + self.roi_size[i]) for i in range(spatial_dims)
             )
             window_on_out = window_output.to(device=output_device, dtype=out_dtype)
-            value_accum[(slice(None), slice(None)) + target] += window_on_out * value_map_b
-            weight_accum[(slice(None), slice(None)) + target] += weight_map_b
+            value_accum[target].addcmul_(window_on_out, value_map_b)
+            if weight_accum is not None:
+                weight_accum[target].add_(weight_map_b)
 
-        # Accumulate the probe (location came from _extract_padded_patch_batch).
-        _accumulate(probe_output[0:1], probe_locations[0])
+        for i, loc in enumerate(probe_locations):
+            _accumulate(probe_output[i : i + 1], loc)
+        del probe_output
 
-        # Iterate the rest in batches.
-        remaining = patch_slices[1:]
+        remaining = patch_slices[self.sw_batch_size :]
         for batch_start in range(0, len(remaining), self.sw_batch_size):
-            batch_slices = remaining[batch_start : batch_start + self.sw_batch_size]
-            batch_tensor, locations = _extract_padded_patch_batch(
-                inputs,
-                batch_slices,
-                roi_size=self.roi_size,
-                padding_mode=self.padding_mode,
-                cval=self.cval,
+            batch_output, locations = predict_batch(
+                remaining[batch_start : batch_start + self.sw_batch_size]
             )
-            batch_tensor = batch_tensor.to(device=sw_device, non_blocking=True)
-            with torch.no_grad():
-                batch_output = network(batch_tensor)
             for i, loc in enumerate(locations):
                 _accumulate(batch_output[i : i + 1], loc)
 
-        normalized = normalize_weighted_accumulator(value_accum, weight_accum)
+        if cached_divisor is not None:
+            value_accum /= cached_divisor
+            normalized = value_accum
+        else:
+            assert weight_accum is not None
+            if divisor_cache is not None and divisor_key is not None:
+                clamp_value = 1.0e-4
+                if value_accum.dtype == torch.float16:
+                    clamp_value = max(clamp_value, float(torch.finfo(torch.float16).tiny))
+                divisor = torch.clamp_min(weight_accum, clamp_value)
+                if divisor.dtype != value_accum.dtype:
+                    divisor = divisor.to(value_accum.dtype)
+                divisor_cache[divisor_key] = divisor
+                value_accum /= divisor
+                normalized = value_accum
+            else:
+                normalized = normalize_weighted_accumulator(value_accum, weight_accum)
         if any(pad_per_axis):
             crop = (slice(None), slice(None)) + tuple(
                 slice(0, original_image_size[i]) for i in range(spatial_dims)
@@ -701,7 +772,7 @@ def build_sliding_inferer(cfg) -> Optional[EagerSlidingWindowEngine]:
     runtime = _resolve_sliding_window_runtime(cfg, roi_size)
     if resolve_border_mask(cfg, len(roi_size)):
         logger.warning(
-            "inference.sliding_window.border_mask is set but the eager "
+            "inference.window.border_mask is set but the eager "
             "sliding-window engine ignores it; use the lazy sliding-window "
             "path (lazy reader) to apply border masking."
         )
@@ -716,6 +787,7 @@ def build_sliding_inferer(cfg) -> Optional[EagerSlidingWindowEngine]:
         sw_device=runtime["sw_device"],
         output_device=runtime["output_device"],
         progress=False,
+        channels_last_3d=getattr(getattr(cfg, "model", None), "channels_last_3d", False),
     )
 
     logger.debug(

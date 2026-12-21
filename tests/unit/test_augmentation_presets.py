@@ -30,7 +30,7 @@ PRESET_CONFIGS = [
 def test_augmentation_presets_load(config_path: Path, should_load: bool) -> None:
     """Preset configs either load or fail with explicit schema errors."""
     if not should_load:
-        with pytest.raises(Exception):
+        with pytest.raises(Exception):  # noqa: B017 - error type differs per preset
             load_config(config_path)
         return
 

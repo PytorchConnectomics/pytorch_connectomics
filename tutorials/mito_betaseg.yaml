@@ -91,7 +91,7 @@ default:
       profile: aug_em_neuron_fast
       rotate:
         enabled: true
-        spatial_axes: [0, 1, 2]
+        spatial_axes: [1, 2]
   inference:
     model:
       head: "aff_r1,aff_r5,sdt"
@@ -134,9 +134,6 @@ train:
     precision: "bf16-mixed"
   monitor:
     logging:
-      scalar:
-        loss: [train_loss_total_epoch, train_loss_term_0_weighted, train_loss_term_1_weighted, train_loss_term_2_weighted]
-        loss_every_n_steps: 50
       images:
         head: all
         log_every_n_epochs: 10
@@ -148,7 +145,7 @@ train:
       monitor: val_loss_total
       mode: min
   data:
-    root_path: /path/to/betaseg
+    root_path: /path/to/mito/betaSeg
     train:
       image: [high_c3_im.tiff, low_c1_im.tiff, low_c2_im.tiff]
       label: [high_c3_mito.tiff, low_c1_mito.tiff, low_c2_mito.tiff]
@@ -160,7 +157,7 @@ train:
 
 test:
   data:
-    root_path: /path/to/betaseg
+    root_path: /path/to/mito/betaSeg
     test:
       path: ""
       image: high_c2_im.tiff

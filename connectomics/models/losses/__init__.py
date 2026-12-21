@@ -30,6 +30,13 @@ from .regularization import (
     ForegroundDistanceConsistency,
     NonOverlapRegularization,
 )
+from .stable_softmax import (
+    LogitCrossEntropyLoss,
+    stable_cross_entropy,
+    stable_cross_entropy_with_logits,
+    stable_log_softmax,
+    stable_softmax,
+)
 
 # MONAI losses can be imported directly from monai.losses if needed
 # from monai.losses import DiceLoss, DiceCELoss, FocalLoss, etc.
@@ -44,9 +51,15 @@ __all__ = [
     "get_loss_metadata_for_module",
     # Custom losses
     "GANLoss",
+    "LogitCrossEntropyLoss",
     "SoftClDiceLoss",
     "WeightedMAELoss",
     "WeightedMSELoss",
+    # Stable softmax / cross-entropy primitives
+    "stable_cross_entropy",
+    "stable_cross_entropy_with_logits",
+    "stable_log_softmax",
+    "stable_softmax",
     # Regularization losses
     "BinaryRegularization",
     "ForegroundDistanceConsistency",

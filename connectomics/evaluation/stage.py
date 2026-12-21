@@ -8,7 +8,6 @@ from dataclasses import dataclass
 from typing import Optional
 
 import numpy as np
-import torch
 
 from .context import EvaluationContext
 from .report import compute_test_metrics, evaluation_metric_requested, is_test_evaluation_enabled
@@ -28,7 +27,7 @@ class EvaluationStageResult:
 def run_evaluation_stage(
     context: EvaluationContext,
     decoded_predictions: np.ndarray,
-    labels: Optional[torch.Tensor],
+    labels: Optional[np.ndarray],
     *,
     filenames: list[str],
     batch_idx: int,

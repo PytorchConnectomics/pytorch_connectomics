@@ -2,17 +2,19 @@
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import multiprocessing
 import os
+import tempfile
 from pathlib import Path
 from typing import Any, Dict
 
 import numpy as np
 
-from ..config.pipeline.dict_utils import cfg_get
 from ..metrics.nerl import NerlGraphOptions, compute_nerl_score_details
 from ..metrics.oracle import oracle_merge_segmentation
+from ..utils.config_access import cfg_get
 from .context import EvaluationContext
 
 logger = logging.getLogger(__name__)
@@ -90,18 +92,71 @@ def _nerl_resolution(context: EvaluationContext, evaluation_cfg: Any) -> Any:
     return getattr(test_cfg, "resolution", None)
 
 
+def _hash_label_source(label_path: Path) -> str:
+    """Return a streaming SHA-256 hex digest of a label file or directory tree."""
+    hasher = hashlib.sha256()
+    chunk_size = 4 * 1024 * 1024
+    if label_path.is_dir():
+        for child in sorted(p for p in label_path.rglob("*") if p.is_file()):
+            rel = child.relative_to(label_path).as_posix()
+            hasher.update(rel.encode("utf-8"))
+            hasher.update(b"\0")
+            with child.open("rb") as handle:
+                while chunk := handle.read(chunk_size):
+                    hasher.update(chunk)
+            hasher.update(b"\0")
+    else:
+        with label_path.open("rb") as handle:
+            while chunk := handle.read(chunk_size):
+                hasher.update(chunk)
+    return hasher.hexdigest()
+
+
+def _default_erl_graph_cache_path(
+    label_path: Path,
+    resolution: Any,
+    output_dir: str | Path | None = None,
+) -> Path:
+    """Choose a writable cache path for auto-derived ERL skeleton graphs.
+
+    Avoids writing sidecar files into (often read-only) dataset directories and
+    includes the label content digest so replacing labels at the same path and
+    resolution invalidates stale derived graphs.
+    Priority: ``$PYTC_CACHE_DIR`` -> ``<output_dir>/.cache/erl_graphs`` -> system temp dir.
+    """
+    res_tuple = tuple(float(v) for v in resolution)
+    content_digest = _hash_label_source(label_path)
+    fingerprint = hashlib.sha256(
+        f"{label_path.resolve()}|{res_tuple}|{content_digest}".encode()
+    ).hexdigest()[:16]
+    filename = f"{label_path.stem}_{fingerprint}.erlgraph.npz"
+
+    env_cache_dir = os.environ.get("PYTC_CACHE_DIR", "").strip()
+    if env_cache_dir:
+        cache_root = Path(env_cache_dir).expanduser() / "erl_graphs"
+    elif output_dir:
+        cache_root = Path(output_dir) / ".cache" / "erl_graphs"
+    else:
+        cache_root = Path(tempfile.gettempdir()) / "pytc_erl_graphs"
+    return cache_root / filename
+
+
 def _resolve_graph_value(
     graph_value: Any,
     label_value: Any,
     resolution: Any,
     volume_prefix: str,
+    *,
+    output_dir: str | Path | None = None,
 ) -> Any:
     """Return the skeleton graph to score against, deriving it if necessary.
 
     ``data.test.skeleton`` may be omitted, or name an ``.erlgraph.npz`` that does
-    not exist yet: in both cases the graph is built from the dense
-    ``data.test.label`` volume (kimimaro at the default downsample) and cached
-    next to it, so a run needs only the segmentation ground truth.
+    not exist yet. When omitted, an existing pre-built sidecar next to
+    ``data.test.label`` is reused read-only; otherwise the graph is derived into
+    a writable cache directory (``$PYTC_CACHE_DIR``, ``output_dir/.cache``, or
+    system temp dir) keyed by label content digest so in-place label replacements
+    never reuse stale skeletons.
     """
     if not label_value or not resolution:
         return graph_value
@@ -112,8 +167,14 @@ def _resolve_graph_value(
         if npz_path.exists() or npz_path.suffix != ".npz":
             return graph_value
     else:
-        # <label stem>.erlgraph.npz next to the labels.
-        npz_path = label_path.with_name(f"{label_path.stem}.erlgraph.npz")
+        # Reuse a pre-built sidecar next to the labels if one already exists
+        # (read-only lookup), otherwise cache in a writable location.
+        sidecar_path = label_path.with_name(f"{label_path.stem}.erlgraph.npz")
+        if sidecar_path.exists():
+            return str(sidecar_path)
+        if not label_path.exists():
+            return graph_value
+        npz_path = _default_erl_graph_cache_path(label_path, resolution, output_dir=output_dir)
         if npz_path.exists():
             return str(npz_path)
 
@@ -146,6 +207,7 @@ def compute_nerl_metrics(
         select_volume_config_value(getattr(test_data_cfg, "label", None), volume_name),
         _nerl_resolution(context, evaluation_cfg),
         volume_prefix,
+        output_dir=context.resolved_output_path(),
     )
     if graph_value is None:
         logger.warning(
@@ -206,8 +268,6 @@ def compute_nerl_metrics(
     if not context.metric_requested("nerl_oracle_merge") or dense_labels is None:
         return
 
-    if hasattr(dense_labels, "detach"):
-        dense_labels = dense_labels.detach().cpu().numpy()
     dense_labels = np.asarray(dense_labels)
     while dense_labels.ndim > decoded_predictions.ndim and dense_labels.shape[0] == 1:
         dense_labels = dense_labels[0]

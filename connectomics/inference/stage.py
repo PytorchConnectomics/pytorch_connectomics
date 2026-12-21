@@ -8,6 +8,7 @@ from typing import Any, Optional, Sequence
 import numpy as np
 import torch
 
+from ..utils.provenance import raw_provenance
 from .artifact import build_prediction_artifact_metadata, write_prediction_artifact
 from .manager import InferenceManager
 from .output import apply_prediction_transform, apply_storage_dtype_transform
@@ -44,11 +45,13 @@ def run_prediction_inference(
     checkpoint_path: str | Path | None = None,
     input_shape: Sequence[int] | None = None,
     crop_pad: Sequence[Sequence[int]] | None = None,
+    mode: str = "test",
 ) -> torch.Tensor:
     """Run model prediction without decoding or evaluation.
 
     When ``output_path`` is provided, the single-volume prediction is also
-    written as the canonical raw prediction artifact.
+    written as the canonical raw prediction artifact, stamped with the raw
+    provenance of the ``mode`` data split (``"tune"``: ``data.val``).
     """
     predictions = manager.predict_with_tta(
         images,
@@ -76,7 +79,15 @@ def run_prediction_inference(
                 final_shape=data.shape[-3:],
                 crop_pad=crop_pad,
                 intensity_dtype=str(data.dtype),
-                extra={"compression": str(compression)},
+                extra={
+                    "compression": str(compression),
+                    **raw_provenance(
+                        manager.cfg,
+                        checkpoint_path=checkpoint_path,
+                        mode=mode,
+                        output_head=requested_head,
+                    ).attrs(),
+                },
             ),
             compression=compression,
         )

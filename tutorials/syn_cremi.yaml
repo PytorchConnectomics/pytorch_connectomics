@@ -82,7 +82,7 @@ default:
       motion_blur:
         enabled: true
         prob: 0.3
-        sections: 2
+        sections: [2, 2]
         kernel_size: 11
       cut_noise:
         enabled: false
@@ -97,9 +97,6 @@ default:
       - 32
       pad_mode: reflect
     dataloader:
-      reject_sampling:
-        size_thres: 1000
-        p: 0.95
       use_preloaded_cache_train: true
       use_preloaded_cache_val: true
       patch_size:
@@ -160,10 +157,6 @@ train:
       validate_with_ema: true
   monitor:
     logging:
-      scalar:
-        loss:
-        - train_loss_total_epoch
-        loss_every_n_steps: 10
       images:
         max_images: 8
         num_slices: 9

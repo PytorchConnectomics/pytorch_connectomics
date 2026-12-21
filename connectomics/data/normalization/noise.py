@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import numpy as np
-from scipy import ndimage
 
 __all__ = ["estimate_noise_model", "noise_curve"]
 
@@ -27,6 +26,11 @@ def noise_curve(planes: list[np.ndarray]) -> tuple[np.ndarray, np.ndarray]:
 
     These are the points ``estimate_noise_model`` fits a line to.
     """
+    from connectomics.utils.monai_compat import require_optional_packages
+
+    require_optional_packages("noise_curve", [("scipy", "scipy")])
+    from scipy import ndimage
+
     means, variances, gradients = [], [], []
     for plane in planes:
         plane = np.asarray(plane, dtype=np.float64)
@@ -37,7 +41,7 @@ def noise_curve(planes: list[np.ndarray]) -> tuple[np.ndarray, np.ndarray]:
         smooth = ndimage.gaussian_filter(plane, _NOISE_SMOOTH_SIGMA)
         gradient = ndimage.gaussian_gradient_magnitude(plane, _NOISE_GRADIENT_SIGMA)
 
-        def blocks(image: np.ndarray) -> np.ndarray:
+        def blocks(image: np.ndarray, rows: int = rows, cols: int = cols) -> np.ndarray:
             return (
                 image[:rows, :cols]
                 .reshape(rows // _NOISE_BLOCK, _NOISE_BLOCK, cols // _NOISE_BLOCK, _NOISE_BLOCK)

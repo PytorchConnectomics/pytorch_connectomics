@@ -7,7 +7,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from ..config.pipeline.dict_utils import cfg_get
+from ..utils.config_access import cfg_get
 
 
 @dataclass

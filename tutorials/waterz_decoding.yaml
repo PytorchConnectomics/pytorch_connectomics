@@ -30,7 +30,7 @@ default:
         dust_merge_affinity: 0.3
         dust_remove_size: 200
 
-    load_prediction_path: "/path/to/affinities/prediction.h5"
+    load_prediction_path: "/path/to/affinities.h5"
 test:
   data:
     test:

@@ -13,7 +13,9 @@ import pytest
 from connectomics.config import Config, load_config
 from connectomics.evaluation import EvaluationContext, run_evaluation_stage
 from connectomics.evaluation.morphology import write_morphology_artifacts
-from connectomics.runtime.cache_resolver import _try_cache_only_intermediate_eval
+from connectomics.runtime.cache_resolver import create_decode_only_datamodule
+from connectomics.runtime.test_context import PredictionReplayModule
+from connectomics.runtime.test_runner import attach_test_runner, run_prediction_replay
 
 
 def _config() -> Config:
@@ -169,15 +171,17 @@ def test_cached_predictions_dispatch_morphology_without_label_files(tmp_path, mo
     with h5py.File(path, "w") as handle:
         handle.create_dataset("main", data=_segmentation())
 
+    cfg.decoding.load_prediction_path = str(path)
+
     monkeypatch.setattr(
-        "connectomics.decoding.run_decoding_stage",
-        lambda _cfg, prediction: SimpleNamespace(has_decoding_config=False, decoded=prediction),
-    )
-    monkeypatch.setattr(
-        "connectomics.inference.output.apply_prediction_transform",
-        lambda _cfg, prediction: prediction,
+        "connectomics.runtime.test_stages.run_decoding_stage",
+        lambda _cfg, prediction, **_kwargs: SimpleNamespace(
+            has_decoding_config=False, decoded=prediction, duration_s=0.0
+        ),
     )
 
-    assert _try_cache_only_intermediate_eval(cfg, [path], ["sample"], checkpoint_path=None) is True
-    summary_path = tmp_path / "results" / "sample" / "eval_prediction_x1_morphology_summary.json"
+    module = PredictionReplayModule(cfg)
+    attach_test_runner(module)
+    run_prediction_replay(module, create_decode_only_datamodule(cfg, str(path)))
+    (summary_path,) = (tmp_path / "results").rglob("*_morphology_summary.json")
     assert json.loads(summary_path.read_text())["summary"]["coverage"]["analyzed_label_count"] == 1

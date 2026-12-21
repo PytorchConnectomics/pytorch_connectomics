@@ -187,7 +187,7 @@ def stitch_3d(masks: np.ndarray, stitch_threshold: float = 0.25) -> np.ndarray:
             mmax = masks[i + 1].max()
         elif not iou.size and not empty == 0:
             icount = masks[i + 1].max()
-            istitch = np.arange(mmax + 1, mmax + icount + 1, 1, int)
+            istitch = np.arange(mmax + 1, mmax + icount + 1, 1, dtype=int)
             mmax += icount
             istitch = np.append(np.array(0), istitch)
             masks[i + 1] = istitch[masks[i + 1]]
@@ -199,7 +199,7 @@ def stitch_3d(masks: np.ndarray, stitch_threshold: float = 0.25) -> np.ndarray:
             iou[iou < iou.max(axis=0)] = 0.0
             istitch = iou.argmax(axis=1) + 1
             ino = np.nonzero(iou.max(axis=1) == 0.0)[0]
-            istitch[ino] = np.arange(mmax + 1, mmax + len(ino) + 1, 1, int)
+            istitch[ino] = np.arange(mmax + 1, mmax + len(ino) + 1, 1, dtype=int)
             mmax += len(ino)
             istitch = np.append(np.array(0), istitch)
             masks[i + 1] = istitch[masks[i + 1]]
@@ -235,9 +235,7 @@ def intersection_over_union(masks_true: np.ndarray, masks_pred: np.ndarray) -> n
     return iou
 
 
-def apply_binary_postprocessing(
-    pred: np.ndarray, config: "BinaryPostprocessingConfig"
-) -> np.ndarray:
+def apply_binary_postprocessing(pred: np.ndarray, config: BinaryPostprocessingConfig) -> np.ndarray:
     """Apply binary segmentation postprocessing pipeline.
 
     Pipeline order:
@@ -269,6 +267,17 @@ def apply_binary_postprocessing(
         >>> pred = np.random.rand(128, 128)  # Random probabilities
         >>> binary_mask = apply_binary_postprocessing(pred, config)
     """
+    from collections.abc import Mapping
+
+    if isinstance(config, Mapping):
+        from ..config.schema import BinaryPostprocessingConfig, ConnectedComponentsConfig
+
+        cfg_dict = dict(config)
+        cc_raw = cfg_dict.get("connected_components")
+        if isinstance(cc_raw, Mapping):
+            cfg_dict["connected_components"] = ConnectedComponentsConfig(**dict(cc_raw))
+        config = BinaryPostprocessingConfig(**cfg_dict)
+
     if not config or not config.enabled:
         # If no postprocessing, ensure binary output
         if pred.max() <= 1:
@@ -280,7 +289,7 @@ def apply_binary_postprocessing(
     # Check if input is already binary (0/1) or needs thresholding
     if np.all((pred == 0) | (pred == 1)):
         # Already binary
-        binary = pred.astype(np.uint8)
+        binary: np.ndarray = pred.astype(np.uint8)
     else:
         # Determine threshold value based on value range
         if pred.max() <= 1.0:
@@ -317,41 +326,23 @@ def apply_binary_postprocessing(
         connectivity = cc_config.connectivity
         labels = cc3d.connected_components(binary, connectivity=connectivity)
 
-        # Get component sizes
+        # One lookup table over component ids, applied in a single pass over the volume
+        # (a per-component `labels == id` scan costs components x voxels).
         component_sizes = np.bincount(labels.ravel())
-        # Skip background (label 0)
-        component_sizes[0] = 0
+        keep: np.ndarray = np.ones(len(component_sizes), dtype=bool)
+        keep[0] = False  # background
 
         # Filter by minimum size
         if cc_config.min_size > 0:
-            small_components = np.where(component_sizes < cc_config.min_size)[0]
-            for label_id in small_components:
-                labels[labels == label_id] = 0
+            keep &= component_sizes >= cc_config.min_size
 
         # Keep only top-k largest components
-        if cc_config.top_k is not None and cc_config.top_k > 0:
-            # Get sizes (excluding background)
-            sizes = component_sizes[1:]  # Skip background
-            label_ids = np.arange(1, len(component_sizes))
+        if cc_config.top_k is not None and 0 < cc_config.top_k < len(component_sizes) - 1:
+            top_k_labels = np.argsort(component_sizes[1:])[-cc_config.top_k :] + 1
+            is_top_k: np.ndarray = np.zeros(len(component_sizes), dtype=bool)
+            is_top_k[top_k_labels] = True
+            keep &= is_top_k
 
-            if len(sizes) > cc_config.top_k:
-                # Get indices of top-k largest components
-                top_k_indices = np.argsort(sizes)[-cc_config.top_k :]
-                top_k_labels = label_ids[top_k_indices]
-
-                # Create mask keeping only top-k
-                keep_mask = np.zeros_like(labels, dtype=bool)
-                for label_id in top_k_labels:
-                    keep_mask |= labels == label_id
-
-                labels = keep_mask.astype(np.uint8)
-            else:
-                # Convert labels back to binary (0/1)
-                labels = (labels > 0).astype(np.uint8)
-        else:
-            # Convert labels back to binary (0/1)
-            labels = (labels > 0).astype(np.uint8)
-
-        binary = labels
+        binary = keep[labels].astype(np.uint8)
 
     return binary

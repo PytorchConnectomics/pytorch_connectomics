@@ -20,18 +20,11 @@ except ImportError:
     NUMBA_AVAILABLE = False
 
 try:
-    import cupy  # noqa: F401
+    import cupy
 
-    CUPY_AVAILABLE = True
-except ImportError:
+    CUPY_AVAILABLE = bool(cupy.cuda.is_available())
+except Exception:
     CUPY_AVAILABLE = False
-
-try:
-    import pytest_benchmark  # noqa: F401
-
-    HAS_BENCHMARK = True
-except ImportError:
-    HAS_BENCHMARK = False
 
 
 # ---------------------------------------------------------------------------
@@ -72,18 +65,6 @@ def six_channel_affinities():
     return aff
 
 
-if not HAS_BENCHMARK:
-
-    @pytest.fixture
-    def benchmark():
-        """Lightweight fallback when pytest-benchmark is not installed."""
-
-        def _runner(fn, *args, **kwargs):
-            return fn(*args, **kwargs)
-
-        return _runner
-
-
 class TestAffinityCC3D:
     """Test suite for decode_affinity_cc function."""
 
@@ -104,36 +85,43 @@ class TestAffinityCC3D:
 
         # Check number of components (should be 2 + background)
         unique_labels = np.unique(segm)
-        assert (
-            len(unique_labels) == 3
-        ), f"Expected 3 labels (bg + 2 objects), got {len(unique_labels)}"
+        assert len(unique_labels) == 3, (
+            f"Expected 3 labels (bg + 2 objects), got {len(unique_labels)}"
+        )
         assert 0 in unique_labels, "Background label 0 should be present"
 
     @pytest.mark.skipif(not NUMBA_AVAILABLE, reason="numba required")
     def test_threshold_sensitivity(self, simple_affinities):
-        """Test that threshold parameter affects segmentation."""
-        # Low threshold - more connected
-        segm_low = decode_affinity_cc(simple_affinities, threshold=0.3)
+        """Test that threshold parameter splits weaker bridges and rejects above-max thresholds."""
+        # Two strong (0.9) regions linked by a weaker (0.6) bridge along X
+        bridged = np.zeros((3, 16, 16, 24), dtype=np.float32)
+        bridged[:, 4:12, 4:12, 2:10] = 0.9
+        bridged[:, 4:12, 4:12, 14:22] = 0.9
+        bridged[:, 6:10, 6:10, 9:15] = 0.6
+
+        # Low threshold keeps the bridge intact -> 1 merged component
+        segm_low = decode_affinity_cc(bridged, threshold=0.3)
         n_labels_low = len(np.unique(segm_low)) - 1  # Exclude background
 
-        # High threshold - more disconnected
-        segm_high = decode_affinity_cc(simple_affinities, threshold=0.95)
+        # Higher threshold breaks the 0.6 bridge -> 2 disconnected components
+        segm_high = decode_affinity_cc(bridged, threshold=0.7)
         n_labels_high = len(np.unique(segm_high)) - 1
 
-        # High threshold should create more or equal segments
-        assert (
-            n_labels_high >= n_labels_low
-        ), "Higher threshold should not decrease number of segments"
+        assert n_labels_low == 1
+        assert n_labels_high == 2
+        assert n_labels_high > n_labels_low
+
+        # Threshold strictly above max affinity (0.9) produces background only
+        segm_above_max = decode_affinity_cc(simple_affinities, threshold=0.95)
+        assert np.all(segm_above_max == 0)
 
     def test_fully_connected(self, connected_affinities):
-        """Test single fully connected component."""
+        """Test single fully connected component covering all voxels."""
         segm = decode_affinity_cc(connected_affinities, threshold=0.5)
 
         unique_labels = np.unique(segm)
-        # Should be background + 1 component
-        assert (
-            len(unique_labels) == 2
-        ), f"Fully connected volume should have 2 labels (bg + 1 object), got {len(unique_labels)}"
+        # All voxels are connected foreground -> single component label 1, no background
+        np.testing.assert_array_equal(unique_labels, np.array([1], dtype=unique_labels.dtype))
 
     def test_six_channel_input(self, six_channel_affinities):
         """Test that only first 3 channels are used."""
@@ -239,9 +227,9 @@ class TestAffinityCC3DIntegration:
 
         # Generally, higher thresholds should not decrease fragmentation
         # (though this is not guaranteed for all data)
-        assert all(
-            isinstance(n, (int, np.integer)) for n in results
-        ), "All results should be integers"
+        assert all(isinstance(n, (int, np.integer)) for n in results), (
+            "All results should be integers"
+        )
 
     def test_postprocessing_chain(self, simple_affinities):
         """Test chaining with other post-processing operations."""
@@ -297,12 +285,8 @@ def test_numba_parallel_matches_serial(seed, edge_offset, density):
     rng = np.random.default_rng(seed)
     aff = (rng.random((3, 12, 11, 13), dtype=np.float64) < density).astype(np.float32)
 
-    serial = decode_affinity_cc(
-        aff, threshold=0.5, backend="numba_serial", edge_offset=edge_offset
-    )
-    parallel = decode_affinity_cc(
-        aff, threshold=0.5, backend="numba", edge_offset=edge_offset
-    )
+    serial = decode_affinity_cc(aff, threshold=0.5, backend="numba_serial", edge_offset=edge_offset)
+    parallel = decode_affinity_cc(aff, threshold=0.5, backend="numba", edge_offset=edge_offset)
 
     assert serial.shape == parallel.shape
     n_serial = int(np.unique(serial).size)
@@ -327,9 +311,7 @@ def test_cupy_matches_serial(seed, edge_offset, density):
     rng = np.random.default_rng(seed)
     aff = (rng.random((3, 12, 11, 13), dtype=np.float64) < density).astype(np.float32)
 
-    serial = decode_affinity_cc(
-        aff, threshold=0.5, backend="numba_serial", edge_offset=edge_offset
-    )
+    serial = decode_affinity_cc(aff, threshold=0.5, backend="numba_serial", edge_offset=edge_offset)
     gpu = decode_affinity_cc(aff, threshold=0.5, backend="cupy", edge_offset=edge_offset)
 
     assert serial.shape == gpu.shape
@@ -397,3 +379,24 @@ def test_numba_parallel_empty_and_full():
 if __name__ == "__main__":
     # Run tests with pytest
     pytest.main([__file__, "-v", "--tb=short"])
+
+
+@pytest.mark.parametrize("edge_offset", [0, 1])
+@pytest.mark.parametrize("backend", ["numba", "numba_serial", "slab"])
+def test_missing_numba_preserves_directed_edges(monkeypatch, backend, edge_offset):
+    from connectomics.decoding.decoders import segmentation
+    from connectomics.decoding.decoders.segmentation_kernels import (
+        connected_components_affinity_3d_numba,
+    )
+
+    rng = np.random.default_rng(321)
+    hard = rng.random((3, 8, 9, 10)) > 0.8
+    expected = connected_components_affinity_3d_numba(hard, edge_offset)
+    monkeypatch.setattr(segmentation, "NUMBA_AVAILABLE", False)
+    with pytest.warns(UserWarning, match="falling back"):
+        actual = segmentation.decode_affinity_cc(hard, backend=backend, edge_offset=edge_offset)
+    # Either convention can change the order in which the serial DFS first
+    # encounters components. Check both directions of the label mapping.
+    np.testing.assert_array_equal(actual == 0, expected == 0)
+    pairs = np.unique(np.stack([actual, expected], axis=-1).reshape(-1, 2), axis=0)
+    assert len(pairs) == len(np.unique(actual)) == len(np.unique(expected))

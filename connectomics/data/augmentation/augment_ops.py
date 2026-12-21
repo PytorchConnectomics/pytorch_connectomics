@@ -8,12 +8,11 @@ MONAI transform wrappers in transforms.py delegate to these functions.
 from __future__ import annotations
 
 import math
-from typing import List, Optional, Tuple
+from typing import Any, List, Optional, Tuple
 
-import cv2
 import numpy as np
 
-from ..normalization.codec import decode_aligned
+from ..normalization.codec import ALIGNED_NORMALIZE_LEVELS, decode_model_input
 
 # ---------------------------------------------------------------------------
 # Misalignment operations
@@ -42,7 +41,7 @@ def _assign_along_axis(
 ) -> np.ndarray:
     """Assign a scalar or array value into slices selected along an axis."""
     out = img.copy()
-    index = [slice(None)] * out.ndim
+    index: List[Any] = [slice(None)] * out.ndim
     index[axis] = indices
     out[tuple(index)] = value
     return out
@@ -114,6 +113,11 @@ def apply_misalignment_rotation(
         split_idx: section index at which to split
         mode: 'slip' (single section) or 'translation' (block rotation)
     """
+    from connectomics.utils.monai_compat import require_optional_packages
+
+    require_optional_packages("apply_misalignment_rotation", [("cv2", "opencv-python-headless")])
+    import cv2
+
     if img.ndim < 3 or img.shape[depth_axis] <= 2:
         return img
 
@@ -142,6 +146,11 @@ def _warp_section(
     interpolation: int,
 ) -> np.ndarray:
     """Apply the same affine transform to a 2D slice or channel-first stack."""
+    from connectomics.utils.monai_compat import require_optional_packages
+
+    require_optional_packages("_warp_section", [("cv2", "opencv-python-headless")])
+    import cv2
+
     if section.ndim == 3:
         warped = np.empty_like(section)
         for c in range(section.shape[0]):
@@ -288,7 +297,7 @@ def create_missing_hole(
 ) -> np.ndarray:
     """Create a rectangular hole (zero region) in an image/volume."""
     img = img.copy()
-    index = [slice(None)] * img.ndim
+    index: List[Any] = [slice(None)] * img.ndim
     if section_axis is not None and section_idx is not None:
         index[section_axis] = section_idx
     index[-2] = slice(y_start, y_start + hole_h)
@@ -309,7 +318,7 @@ def fill_region(
 ) -> np.ndarray:
     """Fill a rectangular region with a constant value."""
     img = img.copy()
-    index = [slice(None)] * img.ndim
+    index: List[Any] = [slice(None)] * img.ndim
     if section_axis is not None and section_idx is not None:
         index[section_axis] = section_idx
     index[-2] = slice(y_start, y_start + hole_h)
@@ -346,6 +355,11 @@ def apply_gaussian_blur(
     sigma: float,
 ) -> np.ndarray:
     """Apply 2D Gaussian blur to a slice or channel-first stack."""
+    from connectomics.utils.monai_compat import require_optional_packages
+
+    require_optional_packages("apply_gaussian_blur", [("cv2", "opencv-python-headless")])
+    import cv2
+
     kernel = (ensure_odd_kernel_size(kernel_size), ensure_odd_kernel_size(kernel_size))
     if img.ndim == 3:
         result = np.empty_like(img)
@@ -397,6 +411,11 @@ def apply_motion_blur(
     section_indices: np.ndarray,
 ) -> np.ndarray:
     """Apply motion blur kernel to specified sections of a 3D volume."""
+    from connectomics.utils.monai_compat import require_optional_packages
+
+    require_optional_packages("apply_motion_blur", [("cv2", "opencv-python-headless")])
+    import cv2
+
     img = img.copy()
     for idx in section_indices:
         section = img[idx]
@@ -442,6 +461,9 @@ def apply_cutblur(
     downsample_z: bool,
 ) -> np.ndarray:
     """Apply CutBlur: downsample then upsample a cuboid region."""
+    from connectomics.utils.monai_compat import require_optional_packages
+
+    require_optional_packages("apply_cutblur", [("scipy", "scipy")])
     from scipy.ndimage import zoom
 
     img = img.copy()
@@ -520,6 +542,8 @@ def add_stripes_to_slice(
 
         if mode == "add":
             result[stripe_mask] = np.clip(result[stripe_mask] + intensity, 0, 1)
+        elif mode == "multiply":
+            result[stripe_mask] = np.clip(result[stripe_mask] * intensity, 0, 1)
         else:
             result[stripe_mask] = np.clip(intensity, 0, 1)
 
@@ -554,14 +578,16 @@ def apply_stripes(
 def check_normalize_clipping(
     mode: str, clip_percentile_low: float, clip_percentile_high: float
 ) -> None:
-    """Reject per-patch percentile clipping for 'aligned-u8'.
+    """Reject per-patch percentile clipping for 'aligned-u8' / 'aligned-u10'.
 
     Aligned codes are already on the shared profile; clipping each patch at its
     own percentiles before decoding would put every patch back on its own scale.
     """
-    if mode == "aligned-u8" and (clip_percentile_low > 0.0 or clip_percentile_high < 1.0):
+    if mode in ALIGNED_NORMALIZE_LEVELS and (
+        clip_percentile_low > 0.0 or clip_percentile_high < 1.0
+    ):
         raise ValueError(
-            "normalize 'aligned-u8' requires clip_percentile_low=0.0 and "
+            f"normalize {mode!r} requires clip_percentile_low=0.0 and "
             f"clip_percentile_high=1.0; got {clip_percentile_low} and {clip_percentile_high}."
         )
 
@@ -579,9 +605,9 @@ def smart_normalize(
     Args:
         volume: numpy array to normalize
         mode: 'none', 'normal' (z-score), '0-1' (min-max), 'divide',
-            'divide-K' (e.g. 'divide-255'), or 'aligned-u8' (decode the fixed
-            aligned-intensity uint8 code table; no per-patch statistics, so
-            volumes stay on the shared profile)
+            'divide-K' (e.g. 'divide-255'), 'aligned-u8' or 'aligned-u10' (decode the fixed
+            aligned-intensity uint8 code table and divide by its fixed maximum
+            to obtain float32 [0, 1], without per-patch statistics)
         divide_value: divisor when mode='divide'. Ignored when mode is 'divide-K' form.
         clip_percentile_low: lower percentile for clipping (0.0 = no clip)
         clip_percentile_high: upper percentile for clipping (1.0 = no clip)
@@ -623,8 +649,8 @@ def smart_normalize(
 
     if mode == "none":
         pass
-    elif mode == "aligned-u8":
-        volume = decode_aligned(volume)
+    elif mode in ALIGNED_NORMALIZE_LEVELS:
+        volume = decode_model_input(volume, ALIGNED_NORMALIZE_LEVELS[mode])
     elif mode == "normal":
         data_mean = volume.mean()
         data_std = volume.std()
@@ -645,7 +671,7 @@ def smart_normalize(
     else:
         raise ValueError(
             f"Unknown smart_normalize mode '{mode}'. "
-            "Expected 'none', 'normal', '0-1', 'divide', 'divide-K', or 'aligned-u8'."
+            "Expected 'none', 'normal', '0-1', 'divide', 'divide-K', 'aligned-u8' or 'aligned-u10'."
         )
 
     return volume

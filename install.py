@@ -15,16 +15,17 @@ Usage:
     conda activate my_env && python install.py  # Use current environment
     python install.py --env-name my_env --python 3.11
     python install.py --cuda 12.6
+    python install.py --install-type gpu --env-name pytc-gpu
     python install.py --cpu-only
     python install.py --yes                     # CI mode (no prompts)
 """
 
+import argparse
 import os
 import platform
-import sys
-import subprocess
 import re
-import argparse
+import subprocess
+import sys
 from pathlib import Path
 from typing import Optional, Tuple
 
@@ -341,9 +342,9 @@ def install_pytorch_connectomics(
 
     # Validate Python version
     py_major, py_minor = map(int, python_version.split(".")[:2])
-    if py_major != 3 or py_minor < 11 or py_minor >= 13:
+    if py_major != 3 or py_minor < 8 or py_minor >= 13:
         print_error(f"Python {python_version} is not supported")
-        print_error("Supported versions: 3.11 to 3.12")
+        print_error("Supported versions: 3.8 to 3.12")
         return False
     else:
         print_info(f"Target Python: {python_version} (recommended: 3.11)")
@@ -474,8 +475,7 @@ def install_pytorch_connectomics(
 
     # Create or use existing environment
     create_env_cmd = (
-        f"conda create -n {env_name} --override-channels -c conda-forge "
-        f"python={python_version} -y"
+        f"conda create -n {env_name} --override-channels -c conda-forge python={python_version} -y"
     )
     if use_current_env:
         # Skip environment creation, use current one
@@ -517,6 +517,23 @@ def install_pytorch_connectomics(
             print_error("Failed to create conda environment (see output above)")
             return False
         print_success(f"Environment '{env_name}' created")
+
+    if install_type == "gpu":
+        # Source checkout only. Avoid the full conda solver, editable package,
+        # skeletonization tools and the optional command runner on GPU workers.
+        if run_streamed(conda_run(env_name, pytorch_install)) != 0:
+            return False
+        scripts = Path(__file__).resolve().parent / "scripts"
+        if (
+            run_streamed(
+                conda_run(env_name, f'python "{scripts / "install_gpu.py"}" {pip_options}')
+            )
+            != 0
+        ):
+            return False
+        return (
+            run_streamed(conda_run(env_name, f'python "{scripts / "check_install.py"}" --gpu')) == 0
+        )
 
     # Get conda base for activation
     conda_base = get_conda_base()
@@ -695,7 +712,7 @@ def install_pytorch_connectomics(
         print(f"{Colors.OKGREEN}You're already in the environment - ready to use!{Colors.ENDC}\n")
     else:
         print("To use PyTorch Connectomics:\n")
-        print(f"  1. Activate the environment:")
+        print("  1. Activate the environment:")
         print(f"     {Colors.BOLD}conda activate {env_name}{Colors.ENDC}\n")
 
     step_num = 1 if use_current_env else 2
@@ -723,7 +740,7 @@ def main():
 Examples:
   python install.py                    # Auto-detect everything (basic, non-interactive)
   python install.py --env-name my_env         # Custom environment name
-  python install.py --python 3.12             # Use Python 3.12
+  python install.py --python 3.11             # Use Python 3.11
   python install.py --cuda 12.6               # Target a driver CUDA version
   python install.py --torch-index-url https://download.pytorch.org/whl/cu130
   python install.py --cpu-only                # CPU-only installation
@@ -764,10 +781,10 @@ Examples:
     )
     parser.add_argument(
         "--install-type",
-        choices=["basic", "dev", "full"],
+        choices=["basic", "gpu", "dev", "full"],
         default="basic",
         help=(
-            "Installation type: basic (core only), dev (with dev tools), "
+            "Installation type: basic (core only), gpu (source training and inference), dev (with dev tools), "
             "full (all features) (default: basic)"
         ),
     )

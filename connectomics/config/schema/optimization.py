@@ -28,7 +28,6 @@ class SchedulerConfig:
     - typed shared fields remain available for discoverability
     """
 
-    profile: Optional[str] = None
     name: str = "CosineAnnealingLR"
     params: Dict[str, Any] = field(default_factory=dict)
 

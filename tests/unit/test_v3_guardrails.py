@@ -22,14 +22,15 @@ def _module_name_for_path(path: Path) -> str:
     return ".".join(parts)
 
 
-def _resolve_import_from(module_name: str, node: ast.ImportFrom) -> str:
+def _resolve_import_from(
+    module_name: str, node: ast.ImportFrom, *, is_package: bool = False
+) -> str:
     if node.level == 0:
         return node.module or ""
 
     package_parts = module_name.split(".")
-    if path_name := package_parts[-1]:
-        if path_name != "__init__":
-            package_parts = package_parts[:-1]
+    if not is_package:
+        package_parts = package_parts[:-1]
     base_parts = package_parts[: max(0, len(package_parts) - node.level + 1)]
     if node.module:
         base_parts.extend(node.module.split("."))
@@ -40,13 +41,14 @@ def _forbidden_imports(root: Path, forbidden_prefixes: tuple[str, ...]) -> list[
     violations: list[str] = []
     for path in sorted(root.rglob("*.py")):
         module_name = _module_name_for_path(path)
-        tree = ast.parse(path.read_text(), filename=str(path))
+        is_package = path.name == "__init__.py"
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
         for node in ast.walk(tree):
             imported_modules: list[str] = []
             if isinstance(node, ast.Import):
                 imported_modules = [alias.name for alias in node.names]
             elif isinstance(node, ast.ImportFrom):
-                imported_modules = [_resolve_import_from(module_name, node)]
+                imported_modules = [_resolve_import_from(module_name, node, is_package=is_package)]
 
             for imported_module in imported_modules:
                 if isinstance(node, (ast.Import, ast.ImportFrom)) and imported_module.startswith(
@@ -55,6 +57,21 @@ def _forbidden_imports(root: Path, forbidden_prefixes: tuple[str, ...]) -> list[
                     rel = path.relative_to(REPO_ROOT)
                     violations.append(f"{rel}:{node.lineno}: {imported_module}")
     return violations
+
+
+def test_resolve_import_from_handles_init_and_leaf_modules():
+    leaf_mod = "connectomics.decoding.stage"
+    pkg_mod = "connectomics.decoding"
+
+    rel_one = ast.parse("from .foo import bar").body[0]
+    rel_two = ast.parse("from ..training import baz").body[0]
+    assert isinstance(rel_one, ast.ImportFrom)
+    assert isinstance(rel_two, ast.ImportFrom)
+
+    assert _resolve_import_from(leaf_mod, rel_one, is_package=False) == "connectomics.decoding.foo"
+    assert _resolve_import_from(leaf_mod, rel_two, is_package=False) == "connectomics.training"
+    assert _resolve_import_from(pkg_mod, rel_one, is_package=True) == "connectomics.decoding.foo"
+    assert _resolve_import_from(pkg_mod, rel_two, is_package=True) == "connectomics.training"
 
 
 def test_decoding_static_imports_do_not_reference_training():
@@ -212,3 +229,204 @@ def test_data_io_public_api_snapshot():
         "LoadVolumed",
         "rgb_to_seg",
     }
+
+
+# Packages a CPU-only decode / error-correction / chunk-processing job needs. They must
+# import, and register every builtin decoder, without the deep-learning stack installed.
+TORCH_FREE_MODULES = (
+    "connectomics.chunked",
+    "connectomics.config",
+    "connectomics.utils",
+    "connectomics.utils.provenance",
+    "connectomics.utils.union_find",
+    "connectomics.data.io",
+    "connectomics.data.processing",
+    "connectomics.data.processing.segment",
+    "connectomics.metrics",
+    "connectomics.decoding",
+    "connectomics.evaluation",
+    "connectomics.decoding.qc",
+    "connectomics.decoding.tuning.optuna_tuner",
+    "connectomics.error_correction.checkpoint",
+    "connectomics.error_correction",
+    "connectomics.runtime.abiss_chunk",
+    "connectomics.runtime.volume_pipeline",
+    "connectomics.playbooks.cube_decode",
+)
+
+_TORCH_FREE_PROBE = """
+import importlib, sys
+
+BLOCKED = ("torch", "monai", "pytorch_lightning", "lightning", "torchmetrics")
+
+
+class _Block:
+    def find_spec(self, name, path=None, target=None):
+        if name.split(".")[0] in BLOCKED:
+            raise ImportError(f"deep-learning import blocked: {name}")
+
+
+sys.meta_path.insert(0, _Block())
+for module in sys.argv[1:]:
+    importlib.import_module(module)
+from connectomics.decoding.registry import ensure_builtin_decoders_registered, list_decoders
+
+ensure_builtin_decoders_registered()
+assert list_decoders()
+leaked = sorted(m for m in sys.modules if m.split(".")[0] in BLOCKED)
+assert not leaked, leaked
+"""
+
+
+def test_decode_side_packages_import_without_deep_learning_stack():
+    import subprocess
+    import sys
+
+    result = subprocess.run(
+        [sys.executable, "-c", _TORCH_FREE_PROBE, *TORCH_FREE_MODULES],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 0, result.stderr[-2000:]
+
+
+def test_torch_bound_exports_still_resolve_lazily():
+    from connectomics import data, metrics, utils
+    from connectomics.data import io, processing
+
+    assert metrics.AdaptedRandError.__module__ == "connectomics.metrics.metrics_seg"
+    assert io.LoadVolumed.__module__ == "connectomics.data.io.transforms"
+    assert (
+        processing.MultiTaskLabelTransformd.__module__
+        == "connectomics.data.processing.transforms.targets"
+    )
+    assert callable(utils.select_output_tensor)
+    assert data.augmentation.__name__ == "connectomics.data.augmentation"
+    for module in (metrics, io, processing, utils):
+        missing = [name for name in module.__all__ if not hasattr(module, name)]
+        assert not missing, (module.__name__, missing)
+
+
+def test_chunk_engine_does_not_import_pipeline_packages():
+    """The chunk engine is the bottom layer: volumes in, volumes out, no stage logic."""
+    violations = _forbidden_imports(
+        REPO_ROOT / "connectomics" / "chunked",
+        tuple(
+            f"connectomics.{name}"
+            for name in (
+                "config",
+                "training",
+                "models",
+                "inference",
+                "decoding",
+                "evaluation",
+                "runtime",
+                "error_correction",
+            )
+        ),
+    )
+    assert violations == []
+
+
+def test_error_correction_is_a_leaf_package():
+    """Error correction consumes segmentations on disk; nothing in the core depends on it."""
+    outward = _forbidden_imports(
+        REPO_ROOT / "connectomics" / "error_correction",
+        tuple(
+            f"connectomics.{name}"
+            for name in ("training", "models", "inference", "evaluation", "runtime")
+        ),
+    )
+    assert outward == []
+
+    inward: list[str] = []
+    for package in (
+        "chunked",
+        "config",
+        "data",
+        "decoding",
+        "evaluation",
+        "inference",
+        "metrics",
+        "models",
+        "training",
+        "utils",
+    ):
+        inward += _forbidden_imports(
+            REPO_ROOT / "connectomics" / package, ("connectomics.error_correction",)
+        )
+    assert inward == []
+
+
+# Nothing below the runtime layer imports it: the artifact naming contract every stage
+# needs lives in utils/output_naming.py.
+def test_runtime_layer_is_not_imported_from_below():
+    violations: list[str] = []
+    for package in (
+        "chunked",
+        "config",
+        "data",
+        "decoding",
+        "error_correction",
+        "evaluation",
+        "inference",
+        "metrics",
+        "models",
+        "training",
+        "utils",
+    ):
+        violations += _forbidden_imports(
+            REPO_ROOT / "connectomics" / package, ("connectomics.runtime",)
+        )
+    assert violations == []
+
+
+# Training fits and validates a model; test-time inference, decoding and evaluation are
+# orchestrated by runtime/test_runner.py, which attaches itself to ConnectomicsModule's
+# test hooks (attach_test_runner).
+def test_training_static_imports_do_not_reference_later_stages():
+    violations = _forbidden_imports(
+        REPO_ROOT / "connectomics" / "training",
+        ("connectomics.inference", "connectomics.decoding", "connectomics.evaluation"),
+    )
+    assert violations == []
+
+
+# The whole package graph: package -> packages it may import. `runtime` and `playbooks`
+# are the top layer. A new package must be declared here.
+_ALLOWED_PACKAGE_IMPORTS = {
+    "augment": set(),
+    "config": {"utils"},
+    "utils": set(),
+    "chunked": {"config", "utils", "data"},
+    "data": {"config", "utils", "augment"},
+    "models": {"config", "utils", "data"},
+    "metrics": {"config", "utils", "data", "models"},
+    "training": {"config", "utils", "data", "models", "metrics", "augment"},
+    "inference": {"config", "utils", "data", "models", "chunked"},
+    "decoding": {"config", "utils", "data", "metrics", "chunked"},
+    "evaluation": {"config", "utils", "data", "metrics"},
+    "error_correction": {"config", "utils", "data", "metrics"},
+}
+_TOP_LAYER_PACKAGES = {"runtime", "playbooks"}
+
+# Edges that break the graph above. Keep this empty: move the shared helper down to the
+# lowest layer its users can import, or the cross-stage driver up to runtime.
+_KNOWN_PACKAGE_IMPORT_EXCEPTIONS: set[tuple[str, str]] = set()
+
+
+def test_package_import_graph_matches_declared_layers():
+    package_root = REPO_ROOT / "connectomics"
+    packages = {p.name for p in package_root.iterdir() if (p / "__init__.py").exists()}
+    assert packages == set(_ALLOWED_PACKAGE_IMPORTS) | _TOP_LAYER_PACKAGES
+
+    violations: set[tuple[str, str]] = set()
+    for package, allowed in _ALLOWED_PACKAGE_IMPORTS.items():
+        forbidden = tuple(
+            f"connectomics.{other}" for other in sorted(packages - allowed - {package})
+        )
+        for entry in _forbidden_imports(package_root / package, forbidden):
+            location, imported = entry.split(": ")
+            violations.add((location.split(":")[0], imported.split(".")[1]))
+    assert violations == _KNOWN_PACKAGE_IMPORT_EXCEPTIONS

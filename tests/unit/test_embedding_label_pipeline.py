@@ -1,3 +1,4 @@
+from copy import deepcopy
 from pathlib import Path
 
 import numpy as np
@@ -9,17 +10,43 @@ from connectomics.data.processing.segment import seg_erosion_instance
 from connectomics.models.losses.embedding import EmbeddingMeanLoss
 
 
+def _build_embed12_config(base_cfg):
+    cfg = deepcopy(base_cfg)
+    cfg.model.out_channels = 18
+    cfg.model.loss.losses = [
+        {
+            "function": "PerChannelBCEWithLogitsLoss",
+            "weight": 1.0,
+            "pred_slice": "0:6",
+            "target_slice": "0:6",
+            "kwargs": {"auto_pos_weight": True, "max_pos_weight": 10.0},
+        },
+        {
+            "function": "EmbeddingMeanLoss",
+            "weight": 0.3,
+            "pred_slice": "6:18",
+            "target_slice": "0:3",
+            "kwargs": {"pair_checkpoint": True},
+        },
+    ]
+    cfg.data.label_transform.erosion = 0
+    cfg.data.label_transform.emit_gt_seg = True
+    targets = deepcopy(cfg.data.label_transform.targets)
+    targets[0]["kwargs"]["erosion"] = 2
+    cfg.data.label_transform.targets = targets
+    return cfg
+
+
 def test_real_config_label_pipeline_preserves_thin_identity():
-    configs = []
-    for name in ("tutorials/neuron_nisb/base_banis+.yaml", "tests/fixtures/embedding.yaml"):
-        cfg = resolve_default_profiles(load_config(Path(__file__).parents[2] / name))
-        # GT emission follows erosion; disable erosion to preserve thin instances.
-        cfg.data.label_transform.erosion = 0
+    base_cfg = resolve_default_profiles(
+        load_config(Path(__file__).parents[2] / "tutorials/neuron_nisb/base_banis+.yaml")
+    )
+    configs = [base_cfg, _build_embed12_config(base_cfg)]
+    for cfg in configs:
         cfg.data.augmentation = None
         cfg.data.image_transform.normalize = "none"
         cfg.data.dataloader.patch_size = [32, 32, 32]
         cfg.data.dataloader.target_context = [10, 10, 10]
-        configs.append(cfg)
     embedding_term = configs[1].model.loss.losses[1]
     assert embedding_term["function"] == "EmbeddingMeanLoss"
     assert embedding_term["weight"] == 0.3

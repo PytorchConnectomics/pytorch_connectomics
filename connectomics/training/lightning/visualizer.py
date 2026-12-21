@@ -1,7 +1,7 @@
 """
 Visualization utilities for PyTorch Connectomics.
 
-Updated for PyTorch Lightning + Hydra config system.
+Updated for PyTorch Lightning + OmegaConf config system.
 Provides TensorBoard visualization of training progress, predictions, and metrics.
 """
 
@@ -12,7 +12,8 @@ from typing import Dict, List, Optional
 import numpy as np
 import torch
 import torchvision.utils as vutils
-from skimage.color import label2rgb
+
+from ...utils.monai_compat import is_package_available
 
 try:
     from torch.utils.tensorboard import SummaryWriter
@@ -39,13 +40,13 @@ class Visualizer:
     """
     TensorBoard visualizer for displaying predictions during training.
 
-    Compatible with Hydra configs.
+    Compatible with OmegaConf configs.
     """
 
     def __init__(self, cfg=None, max_images: int = 16):
         """
         Args:
-            cfg: Hydra Config object
+            cfg: Config object
             max_images: Maximum number of images to show
         """
         self.cfg = cfg
@@ -372,8 +373,14 @@ class Visualizer:
             else:
                 label_single = label_np[b, 0]
 
-            # Use skimage.label2rgb for robust color mapping
-            rgb_single = label2rgb(label_single, bg_label=0, kind="overlay")
+            if is_package_available("skimage"):
+                from skimage.color import label2rgb
+
+                rgb_single = label2rgb(label_single, bg_label=0, kind="overlay")
+            else:
+                # An odd multiplier permutes 24-bit IDs and leaves background black.
+                colors = label_single.astype(np.uint32) * np.uint32(0x9E3779)
+                rgb_single = ((colors[..., None] >> [16, 8, 0]) & 255).astype(np.float32) / 255
 
             # Convert back to torch tensor and transpose to (C, H, W)
             rgb_tensor = torch.from_numpy(rgb_single).permute(2, 0, 1).float()
@@ -470,7 +477,7 @@ class Visualizer:
             slice_indices = np.arange(start_idx, end_idx, dtype=int)
         else:
             raise ValueError(
-                f"Unknown slice_sampling mode: {slice_sampling}. " "Use 'uniform' or 'consecutive'."
+                f"Unknown slice_sampling mode: {slice_sampling}. Use 'uniform' or 'consecutive'."
             )
 
         # Extract slices

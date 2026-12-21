@@ -7,7 +7,7 @@ import torch
 from monai.transforms import RandAffined, Resample
 
 from connectomics.config.schema import AugmentationConfig
-from connectomics.data.augmentation.build import _build_augmentations
+from connectomics.data.augmentation.build_augmentations import _build_augmentations
 from connectomics.data.augmentation.fast_resample import NUMBA_AVAILABLE, NumbaAffineResample
 
 pytestmark = pytest.mark.skipif(not NUMBA_AVAILABLE, reason="numba not installed")

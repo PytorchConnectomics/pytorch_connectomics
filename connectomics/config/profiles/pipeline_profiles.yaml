@@ -31,7 +31,7 @@ pipeline_profiles:
         profile: loss_per_channel
     data:
       label_transform:
-        profile: label_aff9
+        profile: label_affinity_9
     decoding:
       steps:
         - template: decoding_waterz

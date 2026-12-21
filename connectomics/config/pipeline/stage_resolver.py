@@ -1,5 +1,5 @@
 """
-Stage resolution for Hydra configuration system.
+Stage resolution for OmegaConf configuration system.
 
 Contains the logic for resolving default/stage-specific config sections
 into runtime config with explicit precedence merging.
@@ -12,7 +12,7 @@ from typing import Any, Callable, Dict
 
 from omegaconf import DictConfig, ListConfig, OmegaConf
 
-from ..schema import Config, sync_inference_runtime_aliases
+from ..schema import Config
 from ..schema.root import MergeContext
 from .dict_utils import as_plain_dict
 
@@ -92,7 +92,7 @@ def _get_merge_context(cfg: Config) -> MergeContext:
     merge_context = getattr(cfg, "_merge_context", None)
     if not isinstance(merge_context, MergeContext):
         merge_context = MergeContext()
-        setattr(cfg, "_merge_context", merge_context)
+        cfg._merge_context = merge_context
     return merge_context
 
 
@@ -352,6 +352,5 @@ def resolve_default_profiles(cfg: Config, mode: str = "train") -> Config:
         has_explicit_path,
     )
     _merge_runtime_sections(cfg, default_overrides, stage_overrides)
-    sync_inference_runtime_aliases(cfg)
 
     return cfg

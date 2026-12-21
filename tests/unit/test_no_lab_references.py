@@ -1,6 +1,7 @@
-"""Prevent deployment files from depending on private research resources."""
+"""Audit every public source, including additions waiting for Git review."""
 
 import ast
+import os
 import re
 import subprocess
 from pathlib import Path
@@ -8,52 +9,172 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
-SURFACES = {
-    "README.md",
-    "QUICKSTART.md",
-    "INSTALLATION.md",
-    "TROUBLESHOOTING.md",
-    "tutorials/README.md",
-    "justfile",
-    "AGENTS.md",
-    "CLAUDE.md",
-    "pyproject.toml",
-}
+SELF = "tests/unit/test_no_lab_references.py"
+GENERATED = {".pytest_cache", ".mypy_cache", ".ruff_cache", "__pycache__"}
+PRIVATE = (
+    "/projects/weilab",
+    "/data/donglai",
+    "/home/donglai",
+    "weidf",
+    "liupeng",
+    "moritz",
+    "pinky",
+    "seuron",
+    "handoff_",
+    "liconn",
+    "dispim",
+    "research/projects/",
+    "snemi_benchmark",
+    "run_abiss_volume",
+    "pytorch_connectomics_msi",
+    "slurm_launcher",
+    "neuron_snemi_gcloud",
+    "neuron_axon",
+    "neuron_segem",
+    "decode_large_worker.sh",
+    "waterz_decoding_large",
+    "fiber_linghu26.yaml",
+    "mito_betaseg_banis_",
+    "neuron_snemi_v1.yaml",
+    "snemi_cpu_preflight",
+    "dev/zebrafinch",
+    "dev/nisb",
+    "lib/em_erl",
+    "lib/waterz",
+)
+SPECIMEN = "j0126"
+ABISS_LIBRARY = "lib/abiss"
+WORKFLOW_TERMS = (SPECIMEN, "zebrafinch", "matchguard", "gtfree", "arm0_96", ABISS_LIBRARY)
 PATTERN = re.compile(
-    r"/projects/weilab|/data/donglai|/home/donglai|weidf|liupeng|"
-    r"dev/zebrafinch|lib/abiss|lib/em_erl|lib/waterz|"
-    r"zebrafinch|matchguard|gtfree|arm0_96|j0126|moritz|pinky|seuron|lessons L\d+|HANDOFF_",
+    "|".join(map(re.escape, PRIVATE + WORKFLOW_TERMS)) + r"|lessons(?:\.md)?\s+L\d+", re.I
+)
+EXCLUDED_PATH = re.compile(
+    r"\.sbatch$|(?:^|/)(?:sbatch_|snemi_.*preflight"
+    r"|sdt_precompute|test_crumb_links\.py|test_merge_only_oracle\.py"
+    r"|\.gcloudignore)"
+    r"|^tutorials/decoding/decoding_abiss\.yaml$"
+    r"|^scripts/(?:cc3d_chunks|crop_nisb|downsample_nisb|skeleton_precompute|"
+    r"verify_abiss_edge_storage|error_analysis_seg_nerl|nucleus_.*)\.py$",
     re.I,
 )
-# The guard itself is the only attribution exception. The paths below are the j0126
-# research workflow, restored so its one-command reproduction runs from this repository;
-# they are exempt as a whole and nothing outside them is.
-SELF = "tests/unit/test_no_lab_references.py"
-J0126_WORKFLOW = (
+
+# Only the original 22 modules belong to the published workflow. New modules
+# in the same package receive no exceptions.
+RELOCATED = {
+    "connectomics/error_correction/__init__.py",
+    "connectomics/error_correction/affinity.py",
+    "connectomics/error_correction/aggregate_contacts.py",
+    "connectomics/error_correction/artifacts.py",
+    "connectomics/error_correction/boundary.py",
+    "connectomics/error_correction/candidates.py",
+    "connectomics/error_correction/cascade.py",
+    "connectomics/error_correction/contacts.py",
+    "connectomics/error_correction/junction_features.py",
+    "connectomics/error_correction/morphology.py",
+    "connectomics/error_correction/postprocess.py",
+    "connectomics/error_correction/resolve.py",
+    "connectomics/error_correction/resolve_v2.py",
+    "connectomics/error_correction/resolve_v3.py",
+    "connectomics/error_correction/resolve_v4.py",
+    "connectomics/error_correction/resolve_v5.py",
+    "connectomics/error_correction/resolve_v7.py",
+    "connectomics/error_correction/sizes.py",
+    "connectomics/error_correction/skeleton_paths.py",
+    "connectomics/error_correction/skeletonize.py",
+    "connectomics/error_correction/split_links.py",
+    "connectomics/error_correction/workflow.py",
+}
+J0126_WORKFLOW = {
+    *RELOCATED,
     "connectomics/data/keep_mask.py",
-    "connectomics/decoding/error_correction/",
-    "connectomics/playbooks/",
+    "connectomics/playbooks/README.md",
+    "connectomics/playbooks/cube_decode.py",
     "connectomics/runtime/abiss_chunk.py",
-    "connectomics/runtime/volume_pipeline.py",
-    "connectomics/utils/yaml_config.py",
     "scripts/build_j0126_keep_mask.py",
     "scripts/evaluate_j0126.py",
-    "scripts/run_abiss_chunk.py",
-    "scripts/run_error_correction.py",
     "scripts/run_j0126.py",
-    "scripts/run_playbook.py",
     "tests/fixtures/playbook_baseline/j0126.json",
     "tests/unit/test_abiss_chunk_executor.py",
     "tests/unit/test_cube_playbook.py",
-    "tests/unit/test_error_correction_contact_spacing.py",
     "tests/unit/test_error_correction_workflow.py",
     "tests/unit/test_keep_mask.py",
-    "tests/unit/test_volume_pipeline.py",
     "tutorials/_base/abiss.yaml",
-    "tutorials/neuron_j0126/",
-)
-# EMNeuron (SegNeuron split) names its source volumes publicly, one of them "J0126-sbem".
-PUBLIC_DATASET_NAMES = ("scripts/prepare_emneuron.py",)
+    "tutorials/neuron_j0126/1_train.yaml",
+    "tutorials/neuron_j0126/2_infer.yaml",
+    "tutorials/neuron_j0126/3_abiss.yaml",
+    "tutorials/neuron_j0126/4_error_correction.yaml",
+    "tutorials/neuron_j0126/CLEANUP.md",
+    "tutorials/neuron_j0126/README.md",
+    "tutorials/neuron_j0126/RESOURCE.md",
+    "tutorials/neuron_j0126/params.yaml",
+    "tutorials/neuron_j0126/run_everything.sh",
+}
+ABISS_PATHS = {
+    "connectomics/runtime/abiss_chunk.py",
+    "tutorials/_base/abiss.yaml",
+    "tutorials/neuron_j0126/3_abiss.yaml",
+    "tutorials/neuron_j0126/README.md",
+    "tutorials/neuron_j0126/run_everything.sh",
+}
+DATASET = "J0126-sbem"
+
+
+def _detector_positions() -> set[tuple[int, int]]:
+    """Limit detector exceptions to the exact AST positions of its constants and names."""
+    tree = ast.parse(Path(__file__).read_text(encoding="utf-8"))
+    positions = set()
+    literals = {*PRIVATE, *WORKFLOW_TERMS, *J0126_WORKFLOW, DATASET}
+    for stmt in tree.body:
+        if not isinstance(stmt, ast.Assign) or not isinstance(stmt.targets[0], ast.Name):
+            continue
+        if stmt.targets[0].id not in {
+            "PRIVATE",
+            "SPECIMEN",
+            "ABISS_LIBRARY",
+            "WORKFLOW_TERMS",
+            "ABISS_PATHS",
+            "DATASET",
+            SPECIMEN.upper() + "_WORKFLOW",
+        }:
+            continue
+        for node in ast.walk(stmt.value):
+            if isinstance(node, ast.Constant) and node.value in literals:
+                for match in PATTERN.finditer(node.value):
+                    positions.add((node.lineno, node.col_offset + 1 + match.start()))
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Name) and node.id == SPECIMEN.upper() + "_WORKFLOW":
+            positions.add((node.lineno, node.col_offset))
+    return positions
+
+
+DETECTOR_POSITIONS = _detector_positions()
+
+
+def _allowed(name: str, match: re.Match[str], number: int = 0) -> bool:
+    token = match.group().lower()
+    line = match.string
+    if name == SELF:
+        return (number, match.start()) in DETECTOR_POSITIONS
+    if name == "scripts/prepare_emneuron.py":
+        return token == SPECIMEN and bool(
+            re.compile(r"\b" + DATASET + r"\b").match(line, match.start())
+        )
+    if token == ABISS_LIBRARY:
+        return name in ABISS_PATHS
+    return name in J0126_WORKFLOW and token in WORKFLOW_TERMS
+
+
+def test_workflow_exceptions_are_per_match():
+    for path in J0126_WORKFLOW | {SELF, "scripts/prepare_emneuron.py"}:
+        for term in (*PRIVATE, "lessons " + "L42"):
+            matches = list(PATTERN.finditer(f"{DATASET} {term}"))
+            assert len(matches) == 2
+            assert not _allowed(path, matches[1])
+    assert all(
+        not _allowed(SELF, match) for term in PRIVATE for match in PATTERN.finditer(f'"{term}"')
+    )
+    assert len(RELOCATED) == 22
+    assert all((ROOT / p).is_file() for p in J0126_WORKFLOW)
 
 
 def test_no_lab_references():
@@ -64,37 +185,24 @@ def test_no_lab_references():
         pytest.skip(
             "Lab reference inventory requires a Git work tree (unavailable in source archives)"
         )
-    paths = (
-        subprocess.check_output(
-            ["git", "ls-files", "--cached", "--others", "--exclude-standard", "-z"], cwd=ROOT
-        )
-        .decode()
-        .split("\0")
+    inventory = subprocess.check_output(
+        ["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard"], cwd=ROOT
     )
     failures = []
-    for name in paths:
-        if (
-            name == SELF
-            or name.startswith(J0126_WORKFLOW)
-            or name in PUBLIC_DATASET_NAMES
-            or not (
-                name in SURFACES
-                or name.startswith(
-                    ("connectomics/", "scripts/", "tutorials/", "tests/", "prompts/")
-                )
-            )
-        ):
+    for entry in inventory.split(b"\0"):
+        name = os.fsdecode(entry)
+        if not name or name.startswith(".ccc/") or GENERATED.intersection(Path(name).parts):
             continue
         path = ROOT / name
         if not path.is_file():
             continue
-        try:
-            text = path.read_text()
-        except UnicodeDecodeError:
-            continue
-        for number, line in enumerate(text.splitlines(), 1):
-            if PATTERN.search(line):
-                failures.append(f"{name}:{number}: {line.strip()}")
+        if EXCLUDED_PATH.search(name):
+            failures.append(f"excluded path: {name}")
+        text = path.read_bytes().decode(errors="replace")
+        for number, line in enumerate([name, *text.splitlines()]):
+            for match in PATTERN.finditer(line):
+                if not _allowed(name, match, number):
+                    failures.append(f"{name}:{number}: {match.group()}")
         if name.startswith("connectomics/") and name.endswith(".py"):
             tree = ast.parse(text)
             parents = {

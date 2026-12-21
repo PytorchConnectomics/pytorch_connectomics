@@ -10,13 +10,13 @@ command, then reads back an instance-label segmentation.
 from __future__ import annotations
 
 import os
+import re
 import shlex
 import subprocess
 import sys
 import tempfile
-from collections.abc import Mapping, Sequence
 from pathlib import Path
-from typing import Any, Optional, cast
+from typing import Any, Dict, List, Mapping, Optional, Sequence
 
 import numpy as np
 
@@ -30,13 +30,32 @@ __all__ = ["decode_abiss"]
 def _format_command(
     command: str | Sequence[str],
     mapping: Mapping[str, str],
-) -> tuple[str | list[str], bool]:
+    *,
+    abiss_home_path: Optional[Path] = None,
+) -> tuple[str | List[str], bool]:
     """Format command placeholders for shell/list execution."""
     if isinstance(command, str):
-        return command.format_map(_SafeFormatMapping(mapping)), True
+        values = _SafeFormatMapping(mapping)
+        if abiss_home_path is None:
+            # Only trim the gap left by the optional argument. Quoted values
+            # and shell snippets can contain significant runs of spaces.
+            command = re.sub(r"[ \t]*\{abiss_home_arg\}[ \t]*", " ", command).strip()
+        else:
+            values["abiss_home_arg"] = shlex.join(["--abiss-home", abiss_home_path.as_posix()])
+        return command.format_map(values), True
     if isinstance(command, Sequence):
         safe = _SafeFormatMapping(mapping)
-        return [str(part).format_map(safe) for part in command], False
+        out: List[str] = []
+        for part in command:
+            text = str(part)
+            if text == "{abiss_home_arg}":
+                if abiss_home_path is not None:
+                    out.extend(["--abiss-home", abiss_home_path.as_posix()])
+                continue
+            if "{abiss_home_arg}" in text:
+                raise ValueError("{abiss_home_arg} must be a separate command argument")
+            out.append(text.format_map(safe))
+        return out, False
     raise TypeError(f"`command` must be str or sequence[str], got {type(command).__name__}.")
 
 
@@ -50,13 +69,13 @@ class _SafeFormatMapping(dict):
         return "{" + key + "}"
 
 
-def _build_cli_suffix(cli_args: dict[str, Any]) -> list[str]:
+def _build_cli_suffix(cli_args: Dict[str, Any]) -> List[str]:
     """Convert a dict of parameters into CLI ``--key value`` tokens.
 
     Underscores in keys are converted to hyphens (``ws_high_threshold`` →
     ``--ws-high-threshold``).  List/tuple values are joined with commas.
     """
-    tokens: list[str] = []
+    tokens: List[str] = []
     for key, value in cli_args.items():
         flag = "--" + key.replace("_", "-")
         if isinstance(value, bool):
@@ -72,26 +91,28 @@ def _build_cli_suffix(cli_args: dict[str, Any]) -> list[str]:
 
 
 def _append_cli_args(
-    cmd: str | list[str],
-    cli_tokens: list[str],
+    cmd: str | List[str],
+    cli_tokens: List[str],
     use_shell: bool,
-) -> str | list[str]:
+) -> str | List[str]:
     """Append CLI argument tokens to an already-formatted command."""
     if not cli_tokens:
         return cmd
     if use_shell:
+        assert isinstance(cmd, str)
         suffix = " " + " ".join(shlex.quote(t) for t in cli_tokens)
-        return cast(str, cmd) + suffix
+        return cmd + suffix
+    assert not isinstance(cmd, str)
     return list(cmd) + cli_tokens
 
 
 def _resolve_python_script_path(
-    cmd: str | list[str],
+    cmd: str | List[str],
     search_roots: Sequence[Path],
-) -> str | list[str]:
+) -> str | List[str]:
     """Resolve relative Python script path to absolute path when possible."""
 
-    def _patch_tokens(tokens: list[str]) -> bool:
+    def _patch_tokens(tokens: List[str]) -> bool:
         for idx in range(len(tokens) - 1):
             interpreter = Path(tokens[idx]).name.lower()
             if not interpreter.startswith("python"):
@@ -163,10 +184,10 @@ def decode_abiss(
     workdir: Optional[str] = None,
     keep_workspace: bool = False,
     timeout_sec: Optional[int] = None,
-    env: Optional[dict[str, Any]] = None,
+    env: Optional[Dict[str, Any]] = None,
     check: bool = True,
-    cli_args: Optional[dict[str, Any]] = None,
-) -> np.ndarray | dict[float, np.ndarray]:
+    cli_args: Optional[Dict[str, Any]] = None,
+) -> np.ndarray | Dict[float, np.ndarray]:
     """Decode instance segmentation with an external ABISS command.
 
     Args:
@@ -178,6 +199,7 @@ def decode_abiss(
             - ``{input_dataset}``, ``{output_dataset}``: HDF5 dataset names
             - ``{python_exe}``: current Python interpreter path
             - ``{abiss_home}``: configured external ABISS installation directory
+            - ``{abiss_home_arg}``: optional flag and resolved installation path
             - Any key from *cli_args* (e.g. ``{ws_high_threshold}``)
         abiss_home: External ABISS checkout containing the ``build/ws`` binary.
             Defaults to the ``PYTC_ABISS_HOME`` environment variable.
@@ -204,10 +226,15 @@ def decode_abiss(
         3D instance label volume ``(Z, Y, X)`` — or a dict mapping each
         merge threshold to its label volume when batch mode is active.
     """
+    uses_abiss_home = (
+        "{abiss_home}" in command
+        if isinstance(command, str)
+        else any("{abiss_home}" in str(part) for part in command)
+    )
     home = abiss_home or os.environ.get("PYTC_ABISS_HOME")
-    if not home:
+    if uses_abiss_home and not home:
         raise RuntimeError("Set decoder abiss_home or PYTC_ABISS_HOME to the ABISS installation.")
-    abiss_path = Path(home).expanduser().resolve()
+    abiss_path = Path(home).expanduser().resolve() if home else None
 
     pred = np.asarray(predictions)
     if pred.ndim not in (3, 4):
@@ -230,7 +257,25 @@ def decode_abiss(
     else:
         temp_ctx = tempfile.TemporaryDirectory(prefix="decode_abiss_", dir=tempfile.gettempdir())
         workspace_path = Path(temp_ctx.name).resolve()
-    search_roots = [Path.cwd().resolve(), abiss_path]
+    launch_cwd = Path.cwd().resolve()
+    repo_root = Path(__file__).resolve().parents[3]
+
+    search_roots: List[Path] = []
+    for root in (
+        launch_cwd,
+        abiss_path,
+        Path(os.environ["HYDRA_ORIG_CWD"]).resolve() if "HYDRA_ORIG_CWD" in os.environ else None,
+        (
+            Path(os.environ["HYDRA_ORIGINAL_CWD"]).resolve()
+            if "HYDRA_ORIGINAL_CWD" in os.environ
+            else None
+        ),
+        repo_root,
+    ):
+        if root is None:
+            continue
+        if root not in search_roots:
+            search_roots.append(root)
 
     try:
         input_h5 = workspace_path / "predictions.h5"
@@ -246,9 +291,8 @@ def decode_abiss(
         # command embeds them in a Python `-c` string literal (a backslash
         # Windows path like C:\x becomes an invalid \x escape). Forward slashes
         # are accepted by Python and Windows tools alike; no-op on POSIX.
-        mapping: dict[str, str] = {
+        mapping: Dict[str, str] = {
             "workspace": workspace_path.as_posix(),
-            "abiss_home": abiss_path.as_posix(),
             "input_h5": input_h5.as_posix(),
             "input_npy": input_npy.as_posix(),
             "output_h5": output_h5.as_posix(),
@@ -257,13 +301,15 @@ def decode_abiss(
             "output_dataset": output_dataset,
             "python_exe": sys.executable,
         }
+        if abiss_path is not None:
+            mapping["abiss_home"] = abiss_path.as_posix()
         # Merge cli_args into placeholders so templates can reference them.
         if cli_args:
             mapping.update(
                 {k: str(v) for k, v in cli_args.items() if not isinstance(v, (list, tuple))}
             )
 
-        cmd, use_shell = _format_command(command, mapping)
+        cmd, use_shell = _format_command(command, mapping, abiss_home_path=abiss_path)
         cmd = _resolve_python_script_path(cmd, search_roots)
 
         # Auto-append cli_args as --key value flags to the command.
@@ -284,11 +330,11 @@ def decode_abiss(
             timeout=timeout_sec,
         )
 
-        # Batch mode: read multiple output files written by the external command.
+        # Batch mode: read multiple output files written by abiss_runner.
         if batch_mt:
             stem = output_h5.stem  # "segmentation"
             ext = output_h5.suffix  # ".h5"
-            results: dict[float, np.ndarray] = {}
+            results: Dict[float, np.ndarray] = {}
             for i, mt in enumerate(batch_mt):
                 mt_h5 = workspace_path / f"{stem}_mt{i}{ext}"
                 mt_npy = workspace_path / f"{stem}_mt{i}.npy"

@@ -1,6 +1,5 @@
 """Reducer coverage for the opt-in MedNeXt dummy parameter freeze."""
 
-import socket
 from datetime import timedelta
 
 import pytest
@@ -63,8 +62,5 @@ def _worker(rank, port, checkpoint, static):
 @pytest.mark.skipif(not dist.is_gloo_available(), reason="gloo unavailable")
 @pytest.mark.parametrize("checkpoint", [None, "outside_block"])
 @pytest.mark.parametrize("static", [False, True])
-def test_ddp_freeze(checkpoint, static):
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        port = sock.getsockname()[1]
-    mp.spawn(_worker, args=(port, checkpoint, static), nprocs=2, join=True)
+def test_ddp_freeze(checkpoint, static, loopback_port):
+    mp.spawn(_worker, args=(loopback_port, checkpoint, static), nprocs=2, join=True)

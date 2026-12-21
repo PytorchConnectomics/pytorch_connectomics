@@ -162,7 +162,9 @@ def main() -> None:
     )
     with h5py.File(args.output, "w") as f:
         f.create_dataset("main", data=out, compression="gzip")
-    print(f"{len(np.unique(seg))} -> {len(np.unique(out))} labels (threshold {args.threshold}, prior {args.contact_prior})")
+    print(
+        f"{len(np.unique(seg))} -> {len(np.unique(out))} labels (threshold {args.threshold}, prior {args.contact_prior})"
+    )
 
 
 if __name__ == "__main__":

@@ -65,6 +65,15 @@ for _root in (
             (_root + ("compression",), f"Use `{_root_path}.save_compression`."),
             (_root + ("chunks",), f"`{_root_path}.chunks` was deleted (unused field)."),
             (_root + ("write_mode",), f"`{_root_path}.write_mode` was deleted (unused field)."),
+            (_root + ("system",), f"`{_root_path}.system` was deleted (never applied)."),
+            (
+                _root + ("test_time_augmentation", "flip_combinations"),
+                f"`{_root_path}.test_time_augmentation.flip_combinations` was deleted (unused).",
+            ),
+            (
+                _root + ("test_time_augmentation", "transforms"),
+                f"`{_root_path}.test_time_augmentation.transforms` was deleted (unused field).",
+            ),
             (_root + ("tta_result_path",), f"Use `{_root_path}.load_tta_path`."),
         ]
     )
@@ -95,15 +104,8 @@ for _root in (("tune",), ("default", "tune")):
         [
             (_root + ("output", "output_dir"), f"Use `{_root_path}.save_path`."),
             (_root + ("output", "output_pred"), f"Use `{_root_path}.save_predictions_path`."),
-            (_root + ("output", "cache_suffix"), f"Use `{_root_path}.save_cache_suffix`."),
-            (_root + ("output", "save_all_trials"), f"Use `{_root_path}.save_all_trials`."),
-            (
-                _root + ("output", "save_best_segmentation"),
-                f"Use `{_root_path}.save_best_segmentation`.",
-            ),
+            (_root + ("output", "cache_suffix"), "Removed: nothing read it."),
             (_root + ("output", "save_study"), f"Use `{_root_path}.save_study`."),
-            (_root + ("output", "visualizations"), f"Use `{_root_path}.save_visualizations`."),
-            (_root + ("output", "report"), f"Use `{_root_path}.save_report`."),
             (
                 _root + ("output",),
                 f"`{_root_path}.output` was hoisted; use `{_root_path}.save_*` siblings.",

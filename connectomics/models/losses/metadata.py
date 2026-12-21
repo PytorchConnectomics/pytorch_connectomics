@@ -32,6 +32,7 @@ _LOSS_METADATA_BY_NAME = {
     "TverskyLoss": LossMetadata("TverskyLoss"),
     "BCEWithLogitsLoss": LossMetadata("BCEWithLogitsLoss"),
     "CrossEntropyLoss": LossMetadata("CrossEntropyLoss", target_kind="class_index"),
+    "LogitCrossEntropyLoss": LossMetadata("LogitCrossEntropyLoss"),
     "MSELoss": LossMetadata("MSELoss"),
     "L1Loss": LossMetadata("L1Loss"),
     # Custom supervised losses
@@ -77,8 +78,9 @@ _LOSS_METADATA_BY_NAME = {
     "NonOverlapRegularization": LossMetadata(
         "NonOverlapRegularization", call_kind="pred_only", target_kind="none"
     ),
-    # Class name alias (CrossEntropyLossWrapper -> same metadata as CrossEntropyLoss)
+    # Class name aliases
     "CrossEntropyLossWrapper": LossMetadata("CrossEntropyLoss", target_kind="class_index"),
+    "_StableDiceCELoss": LossMetadata("DiceCELoss"),
 }
 
 
@@ -91,7 +93,7 @@ def get_loss_metadata(loss_name: str) -> LossMetadata:
 
 def attach_loss_metadata(loss_fn: nn.Module, loss_name: str) -> nn.Module:
     """Attach registered loss metadata to a module instance for downstream dispatch."""
-    setattr(loss_fn, "_connectomics_loss_metadata", get_loss_metadata(loss_name))
+    loss_fn._connectomics_loss_metadata = get_loss_metadata(loss_name)
     return loss_fn
 
 

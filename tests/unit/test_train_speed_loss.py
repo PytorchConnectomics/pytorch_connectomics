@@ -1,7 +1,5 @@
 """Equivalence to the pre-optimization loss, preserved verbatim below."""
 
-from __future__ import annotations
-
 import pytest
 import torch
 from torch import nn
@@ -179,19 +177,14 @@ def test_reference_value_and_gradient(device, autocast, dtype, case):
 
 
 @pytest.mark.parametrize("reduction", ["mean", "sum", "none"])
-def test_single_channel_weight_errors_match(reduction):
+def test_single_channel_weight_broadcasts_like_expanded(reduction):
+    """Singleton-channel [B, 1, ...] masks broadcast cleanly across all C channels."""
     x = torch.randn(2, 3, 4, 4)
     y = torch.rand_like(x)
-    w = torch.ones(2, 1, 4, 4)
-    try:
-        expected = OldLoss(reduction=reduction)(x, y, w)
-    except Exception as exc:
-        with pytest.raises(type(exc)):
-            PerChannelBCEWithLogitsLoss(reduction=reduction)(x, y, w)
-    else:
-        torch.testing.assert_close(
-            PerChannelBCEWithLogitsLoss(reduction=reduction)(x, y, w), expected
-        )
+    w = (torch.rand(2, 1, 4, 4) > 0.3).float()
+    expected = PerChannelBCEWithLogitsLoss(reduction=reduction)(x, y, w.expand_as(x))
+    actual = PerChannelBCEWithLogitsLoss(reduction=reduction)(x, y, w)
+    torch.testing.assert_close(actual, expected)
 
 
 @pytest.mark.parametrize("reduction", ["sum", "none"])

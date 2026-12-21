@@ -87,8 +87,25 @@ def test_invalid(tmp_path, kwargs, error):
 
 
 @pytest.mark.skipif(not process_parallel_available(), reason="Processes unavailable")
+def test_process_reader(tmp_path):
+    data = np.random.default_rng(0).choice(
+        np.array([0.659, 0.66, 0.661, 0, 1], np.float16), (3, 18, 8, 6)
+    )
+    path = tmp_path / "a.h5"
+    buf = tmp_path / "buf"
+    buf.mkdir()
+    write(path, data)
+    kwargs = {"channels": [2, 0, 1], "bbox": (3, 17, 2, 7, 1, 5)}
+    actual = read(path, 0.66, num_workers=3, buffer_dir=str(buf), **kwargs)
+    np.testing.assert_array_equal(actual, read(path, 0.66, num_workers=1, **kwargs))
+    hard = read(path, 0.66, num_workers=3, buffer_dir=str(buf))
+    np.testing.assert_array_equal(hard, data > 0.66)
+    assert not list(buf.iterdir())
+
+
+@pytest.mark.skipif(not process_parallel_available(), reason="Processes unavailable")
 def test_process_reader_and_decode(tmp_path):
-    pytest.importorskip("numba")  # affinity_cc_slab needs numba, an optional dependency
+    pytest.importorskip("numba")
     from connectomics.decoding.decoders.affinity_cc_slab import (
         connected_components_affinity_3d_slab,
     )
@@ -101,9 +118,6 @@ def test_process_reader_and_decode(tmp_path):
     buf = tmp_path / "buf"
     buf.mkdir()
     write(path, data)
-    kwargs = {"channels": [2, 0, 1], "bbox": (3, 17, 2, 7, 1, 5)}
-    actual = read(path, 0.66, num_workers=3, buffer_dir=str(buf), **kwargs)
-    np.testing.assert_array_equal(actual, read(path, 0.66, num_workers=1, **kwargs))
     hard = read(path, 0.66, num_workers=3, buffer_dir=str(buf))
     actual = connected_components_affinity_3d_slab(hard, num_workers=2, parallel="threads")
     from tests.unit.test_affinity_cc_slab import assert_partition_equal, numba_reference

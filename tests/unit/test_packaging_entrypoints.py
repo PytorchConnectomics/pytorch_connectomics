@@ -1,6 +1,6 @@
 """Contracts for source and installed command-line entry points."""
 
-from importlib.resources import as_file, files
+from importlib.resources import files
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -9,7 +9,7 @@ from connectomics.runtime.dispatch import prepare_cli_args
 
 
 def test_demo_tutorial_matches_packaged_resource():
-    resource = files("connectomics.config").joinpath("demo/minimal.yaml")
+    resource = files("connectomics.config").joinpath("minimal_demo.yaml")
     tutorial = Path(__file__).resolve().parents[2] / "tutorials" / "minimal.yaml"
     assert resource.read_bytes() == tutorial.read_bytes()
 
@@ -17,21 +17,24 @@ def test_demo_tutorial_matches_packaged_resource():
 def test_demo_uses_packaged_config_from_unrelated_directory(monkeypatch, tmp_path):
     monkeypatch.chdir(tmp_path)
     args = SimpleNamespace(demo=True, config=None, fast_dev_run=0, mode="test")
-    resource = files("connectomics.config").joinpath("demo/minimal.yaml")
-    with as_file(resource) as config_path:
-        prepare_cli_args(args, config_path)
-        assert Path(args.config).read_bytes() == resource.read_bytes()
+    resource = files("connectomics.config").joinpath("minimal_demo.yaml")
+    prepare_cli_args(args)
+    assert args.config == "pkg://connectomics/config/minimal_demo.yaml"
+    assert resource.is_file()
     assert args.mode == "train"
     assert args.fast_dev_run == 1
 
 
 def test_cli_dispatches_packaged_cpu_demo(monkeypatch, tmp_path):
     from connectomics import cli
+    from connectomics.runtime import dispatch
 
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr("sys.argv", ["pytc", "--demo"])
     dispatched = []
-    monkeypatch.setattr(cli, "dispatch_runtime", lambda args, cfg: dispatched.append((args, cfg)))
+    monkeypatch.setattr(
+        dispatch, "dispatch_runtime", lambda args, cfg: dispatched.append((args, cfg))
+    )
     cli.main()
     args, cfg = dispatched.pop()
     assert args.fast_dev_run == 1

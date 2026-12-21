@@ -4,6 +4,7 @@ import pytest
 from connectomics.data.augmentation.augment_ops import smart_normalize
 from connectomics.data.normalization import (
     alignment_attrs,
+    codes_to_u16,
     decode_aligned,
     display_from_codes,
     encode_aligned,
@@ -11,14 +12,11 @@ from connectomics.data.normalization import (
     fit_alignment,
     flat_field_image,
     neuroglancer_shader,
-    to_aligned,
-)
-from connectomics.data.normalization import (
-    codes_to_u16,
     quantization_report,
     require_codec,
+    to_aligned,
 )
-from connectomics.data.normalization.codec import CODEC_R_MAX, codec_attrs
+from connectomics.data.normalization.codec import CODEC_R_MAX, codec_attrs, decode_model_input
 
 
 def _shot_noise_volume(rng, gain=6.0, offset=140.0, shape=(4, 256, 256), vignette=2.0):
@@ -145,6 +143,10 @@ def test_alignment_attrs_are_json_ready_and_self_describing():
     json.dumps(attrs)
     assert attrs["intensity_mode"] == "aligned"
     assert attrs["codec"] == "sqrt_aligned_u8_v1"
+    assert attrs["preprocessing_version"] == "aligned_u8_v1"
+    assert attrs["model_input_normalize"] == "aligned-u8"
+    assert attrs["model_input_range"] == [0.0, 1.0]
+    assert attrs["model_input_divisor"] == 32.0
     assert attrs["flat_field_model"] == "exp_quadratic_yx"
     assert len(attrs["flat_field_coefficients"]) == 6
 
@@ -154,9 +156,84 @@ def test_smart_normalize_aligned_u8_decodes_without_patch_statistics():
 
     decoded = smart_normalize(codes, "aligned-u8")
 
-    np.testing.assert_allclose(decoded, decode_aligned(codes))
+    np.testing.assert_allclose(decoded, decode_aligned(codes) / 32.0)
     # Same codes in a different patch decode identically: no per-patch rescaling.
     np.testing.assert_allclose(smart_normalize(codes[:, :2], "aligned-u8"), decoded[:, :2])
+
+
+def test_v1_model_input_preserves_every_stored_code_in_fixed_unit_range():
+    codes = np.arange(256, dtype=np.uint8)
+
+    model_input = decode_model_input(codes)
+
+    assert model_input.dtype == np.float32
+    assert model_input[0] == 0.0 and model_input[-1] == 1.0
+    assert np.all(np.diff(model_input) > 0.0)
+    np.testing.assert_array_equal(encode_aligned(model_input * 32.0), codes)
+    # The model sees reconstructed linear intensity, not normalized compressed codes.
+    assert model_input[30] == pytest.approx(0.0306409, abs=1e-6)
+    assert model_input[30] != pytest.approx(30.0 / 255.0)
+
+
+def test_v1_config_keeps_fixed_input_and_disables_generic_intensity_augmentation(tmp_path):
+    from pathlib import Path
+
+    from connectomics.config import load_config, resolve_default_profiles
+
+    root = Path(__file__).parents[2]
+    task_base = root / "tutorials/banis.yaml"
+    config = tmp_path / "train.yaml"
+    config.write_text(f"""_base_: {task_base}
+default:
+  data:
+    image_transform:
+      normalize: aligned-u8
+      clip_percentile_low: 0.0
+      clip_percentile_high: 1.0
+    augmentation:
+      profile: aug_em_neuron
+      intensity:
+        enabled: false
+""")
+
+    # This task uses default.data normalization and the aug_em_neuron profile.
+    # Check runtime stage resolution, where root data settings would lose to it.
+    for mode in ("train", "test"):
+        cfg = resolve_default_profiles(load_config(config), mode=mode)
+
+        assert cfg.data.image_transform.normalize == "aligned-u8"
+        assert cfg.data.image_transform.clip_percentile_low == 0.0
+        assert cfg.data.image_transform.clip_percentile_high == 1.0
+        assert not cfg.data.nnunet_preprocessing.enabled
+        assert not cfg.data.augmentation.intensity.enabled
+        # Explicit intensity settings override that profile without erasing it.
+        assert cfg.data.augmentation.flip.enabled
+        assert cfg.data.augmentation.rotate.enabled
+        assert cfg.data.augmentation.elastic.enabled
+
+
+def test_codec_public_api_snapshot():
+    from connectomics.data.normalization import codec
+
+    assert set(codec.__all__) == {
+        "CODEC_NAME",
+        "CODEC_KNEE",
+        "CODEC_R_MIN",
+        "CODEC_R_MAX",
+        "U16_SCALE",
+        "encode_aligned",
+        "decode_aligned",
+        "decode_model_input",
+        "codes_to_u16",
+        "require_codec",
+        "quantization_report",
+        "codec_attrs",
+        "CODEC_LEVELS",
+        "U10_CODEC_NAME",
+        "U10_LEVELS",
+        "ALIGNED_NORMALIZE_LEVELS",
+        "codec_levels",
+    }
 
 
 def test_v1_clips_negative_aligned_values_to_code_zero():
@@ -202,7 +279,7 @@ def test_require_codec_rejects_unknown_versions():
 
 
 def test_aligned_u8_rejects_percentile_clipping():
-    from connectomics.data.augmentation.transforms import SmartNormalizeIntensityd
+    from connectomics.data.augmentation.intensity import SmartNormalizeIntensityd
 
     codes = np.array([[0, 30, 255]], dtype=np.uint8)
     with pytest.raises(ValueError, match="clip_percentile"):

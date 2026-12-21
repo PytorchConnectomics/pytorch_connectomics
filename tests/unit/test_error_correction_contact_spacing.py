@@ -3,8 +3,8 @@
 import numpy as np
 import pytest
 
-from connectomics.decoding.error_correction.affinity import restore_sigmoid
-from connectomics.decoding.error_correction.contacts import consolidate_rows, face_rows
+from connectomics.error_correction.affinity import restore_sigmoid
+from connectomics.error_correction.contacts import consolidate_rows, face_rows
 
 
 @pytest.mark.parametrize("axis", range(3))

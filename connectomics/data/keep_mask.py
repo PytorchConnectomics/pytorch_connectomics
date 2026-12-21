@@ -11,10 +11,9 @@ import json
 import math
 import sys
 import time
-from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Any
+from typing import Any, Mapping
 
 import h5py
 import numpy as np
@@ -431,19 +430,4 @@ def cli_main(argv: list[str] | None = None) -> int:
     build(
         spec, stage=args.stage, shard_id=args.shard_id, num_shards=args.num_shards, init=args.init
     )
-    return 0
-
-
-def moritz_main(argv: list[str] | None = None) -> int:
-    """Keep the existing Moritz --bv/--out invocation over the shared implementation."""
-    spec = _load_spec(
-        Path(__file__).resolve().parents[2] / "tutorials/neuron_moritz_l4/params.yaml"
-    )
-    source = spec.sources[0]
-    assert isinstance(source, MaskSource)
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--bv", type=Path, default=source.path)
-    ap.add_argument("--out", type=Path, default=spec.out)
-    args = ap.parse_args(argv)
-    build(replace(spec, out=args.out, sources=[replace(source, path=args.bv)]))
     return 0

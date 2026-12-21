@@ -1,7 +1,7 @@
 """Smoke tests for the in-house EagerSlidingWindowEngine."""
+
 from __future__ import annotations
 
-import pytest
 import torch
 
 from connectomics.config import Config
@@ -17,8 +17,8 @@ def test_keep_input_on_cpu_uses_mps_for_sliding_window_batches(monkeypatch):
     from connectomics.inference.window import _resolve_sliding_window_runtime
 
     cfg = Config()
-    cfg.inference.sliding_window.keep_input_on_cpu = True
-    cfg.inference.sliding_window.sw_device = None
+    cfg.inference.window.keep_input_on_cpu = True
+    cfg.inference.window.sw_device = None
     monkeypatch.setattr(
         "connectomics.inference.window.resolve_accelerator_type",
         lambda _requested: "mps",
@@ -173,7 +173,7 @@ def test_distributed_window_sharding_blocked_for_eager_data():
     False when the data path is not lazy, regardless of
     ``distributed_sharding``."""
     cfg = Config()
-    cfg.inference.sliding_window.distributed_sharding = True
+    cfg.inference.window.distributed_sharding = True
     # eager data path: neither use_lazy_zarr nor use_lazy_h5 set.
 
     # Provide a stub model + forward; manager only inspects cfg here.

@@ -130,7 +130,7 @@ class MeanLoss(nn.Module):
         """Compute the internal term of the loss."""
         assert len(vecs) == len(means) == len(weights)
 
-        def zero():
+        def zero() -> torch.Tensor:
             return torch.zeros(
                 1, dtype=means[0].dtype if means else torch.float64, device=device
             ).squeeze()
@@ -152,7 +152,7 @@ class MeanLoss(nn.Module):
         """Compute the external term of the loss."""
         assert len(means) == len(weights)
 
-        def zero():
+        def zero() -> torch.Tensor:
             return torch.zeros(
                 1, dtype=means[0].dtype if means else torch.float64, device=device
             ).squeeze()
@@ -172,7 +172,7 @@ class MeanLoss(nn.Module):
     def compute_loss_nrm(self, means: list[torch.Tensor], device: torch.device) -> torch.Tensor:
         """Compute the regularization term of the loss."""
 
-        def zero():
+        def zero() -> torch.Tensor:
             return torch.zeros(
                 1, dtype=means[0].dtype if means else torch.float64, device=device
             ).squeeze()
@@ -500,6 +500,32 @@ def test_cuda_mixed_precision():
             assert scaler.get_scale() >= scale
 
 
+def _build_embed12_config():
+    cfg = resolve_default_profiles(
+        load_config(Path(__file__).parents[2] / "tutorials/neuron_nisb/base_banis+.yaml")
+    )
+    cfg.model.out_channels = 18
+    cfg.model.loss.losses = [
+        {
+            "function": "PerChannelBCEWithLogitsLoss",
+            "weight": 1.0,
+            "pred_slice": "0:6",
+            "target_slice": "0:6",
+            "kwargs": {"auto_pos_weight": True, "max_pos_weight": 10.0},
+        },
+        {
+            "function": "EmbeddingMeanLoss",
+            "weight": 0.3,
+            "pred_slice": "6:18",
+            "target_slice": "0:3",
+            "kwargs": {"pair_checkpoint": True},
+        },
+    ]
+    cfg.data.label_transform.erosion = 0
+    cfg.data.label_transform.emit_gt_seg = True
+    return cfg
+
+
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required for memory stress")
 def test_cuda_memory_stress():
     # Planner sets this from code_v0's real-data probe before running GPU gates.
@@ -522,17 +548,13 @@ def test_cuda_memory_stress():
             f"N={n} pair_checkpoint={use_checkpoint} peak_above_input_bytes={peaks[use_checkpoint]}"
         )
         del pred
-    cfg = resolve_default_profiles(
-        load_config(Path(__file__).parents[2] / "tests/fixtures/embedding.yaml")
-    )
+    cfg = _build_embed12_config()
     configured = cfg.model.loss.losses[1]["kwargs"].get("pair_checkpoint", False)
     assert peaks[configured] < 1.5e9, "Training pair_checkpoint must satisfy the memory gate"
 
 
 def test_orchestrator_embedding_routing():
-    cfg = resolve_default_profiles(
-        load_config(Path(__file__).parents[2] / "tests/fixtures/embedding.yaml")
-    )
+    cfg = _build_embed12_config()
     terms = cfg.model.loss.losses
     losses = nn.ModuleList([create_loss(term["function"], **term["kwargs"]) for term in terms])
     captured = {}

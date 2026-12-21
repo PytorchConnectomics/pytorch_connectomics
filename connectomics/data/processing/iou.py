@@ -60,8 +60,7 @@ def seg_to_iou(
     """
     if seg0.shape != seg1.shape:
         raise ValueError(
-            f"seg0 and seg1 must have the same shape, "
-            f"got {seg0.shape} and {seg1.shape}"
+            f"seg0 and seg1 must have the same shape, got {seg0.shape} and {seg1.shape}"
         )
 
     # Prepare seg0 info: uid0, bb0 (with counts)
@@ -91,7 +90,7 @@ def seg_to_iou(
     # Build uid1 -> count lookup
     uc1_map = dict(zip(uid1.tolist(), uc1.tolist()))
 
-    out = np.zeros((len(uid0), 5), dtype=np.int64)
+    out: np.ndarray = np.zeros((len(uid0), 5), dtype=np.int64)
     out[:, 0] = uid0
     out[:, 2] = uc0
 
@@ -162,7 +161,8 @@ def segs_to_iou(
 
         if bb1 is not None and bb0 is not None:
             iou = seg_to_iou(
-                seg0, seg1,
+                seg0,
+                seg1,
                 bb0=bb0,
                 uid1=bb1[:, 0],
                 uc1=bb1[:, -1],

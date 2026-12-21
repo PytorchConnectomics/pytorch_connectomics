@@ -26,6 +26,45 @@ def _resolve_resume_run_directory(resume_checkpoint_path: str) -> Path:
     return checkpoint_path.parent
 
 
+def _resolve_global_rank() -> int:
+    """Resolve global process rank across single-process, Lightning, torchrun, and Slurm.
+
+    ``LOCAL_RANK`` outranks ``SLURM_PROCID``: under ``sbatch`` + plain ``python``, Lightning's
+    subprocess launcher re-execs the script with only ``LOCAL_RANK`` set while every child
+    inherits the batch step's ``SLURM_PROCID=0``.
+    """
+    import os
+
+    for env_key in ("RANK", "LOCAL_RANK", "SLURM_PROCID", "OMPI_COMM_WORLD_RANK"):
+        raw = os.environ.get(env_key)
+        if raw is not None and raw != "":
+            try:
+                return int(raw)
+            except ValueError:
+                continue
+    return 0
+
+
+def _timestamp_file(output_base: Path) -> Path:
+    """Rank-0 -> other-ranks handoff file, scoped to this launch.
+
+    The scope keeps a file left behind by a killed run from being read by the next
+    launch's non-zero ranks before rank 0 replaces it. Slurm job/step ids are shared by
+    all ranks; under bare ``torchrun`` (``RANK`` set) all ranks share the agent's PID as
+    parent. Lightning's own launcher spawns children only after rank 0 has written.
+    """
+    import os
+
+    job = os.environ.get("SLURM_JOB_ID")
+    if job:
+        scope = f".{job}.{os.environ.get('SLURM_STEP_ID', '')}"
+    elif os.environ.get("RANK"):
+        scope = f".ppid{os.getppid()}"
+    else:
+        scope = ""
+    return output_base / f".latest_timestamp{scope}"
+
+
 def setup_run_directory(
     mode: str,
     cfg,
@@ -38,8 +77,10 @@ def setup_run_directory(
         ``<output_base>/<start_timestamp>/checkpoints/``
     where ``<output_base>`` is the value of the top-level
     ``cfg.save_path`` (the user-facing field is the base, never the
-    leaf). DDP subprocess coordination uses
-    ``<output_base>/.latest_timestamp``.
+    leaf). Multi-process coordination uses global rank 0 (works across
+    single-process, Lightning spawn, ``torchrun``, and multi-node ``srun``),
+    which publishes the run name atomically in a launch-scoped
+    ``<output_base>/.latest_timestamp*`` file (see ``_timestamp_file``).
 
     Test/tune-mode rule: the caller (``checkpoint_dispatch``) already
     resolved the per-checkpoint output directory and passes it here as
@@ -67,13 +108,12 @@ def setup_run_directory(
             resume_run_dir = _resolve_resume_run_directory(resume_checkpoint_path)
             output_base = resume_run_dir.parent
 
-        # Check if this is a DDP re-launch (LOCAL_RANK is set by PyTorch Lightning)
-        is_ddp_subprocess = "LOCAL_RANK" in os.environ
-        local_rank = int(os.environ.get("LOCAL_RANK", 0))
-        timestamp_file = output_base / ".latest_timestamp"
+        global_rank = _resolve_global_rank()
+        is_primary_rank = global_rank == 0
+        timestamp_file = _timestamp_file(output_base)
 
-        if not is_ddp_subprocess:
-            # First invocation (main process) - create new timestamp unless resuming in place.
+        if is_primary_rank:
+            # Global rank 0 (or single-process run) creates/reuses run_dir and publishes it.
             if resume_run_dir is not None:
                 run_dir = resume_run_dir
                 logger.info(f"Resuming into existing run directory: {run_dir}")
@@ -92,29 +132,30 @@ def setup_run_directory(
             save_config(cfg, config_save_path)
             logger.info(f"Config saved to: {config_save_path}")
 
-            # Save timestamp for DDP subprocesses to read
-            output_base.mkdir(parents=True, exist_ok=True)
-            timestamp_file.write_text(run_dir.name)
+            # Publish timestamp atomically for non-zero DDP ranks to read.
+            tmp_timestamp_file = output_base / f".latest_timestamp.tmp.{os.getpid()}"
+            tmp_timestamp_file.write_text(run_dir.name)
+            os.replace(tmp_timestamp_file, timestamp_file)
         else:
-            # DDP subprocess - read existing timestamp
+            # Non-zero DDP rank waiting for global rank 0's atomic timestamp file.
             import time
 
-            max_wait = 30  # Maximum 30 seconds
-            waited = 0.0
-            while not timestamp_file.exists() and waited < max_wait:
-                time.sleep(0.1)
-                waited += 0.1
-
-            if timestamp_file.exists():
-                timestamp = timestamp_file.read_text().strip()
-                run_dir = output_base / timestamp
-                checkpoint_path = run_dir / CHECKPOINT_LEAF
-                cfg.save_path = str(checkpoint_path)
-                logger.info(f"[DDP Rank {local_rank}] Using run directory: {run_dir}")
-            else:
+            deadline = time.monotonic() + 30.0
+            timestamp = ""
+            while time.monotonic() < deadline:
+                if timestamp_file.exists():
+                    timestamp = timestamp_file.read_text().strip()
+                    if timestamp:
+                        break
+                time.sleep(0.05)
+            if not timestamp:
                 raise RuntimeError(
-                    f"DDP subprocess (LOCAL_RANK={local_rank}) timed out waiting for timestamp file"
+                    f"DDP rank {global_rank} timed out waiting for timestamp file "
+                    f"({timestamp_file})"
                 )
+            run_dir = output_base / timestamp
+            cfg.save_path = str(run_dir / CHECKPOINT_LEAF)
+            logger.info(f"[DDP Rank {global_rank}] Using run directory: {run_dir}")
     elif mode in ["tune", "tune-test"]:
         # For tune modes, create the directory for Optuna outputs
         run_dir = Path(save_path)
@@ -136,16 +177,13 @@ def setup_run_directory(
 def cleanup_run_directory(output_base: Path):
     """
     Clean up timestamp file after training completes.
-    Only runs in main process (not DDP subprocesses).
+    Only runs on global rank 0.
 
     Args:
         output_base: Base output directory containing timestamp file
     """
-    import os
-
-    is_ddp_subprocess = "LOCAL_RANK" in os.environ
-    if not is_ddp_subprocess:
-        timestamp_file = output_base / ".latest_timestamp"
+    if _resolve_global_rank() == 0:
+        timestamp_file = _timestamp_file(output_base)
         if timestamp_file.exists():
             try:
                 timestamp_file.unlink()
@@ -162,15 +200,15 @@ def modify_checkpoint_state(
     reset_early_stopping: bool = False,
 ) -> Optional[str]:
     """
-    Modify checkpoint state for training resumption with selective resets.
+    Modify checkpoint state for training resumption with selective resets (Lightning 2.x).
 
     Args:
         checkpoint_path: Path to checkpoint file to modify (None if no checkpoint)
         run_dir: Run directory for saving modified checkpoint
         reset_optimizer: If True, reset optimizer state
         reset_scheduler: If True, reset scheduler state
-        reset_epoch: If True, reset epoch counter
-        reset_early_stopping: If True, reset early stopping patience
+        reset_epoch: If True, reset epoch and global step counters (including Lightning 2.x loops)
+        reset_early_stopping: If True, reset early stopping patience and best_score sentinel
 
     Returns:
         Path to modified checkpoint file, or original path if no modifications needed
@@ -198,28 +236,64 @@ def modify_checkpoint_state(
     # checkpoints with custom configs)
     checkpoint = torch.load(checkpoint_path, map_location="cpu", weights_only=False)
 
-    # Reset optimizer state
-    if reset_optimizer and "optimizer_states" in checkpoint:
-        del checkpoint["optimizer_states"]
+    # Reset optimizer state: Lightning 2.x Strategy.load_optimizer_state_dict indexes
+    # checkpoint["optimizer_states"] and zips it with self.optimizers; an empty list
+    # skips restoring optimizer states without raising KeyError.
+    if reset_optimizer:
+        checkpoint["optimizer_states"] = []
 
-    # Reset scheduler state
-    if reset_scheduler and "lr_schedulers" in checkpoint:
-        del checkpoint["lr_schedulers"]
+    # Reset scheduler state: Lightning 2.x restore_lr_schedulers indexes
+    # checkpoint["lr_schedulers"] and zips it with lr_scheduler_configs.
+    # Also restore each optimizer param group's lr from initial_lr so a
+    # preserved optimizer does not keep the previously decayed learning rate.
+    if reset_scheduler:
+        checkpoint["lr_schedulers"] = []
+        for opt_state in checkpoint.get("optimizer_states", []):
+            if not isinstance(opt_state, dict):
+                continue
+            for group in opt_state.get("param_groups", []):
+                if isinstance(group, dict) and "initial_lr" in group:
+                    group["lr"] = group["initial_lr"]
+        loops = checkpoint.get("loops")
+        if isinstance(loops, dict) and isinstance(loops.get("fit_loop"), dict):
+            sched_prog = loops["fit_loop"].get("epoch_loop.scheduler_progress")
+            if isinstance(sched_prog, dict):
+                for bucket in sched_prog.values():
+                    if isinstance(bucket, dict):
+                        for k in list(bucket.keys()):
+                            bucket[k] = 0
 
-    # Reset epoch counter
+    # Reset epoch & global step counters: Lightning 2.x restores progress from
+    # checkpoint["loops"]["fit_loop"] when present, so drop loops state as well.
     if reset_epoch:
-        if "epoch" in checkpoint:
-            checkpoint["epoch"] = 0
-        if "global_step" in checkpoint:
-            checkpoint["global_step"] = 0
+        checkpoint["epoch"] = 0
+        checkpoint["global_step"] = 0
+        checkpoint.pop("loops", None)
 
-    # Reset early stopping state
+    # Reset early stopping state using valid numeric inf/-inf sentinel tensors
+    # (EarlyStopping.load_state_dict expects a numeric tensor, never None).
     if reset_early_stopping and "callbacks" in checkpoint:
-        for callback_state in checkpoint["callbacks"].values():
-            if "wait_count" in callback_state:
-                callback_state["wait_count"] = 0
-            if "best_score" in callback_state:
-                callback_state["best_score"] = None
+        for cb_key, callback_state in checkpoint["callbacks"].items():
+            if not isinstance(callback_state, dict):
+                continue
+            key_str = str(cb_key)
+            if (
+                "wait_count" in callback_state
+                or "best_score" in callback_state
+                or "EarlyStopping" in key_str
+            ):
+                if "wait_count" in callback_state:
+                    callback_state["wait_count"] = 0
+                if "stopped_epoch" in callback_state:
+                    callback_state["stopped_epoch"] = 0
+                if "stopping_reason" in callback_state:
+                    callback_state["stopping_reason"] = 0
+                if "stopping_reason_message" in callback_state:
+                    callback_state["stopping_reason_message"] = None
+                if "best_score" in callback_state:
+                    is_max = "'mode': 'max'" in key_str or '"mode": "max"' in key_str
+                    sentinel = float("-inf") if is_max else float("inf")
+                    callback_state["best_score"] = torch.tensor(sentinel)
 
     # Save modified checkpoint to temporary file
     temp_ckpt_path = run_dir / "temp_modified_checkpoint.ckpt"

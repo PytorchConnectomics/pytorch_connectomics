@@ -142,7 +142,7 @@ def decode_mutex_watershed(
 
     # affogato expects float32 affinities where, after inversion, HIGH = merge
     # for attractive edges and HIGH = split for repulsive edges.
-    affs = predictions.astype(np.float32, copy=True)
+    affs: np.ndarray = predictions.astype(np.float32, copy=True)
     if invert_attractive:
         affs[:num_attractive] = 1.0 - affs[:num_attractive]
     if invert_repulsive:
@@ -150,7 +150,7 @@ def decode_mutex_watershed(
 
     mws_kwargs: dict[str, Any] = {}
     if strides is not None:
-        mws_kwargs["strides"] = list(int(s) for s in strides)
+        mws_kwargs["strides"] = [int(s) for s in strides]
         mws_kwargs["randomize_strides"] = bool(randomize_strides)
     if mask is not None:
         mws_kwargs["mask"] = np.asarray(mask, dtype=bool)

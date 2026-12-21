@@ -4,9 +4,10 @@ Quantization functions for PyTorch Connectomics processing.
 
 from __future__ import annotations
 
+import sys
+
 import numpy as np
 import scipy
-import torch
 
 
 def energy_quantize(energy, levels=10):
@@ -33,17 +34,22 @@ def decode_quantize(output, mode="max", levels=None):
         mode: 'max' (argmax) or 'mean' (weighted average).
         levels: Number of quantization levels. If None, inferred from channel dimension.
     """
-    if not isinstance(output, (torch.Tensor, np.ndarray)):
+    # A tensor can only arrive if torch is already imported; numpy callers stay torch-free.
+    torch = sys.modules.get("torch")
+    is_tensor = torch is not None and isinstance(output, torch.Tensor)
+    if not is_tensor and not isinstance(output, np.ndarray):
         raise TypeError(f"Expected torch.Tensor or np.ndarray, got {type(output)}")
     if mode not in ("max", "mean"):
         raise ValueError(f"mode must be 'max' or 'mean', got {mode!r}")
-    if isinstance(output, torch.Tensor):
+    if is_tensor:
         return _decode_quant_torch(output, mode, levels)
     else:
         return _decode_quant_numpy(output, mode, levels)
 
 
 def _decode_quant_torch(output, mode="max", levels=None):
+    import torch
+
     # output: torch tensor of size (B, C, *)
     num_channels = output.size()[1]
     if levels is None:

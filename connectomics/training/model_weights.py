@@ -19,6 +19,9 @@ def load_external_weights(model: nn.Module, cfg) -> nn.Module:
     - PyTorch Lightning checkpoints (state_dict under 'state_dict')
     - Raw PyTorch checkpoints (direct state_dict)
     - Checkpoints with 'model_state_dict'
+
+    Raises unless every model key and every checkpoint key is matched; set
+    ``model.external_weights_strict: false`` to load a partial match with warnings.
     """
     weights_path = getattr(cfg.model, "external_weights_path", None)
     if not weights_path:
@@ -51,9 +54,19 @@ def load_external_weights(model: nn.Module, cfg) -> nn.Module:
                 stripped_count += 1
             else:
                 stripped_state_dict[key] = value
-        state_dict = stripped_state_dict
         if stripped_count > 0:
-            logger.info('Stripped "%s" prefix from %d keys', key_prefix, stripped_count)
+            # The prefix selects the network inside the checkpoint; keys without it
+            # (loss buffers, loss-weighter parameters) belong to other modules.
+            outside = [key for key in state_dict if not key.startswith(key_prefix)]
+            for key in outside:
+                del stripped_state_dict[key]
+            logger.info(
+                'Stripped "%s" prefix from %d keys; ignored %d keys outside it',
+                key_prefix,
+                stripped_count,
+                len(outside),
+            )
+        state_dict = stripped_state_dict
 
     if any(k.startswith("_orig_mod.") for k in state_dict.keys()):
         compile_stripped_state_dict = {}
@@ -75,7 +88,24 @@ def load_external_weights(model: nn.Module, cfg) -> nn.Module:
     if target_module is not model:
         logger.info("Loading into wrapped model: %s", target_module.__class__.__name__)
 
+    if not set(state_dict) & set(target_module.state_dict()):
+        raise ValueError(
+            f"No key in {weights_path} matches the model after stripping prefix "
+            f"{key_prefix!r}: nothing would be loaded. Checkpoint keys look like "
+            f"{next(iter(state_dict), None)!r}, model keys like "
+            f"{next(iter(target_module.state_dict()), None)!r}; "
+            "set model.external_weights_key_prefix accordingly."
+        )
     missing_keys, unexpected_keys = target_module.load_state_dict(state_dict, strict=False)
+
+    if cfg.model.external_weights_strict and (missing_keys or unexpected_keys):
+        raise ValueError(
+            f"{weights_path} does not match the model after stripping prefix {key_prefix!r}: "
+            f"{len(missing_keys)} missing model keys (first: {missing_keys[:5]}), "
+            f"{len(unexpected_keys)} unexpected checkpoint keys (first: {unexpected_keys[:5]}). "
+            "The missing layers would keep their random initialization. For an intentional "
+            "partial load (transfer learning), set model.external_weights_strict: false."
+        )
 
     if missing_keys:
         logger.warning("%d missing keys", len(missing_keys))

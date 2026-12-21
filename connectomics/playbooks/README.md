@@ -7,9 +7,9 @@ The scripts are entry points; adding a cube dataset needs no Python.
 | `params.pipeline` | Sequence |
 |---|---|
 | `cube` | mask → smoke → abiss → guard → score |
-| `cube_from_scratch` | fetch → em → tissue → keep → train → infer → abiss → ec |
+| `cube_from_scratch` | fetch → em → tissue → keep → train → infer → abiss → ec → eval |
 
-Moritz L4 selects `cube`. j0126 selects `cube_from_scratch`, retaining its published
+The public j0126 tutorial selects `cube_from_scratch`, retaining its published
 FFN mask geometry, optional download/training steps, shard sentinels, and existing
 commands. The old driver and mask-builder invocation paths remain available.
 
@@ -31,6 +31,7 @@ params:
     # Already in ABISS's precomputed affinity convention: channels x,y,z and
     # edges v -> v-1. Converting another convention is a separate data step.
     affinity_precomputed: ${params.paths.dataset_root}/affinity
+    scorer: /path/to/score.py
     gt_skeletons: ${params.paths.dataset_root}/manual-neuron-reconstructions
     keep_mask: ${params.paths.dataset_root}/keep_mask.h5
     masks:
@@ -102,11 +103,10 @@ logical chunk size and thresholds. Generation happens during execution, so the
 new tutorial still has only two input YAMLs. Review the pre-flight extent against
 the documented frame and mask coverage before running the whole volume.
 
-The guard and score steps come with `cube`. Scoring expects `.nml` reconstructions
-with integer global voxel coordinates, and receives the supplied shape, origin,
-and full-precision resolution. It uses the existing
-`scripts/score_moritz_l4_nerl.py` entry point with explicit frame arguments for new
-datasets. This sequence does not provide a reader for other skeleton formats.
+For `cube`, supply a Python scorer for your skeleton format in `data.scorer`.
+It receives the segmentation path, `--skeletons`, `--out`, `--volume-shape-zyx`,
+`--global-origin-zyx` and `--resolution-xyz-nm`. The public `cube_from_scratch`
+recipe has its own evaluator.
 
 ```bash
 python scripts/run_playbook.py --params tutorials/neuron_example/params.yaml --check

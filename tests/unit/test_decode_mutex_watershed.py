@@ -67,9 +67,7 @@ def test_offset_channel_mismatch(monkeypatch):
 def test_num_attractive_bounds(monkeypatch):
     _install_fake(monkeypatch)
     with pytest.raises(ValueError, match="num_attractive"):
-        mws.decode_mutex_watershed(
-            np.zeros((6, 2, 4, 4), dtype=np.float32), num_attractive=6
-        )
+        mws.decode_mutex_watershed(np.zeros((6, 2, 4, 4), dtype=np.float32), num_attractive=6)
 
 
 def test_repulsive_channels_inverted_by_default(monkeypatch):

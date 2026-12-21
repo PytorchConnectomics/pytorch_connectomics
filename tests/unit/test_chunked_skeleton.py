@@ -14,7 +14,10 @@ import pytest
 
 kimimaro = pytest.importorskip("kimimaro")
 
-from connectomics.chunked import SkeletonVolumeConfig, SkeletonVolumeProcessor
+from connectomics.chunked import (  # noqa: E402 - after importorskip
+    SkeletonVolumeConfig,
+    SkeletonVolumeProcessor,
+)
 
 
 def _make_seg_with_cylinders(shape, n_inst=3, seed=0):
@@ -62,7 +65,7 @@ def test_skeleton_chunked_writes_uint32_volume_with_preserved_ids(tmp_path):
     assert out.shape == shape
 
     # Each cylinder should leave at least some skeleton voxels in the output.
-    unique_ids = set(int(v) for v in np.unique(out) if v != 0)
+    unique_ids = {int(v) for v in np.unique(out) if v != 0}
     assert unique_ids.issubset(set(range(1, n_inst + 1)))
     # At least 2 of the 3 cylinders should produce *some* skeleton; tiny
     # cylinders sometimes collapse under kimimaro's dust threshold.
@@ -108,11 +111,11 @@ def test_skeleton_chunked_resume_after_first_chunk(tmp_path):
 
     # Sanity: chunked output preserves the same set of IDs (modulo boundary
     # skeletons that dust-threshold may have removed in the 2-chunk case).
-    ref_ids = set(int(v) for v in np.unique(ref) if v != 0)
-    chunked_ids = set(int(v) for v in np.unique(chunked) if v != 0)
+    ref_ids = {int(v) for v in np.unique(ref) if v != 0}
+    chunked_ids = {int(v) for v in np.unique(chunked) if v != 0}
     assert chunked_ids.issubset(ref_ids) or ref_ids.issubset(chunked_ids)
 
-    # Re-run: nothing should change (manifest says all chunks done).
+    # Re-run: nothing should change (markers say all chunks done).
     SkeletonVolumeProcessor(cfg_chunked).run()
     with h5py.File(out_path, "r") as f:
         chunked2 = f["main"][...]

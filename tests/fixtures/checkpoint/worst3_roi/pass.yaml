@@ -1,0 +1,21 @@
+checkpoint_id: worst3_nucleus_anchor
+passes:
+  - pass_id: nucleus_anchor
+    operator: nucleus_anchor
+    segmentation:
+      uri: file:///path/to/seg
+    nuclei:
+      uri: /path/to/nuclei.h5
+      dataset: main
+    affinity:
+      uri: file:///path/to/affinity.h5.chunks
+      dataset: main
+    scope_zyx: [1260, 9324, 2772, 2520, 10584, 3780]
+    contact_scopes: tests/fixtures/checkpoint/contact_scopes.json
+    channel_indices: [0, 1, 2]
+    affinity_channel_axis: 0
+    affinity_convention: banis
+    sigmoid_restore: 0.2
+    pooling_factor: 4
+    nucleus_scale_zyx: [4, 8, 8]
+    max_read_bytes: 67108864

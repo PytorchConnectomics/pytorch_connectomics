@@ -8,10 +8,9 @@ are intentionally lightweight standalone scripts, but still need the same
 from __future__ import annotations
 
 import re
-from collections.abc import Mapping
 from copy import deepcopy
 from pathlib import Path
-from typing import Any
+from typing import Any, Mapping
 
 import yaml  # type: ignore[import-untyped]
 

@@ -25,7 +25,7 @@ links open ends by radius and is oracle-merge-negative.
 ===============================================================================
 CUE LADDER — what to trust when deciding "are these two pieces one neuron?"
 ===============================================================================
-Ordered MOST → LEAST robust. Measured on MIT-ExM DL288B (NERL base +
+Ordered MOST → LEAST robust. Measured on a reference volume (NERL base +
 oracle-merge om, merge_threshold=10); "om-safe" = the false-merge-free ceiling
 did not drop. Use a lower cue only to *veto*, never to *select*.
 
@@ -212,7 +212,7 @@ def complete_sections(
         relabel = relabel[relabel]
     if verbose:
         print(
-            f"  completion: absorbed {lateral_count} lateral + " f"{z_count} z-isolated fragments",
+            f"  completion: absorbed {lateral_count} lateral + {z_count} z-isolated fragments",
             flush=True,
         )
     return apply_lut(seg, relabel)
@@ -547,7 +547,7 @@ def completion_radius_link(
     ]
     if verbose:
         print(
-            f"  v4: {len(decent)} decent axons, " f"{len(open_ends)} open (non-border) ends",
+            f"  v4: {len(decent)} decent axons, {len(open_ends)} open (non-border) ends",
             flush=True,
         )
     proposals: dict[tuple[int, int], tuple[int, int, float]] = {}
@@ -600,7 +600,7 @@ def completion_radius_link(
         )
     parent: np.ndarray = np.arange(int(seg.max()) + 1, dtype=np.int64)
     merge_count = 0
-    for (label, direction), (
+    for (label, _direction), (
         partner,
         partner_direction,
         lateral,

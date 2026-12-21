@@ -8,12 +8,6 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
-# Both failures were reproduced at the run's base revision. Require the known
-# failure text so that unrelated import errors cannot hide behind this allowlist.
-BASE_HELP_FAILURES = {
-    "scripts/images_to_h5.py": "Usage: python scripts/images_to_h5.py",
-    "scripts/profile_dataloader.py": "FileNotFoundError: Config file not found:",
-}
 
 
 def _script_paths() -> list[str]:
@@ -66,7 +60,4 @@ def test_script_help(script: str) -> None:
         check=False,
     )
     output = result.stdout + result.stderr
-    if result.returncode != 0 and script in BASE_HELP_FAILURES:
-        assert result.returncode == 1 and BASE_HELP_FAILURES[script] in output, output
-    else:
-        assert result.returncode == 0, f"{script} --help exited {result.returncode}:\n{output}"
+    assert result.returncode == 0, f"{script} --help exited {result.returncode}:\n{output}"

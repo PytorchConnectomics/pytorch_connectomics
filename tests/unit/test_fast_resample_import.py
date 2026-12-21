@@ -31,7 +31,7 @@ sys.meta_path.insert(0, Broken())
         setup
         + """
 from connectomics.config.schema import AugmentationConfig
-from connectomics.data.augmentation.build import _build_augmentations
+from connectomics.data.augmentation.build_augmentations import _build_augmentations
 from monai.transforms import RandAffined, Resample
 cfg = AugmentationConfig()
 cfg.affine.enabled = True

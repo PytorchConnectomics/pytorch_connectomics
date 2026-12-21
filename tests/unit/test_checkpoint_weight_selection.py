@@ -11,7 +11,9 @@ from torch.utils.data import DataLoader
 
 from connectomics.config import Config, load_config, resolve_default_profiles, validate_config
 from connectomics.runtime.dispatch import _create_runtime_model, dispatch_runtime
-from connectomics.runtime.output_naming import (
+from connectomics.training.lightning.callbacks import EMAWeightsCallback
+from connectomics.training.lightning.model import ConnectomicsModule
+from connectomics.utils.output_naming import (
     final_prediction_output_tag,
     intermediate_decode_step_output_tag,
     intermediate_prediction_cache_suffix,
@@ -20,8 +22,6 @@ from connectomics.runtime.output_naming import (
     tuning_best_params_filename_candidates,
     tuning_study_db_filename,
 )
-from connectomics.training.lightning.callbacks import EMAWeightsCallback
-from connectomics.training.lightning.model import ConnectomicsModule
 
 
 class _CheckpointProbe(ConnectomicsModule):

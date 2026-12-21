@@ -1,0 +1,13 @@
+# Training-only variant of the 200k E2 control. Seed0 through seed4 have
+# the same nonzero segmentation box. In ZYX the half-open bounds are
+# [15, 1336), [32, 2968), [32, 2968). BANIS reads these stores as XYZ.
+_base_:
+- base_banis+.yaml
+
+experiment_name: nisb_base_banis+_cropped
+save_path: outputs/nisb_base_banis+_cropped
+
+train:
+  data:
+    train:
+      crop: [32, 2968, 32, 2968, 15, 1336]

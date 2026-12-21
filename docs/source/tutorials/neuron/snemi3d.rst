@@ -46,12 +46,10 @@ The pipeline pins the following setup for SNEMI3D:
 
 Each of these is encoded directly in
 ``tutorials/neuron_snemi/neuron_snemi.yaml``; do not change them in
-passing. Four sibling configs are provided for comparison:
+passing. Three other configs are available for comparison.
 
 - ``neuron_snemi_efficient.yaml`` — same recipe without deep supervision
   or gradient accumulation, on a 100 × 200-step schedule.
-- ``neuron_snemi_v1.yaml`` — the efficient variant with an explicit
-  AdamW ``lr=5e-4`` and stronger elastic / motion-blur augmentation.
 - ``neuron_snemi_sdt.yaml`` — 9-channel affinity plus a skeleton-aware
   signed distance transform.
 - ``neuron_snemi_sdt_multitask.yaml`` — the same target split across four

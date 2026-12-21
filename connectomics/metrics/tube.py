@@ -82,7 +82,7 @@ class TubeAnalysisConfig:
                 raise ValueError(f"{name} must be in [0, 1], got {fraction_value}")
         if self.bump_relative_excess < 0.0:
             raise ValueError(
-                "bump_relative_excess must be non-negative, " f"got {self.bump_relative_excess}"
+                f"bump_relative_excess must be non-negative, got {self.bump_relative_excess}"
             )
 
 
@@ -406,7 +406,7 @@ def analyze_tubes(
 
     Args:
         seg: Three-dimensional non-negative integer instance segmentation.
-        config: Analysis thresholds. Defaults preserve the ExM research
+        config: Analysis thresholds. Defaults preserve the microscopy research
             operating points.
         stats: Optional cached ``seg_stats`` output or ``(bounds, sizes)``.
 

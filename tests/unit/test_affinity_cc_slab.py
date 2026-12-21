@@ -8,11 +8,11 @@ import fastremap
 import numpy as np
 import pytest
 
-pytest.importorskip("numba")  # affinity_cc_slab needs numba, an optional dependency
+from connectomics.decoding.decoders import affinity_cc_slab as fc
+from connectomics.decoding.decoders.segmentation import decode_affinity_cc
+from connectomics.utils.shared_buffer import process_parallel_available
 
-from connectomics.decoding.decoders import affinity_cc_slab as fc  # noqa: E402
-from connectomics.decoding.decoders.segmentation import decode_affinity_cc  # noqa: E402
-from connectomics.utils.shared_buffer import process_parallel_available  # noqa: E402
+pytest.importorskip("numba")
 
 PROCESS_MODES = [
     pytest.param(
@@ -558,3 +558,23 @@ def test_fork_inherits_without_shared_files(monkeypatch):
         assert actual.dtype == expected.dtype
     decode_affinity_cc(hard, backend="slab", parallel="fork", num_workers=2)
     assert not hasattr(fc, "_fork_state")
+
+
+def test_parallel_scan_order_labels_match_cumsum_reference():
+    from connectomics.decoding.decoders.segmentation_kernels import (
+        _fill_scan_order_labels,
+        _foreground_slab_offsets,
+    )
+
+    rng = np.random.default_rng(3)
+    for shape in ((1, 1, 1), (7, 5, 9), (16, 3, 4)):
+        fg = rng.random(shape) < 0.4
+        flat = fg.reshape(-1)
+        expected = (np.cumsum(flat, dtype=np.uint32) * flat).reshape(shape)
+
+        offsets = _foreground_slab_offsets(fg)
+        seg = np.empty(shape, dtype=np.uint32)
+        _fill_scan_order_labels(fg, offsets, seg)
+
+        assert int(offsets[-1]) == int(flat.sum())
+        np.testing.assert_array_equal(seg, expected)

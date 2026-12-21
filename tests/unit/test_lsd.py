@@ -50,8 +50,7 @@ def _full_descriptors(
     df = extractor.downsample
     if any(s % df != 0 for s in segmentation.shape):
         raise ValueError(
-            f"segmentation shape {segmentation.shape} is not divisible by "
-            f"downsample factor {df}"
+            f"segmentation shape {segmentation.shape} is not divisible by downsample factor {df}"
         )
     sub_voxel_size = tuple(v * df for v in voxel_size_t)
     sub_sigma_voxel = tuple(s / v for s, v in zip(extractor.sigma, sub_voxel_size))
@@ -223,5 +222,5 @@ def test_bbox_timing_benchmark():
     assert np.allclose(actual, expected, atol=ATOL, rtol=RTOL), max_diff
 
     speedup = full_time / bbox_time
-    print("LSD_BENCH " f"full={full_time:.4f}s bbox={bbox_time:.4f}s speedup={speedup:.2f}x")
+    print(f"LSD_BENCH full={full_time:.4f}s bbox={bbox_time:.4f}s speedup={speedup:.2f}x")
     assert speedup > 1.0

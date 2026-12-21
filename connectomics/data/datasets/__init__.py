@@ -32,7 +32,7 @@ from .dataset_volume_zarr_lazy import LazyZarrVolumeDataset
 
 # Sampling and splitting utilities (moved from data/utils/)
 from .sampling import compute_total_samples, count_volume
-from .split import split_volume_train_val
+from .split import split_volume_by_ranges, split_volume_train_val
 
 __all__ = [
     "PatchDataset",
@@ -48,5 +48,6 @@ __all__ = [
     "crop_volume",
     "count_volume",
     "compute_total_samples",
+    "split_volume_by_ranges",
     "split_volume_train_val",
 ]

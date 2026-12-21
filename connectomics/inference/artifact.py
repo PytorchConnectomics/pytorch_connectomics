@@ -9,6 +9,7 @@ from typing import Any, Callable, Mapping, Sequence
 
 import numpy as np
 
+from ..utils.config_access import cfg_get
 from ..utils.model_outputs import get_inference_select_channel
 
 
@@ -37,18 +38,6 @@ class PredictionArtifactMetadata:
     extra: Mapping[str, Any] = field(default_factory=dict)
 
 
-def _cfg_get(obj: Any, path: str, default: Any = None) -> Any:
-    node = obj
-    for part in path.split("."):
-        if node is None:
-            return default
-        if isinstance(node, Mapping):
-            node = node.get(part, default)
-        else:
-            node = getattr(node, part, default)
-    return node
-
-
 def _tuple_or_none(value: Sequence[Any] | None) -> tuple[int, ...] | None:
     if value in (None, [], ()):
         return None
@@ -60,7 +49,7 @@ def _model_output_identity(cfg: Any, output_head: str | None) -> str | None:
     if output_head:
         parts.append(f"head={output_head}")
     else:
-        primary_head = _cfg_get(cfg, "model.primary_head")
+        primary_head = cfg_get(cfg_get(cfg, "model"), "primary_head")
         if primary_head:
             parts.append(f"primary_head={primary_head}")
 
@@ -87,12 +76,14 @@ def build_prediction_artifact_metadata(
     extra: Mapping[str, Any] | None = None,
 ) -> PredictionArtifactMetadata:
     """Build standard metadata for raw prediction artifacts."""
-    transform_cfg = _cfg_get(cfg, "inference.prediction_transform")
-    transform_enabled = bool(getattr(transform_cfg, "enabled", False))
+    model_cfg = cfg_get(cfg, "model")
+    data_transform_cfg = cfg_get(cfg_get(cfg, "data"), "data_transform")
+    transform_cfg = cfg_get(cfg_get(cfg, "inference"), "prediction_transform")
+    transform_enabled = bool(cfg_get(transform_cfg, "enabled", False))
     if intensity_scale is None and transform_enabled:
-        intensity_scale = float(getattr(transform_cfg, "intensity_scale", -1.0))
+        intensity_scale = float(cfg_get(transform_cfg, "intensity_scale", -1.0))
     if intensity_dtype is None and transform_enabled:
-        intensity_dtype = getattr(transform_cfg, "intensity_dtype", None)
+        intensity_dtype = cfg_get(transform_cfg, "intensity_dtype", None)
 
     return PredictionArtifactMetadata(
         image_path=image_path,
@@ -105,10 +96,10 @@ def build_prediction_artifact_metadata(
             if crop_pad is not None
             else None
         ),
-        transpose=_tuple_or_none(_cfg_get(cfg, "data.data_transform.val_transpose")),
-        model_architecture=_cfg_get(cfg, "model.arch.type"),
+        transpose=_tuple_or_none(cfg_get(data_transform_cfg, "val_transpose")),
+        model_architecture=cfg_get(cfg_get(model_cfg, "arch"), "type"),
         model_output_identity=_model_output_identity(cfg, output_head),
-        decode_after_inference=bool(_cfg_get(cfg, "decoding.enabled", True)),
+        decode_after_inference=bool(cfg_get(cfg_get(cfg, "decoding"), "enabled", True)),
         chunk_shape=_tuple_or_none(chunk_shape),
         halo=_tuple_or_none(halo),
         intensity_scale=intensity_scale,
@@ -153,7 +144,8 @@ def write_prediction_artifact(
     """Write one raw prediction artifact.
 
     The canonical per-volume layout is ``(C, Z, Y, X)`` after inference-time
-    crop and channel selection.
+    crop and channel selection. Compressed datasets use the HDF5 byte-shuffle
+    filter: on float16 predictions it makes gzip both smaller and faster.
     """
     import h5py
 
@@ -182,6 +174,7 @@ def write_prediction_artifact(
                 dtype=artifact_dtype,
                 chunks=chunks,
                 compression=compression,
+                shuffle=compression is not None,
             )
         else:
             dset = handle.create_dataset(
@@ -189,6 +182,7 @@ def write_prediction_artifact(
                 data=arr,
                 chunks=chunks,
                 compression=compression,
+                shuffle=compression is not None,
             )
         write_prediction_artifact_attrs(
             dset,

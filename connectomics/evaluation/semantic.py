@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -70,9 +70,7 @@ def summarize_semantic_records(
                 "percent_foreground": 100 * count / foreground,
                 "percent_roi": 100 * count / total,
                 "assessment_status": (
-                    "not_assessed"
-                    if key in ("blood_vessel", "glia")
-                    else "provisional_geometry"
+                    "not_assessed" if key in ("blood_vessel", "glia") else "provisional_geometry"
                 ),
             }
         )
@@ -231,7 +229,7 @@ def build_semantic_catalog(
         "schema_name": "pytc.initial_semantic_segmentation",
         "schema_version": "1.0.0",
         "metadata": {
-            "created_at_utc": datetime.now(timezone.utc).isoformat(),
+            "created_at_utc": datetime.now(UTC).isoformat(),
             "segmentation_layer": layer_uri,
             "segmentation_sha256": metadata["segmentation_sha256"],
             "analysis_sha256": _digest(source),
@@ -248,9 +246,18 @@ def build_semantic_catalog(
             "min_axon_skeleton_length_um": _MIN_AXON_LENGTH_UM,
             "min_axon_volume_um3": _MIN_AXON_VOLUME_UM3,
             "end_evidence": (
-                {k: evidence_meta[k] for k in ("spur_factor", "border_um", "ball_um",
-                                               "terminal_ratio", "terminal_ratio_source")}
-                if evidence_meta else None
+                {
+                    k: evidence_meta[k]
+                    for k in (
+                        "spur_factor",
+                        "border_um",
+                        "ball_um",
+                        "terminal_ratio",
+                        "terminal_ratio_source",
+                    )
+                }
+                if evidence_meta
+                else None
             ),
             "validation": {
                 "segmentation_sha256_matches_analysis": True,
@@ -319,7 +326,7 @@ def write_semantic_artifacts(
         autopct="%.1f%%",
         startangle=90,
     )
-    ax.set_title(f"{title}\n" f"Foreground: {summary['foreground_percent']:.2f}% of full crop")
+    ax.set_title(f"{title}\nForeground: {summary['foreground_percent']:.2f}% of full crop")
     fig.text(
         0.5,
         0.04,

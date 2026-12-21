@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 from functools import wraps
+from importlib import import_module
+from typing import Dict, List
 
 from .base import DecodeFunction, GraphOp
 
@@ -41,7 +43,8 @@ class DecoderRegistry:
     """Name -> decoder function registry."""
 
     def __init__(self) -> None:
-        self._decoders: dict[str, GraphOp] = {}
+        # Built-in entries start as module paths and resolve on first selection.
+        self._decoders: Dict[str, GraphOp | str] = {}
 
     def register(self, name: str, fn: DecodeFunction, *, overwrite: bool = False) -> None:
         """Register a decoder function."""
@@ -64,14 +67,32 @@ class DecoderRegistry:
     def get(self, name: str) -> GraphOp:
         """Get decoder function by name."""
         try:
-            return self._decoders[name]
+            entry = self._decoders[name]
         except KeyError as exc:
-            available = ", ".join(sorted(self._decoders))
+            available = ", ".join(self.available())
             raise KeyError(f"Unknown decoder '{name}'. Available decoders: [{available}]") from exc
+        if not isinstance(entry, str):
+            return entry
+        symbol = (
+            "decode_instance_binary_contour_distance"
+            if name == "decode_binary_contour_distance_watershed"
+            else "decode_cell_type_correction"
+            if name == "correct_by_cell_type"
+            else name
+        )
+        fn = _load_feature(entry, symbol)
+        if name == "combine_split":
+            op = fn
+        elif name.startswith("branch_"):
+            op = as_binary_graph_op(fn)
+        else:
+            op = as_graph_op(fn)
+        self._decoders[name] = op
+        return op
 
-    def available(self) -> list[str]:
+    def available(self) -> List[str]:
         """Return registered decoder names."""
-        return sorted(self._decoders.keys())
+        return sorted(self._decoders)
 
 
 DEFAULT_DECODER_REGISTRY = DecoderRegistry()
@@ -94,7 +115,7 @@ def get_decoder(name: str) -> GraphOp:
     return DEFAULT_DECODER_REGISTRY.get(name)
 
 
-def list_decoders() -> list[str]:
+def list_decoders() -> List[str]:
     """List names in the default registry."""
     ensure_builtin_decoders_registered()
     return DEFAULT_DECODER_REGISTRY.available()
@@ -111,70 +132,47 @@ def register_builtin_decoders() -> None:
     if _BUILTINS_REGISTERED:
         return
 
-    from .decoders.abiss import decode_abiss
-    from .decoders.branch import branch_extend, branch_link, branch_merge, branch_split, seg_2d
-    from .decoders.combine import combine_split
-    from .decoders.longrange_guided_split import longrange_guided_split
-    from .decoders.mutex_watershed import decode_mutex_watershed
-    from .decoders.segmentation import (
-        decode_affinity_cc,
-        decode_distance_watershed,
-        decode_instance_binary_contour_distance,
-    )
-    from .decoders.segmentation_grow import segmentation_grow
-    from .decoders.segmentation_merge import segmentation_merge
-    from .decoders.shape_smooth import shape_smooth
-    from .decoders.synapse import polarity2instance
-    from .decoders.transforms import channel_gate, select_channels
-    from .decoders.waterz import decode_waterz, naive_waterz
-    from .morph_celltype_ec import decode_cell_type_correction
-
-    register_decoder("channel_gate", channel_gate, overwrite=True)
-    register_decoder("select_channels", select_channels, overwrite=True)
-    register_decoder(
-        "decode_instance_binary_contour_distance",
-        decode_instance_binary_contour_distance,
-        overwrite=True,
-    )
-    register_decoder(
-        "decode_binary_contour_distance_watershed",
-        decode_instance_binary_contour_distance,
-        overwrite=True,
-    )
-    register_decoder("decode_affinity_cc", decode_affinity_cc, overwrite=True)
-    register_decoder("decode_distance_watershed", decode_distance_watershed, overwrite=True)
-    register_decoder("decode_waterz", decode_waterz, overwrite=True)
-    register_decoder("naive_waterz", naive_waterz, overwrite=True)
-    register_decoder("decode_mutex_watershed", decode_mutex_watershed, overwrite=True)
-    register_decoder("seg_2d", seg_2d, overwrite=True)
-    # branch_* consume (raw, seg), so they register as native binary graph ops
-    # rather than unary decoders (the pre-port unary versions are gone).
-    register_graph_op(
-        "branch_link",
-        as_binary_graph_op(branch_link),
-        overwrite=True,
-    )
-    register_graph_op(
-        "branch_split",
-        as_binary_graph_op(branch_split),
-        overwrite=True,
-    )
-    register_graph_op(
-        "branch_merge",
-        as_binary_graph_op(branch_merge),
-        overwrite=True,
-    )
-    register_graph_op(
-        "branch_extend",
-        as_binary_graph_op(branch_extend),
-        overwrite=True,
-    )
-    register_decoder("longrange_guided_split", longrange_guided_split, overwrite=True)
-    register_decoder("segmentation_grow", segmentation_grow, overwrite=True)
-    register_decoder("segmentation_merge", segmentation_merge, overwrite=True)
-    register_decoder("shape_smooth", shape_smooth, overwrite=True)
-    register_decoder("correct_by_cell_type", decode_cell_type_correction, overwrite=True)
-    register_decoder("decode_abiss", decode_abiss, overwrite=True)
-    register_decoder("polarity2instance", polarity2instance, overwrite=True)
-    register_graph_op("combine_split", combine_split, overwrite=True)
+    # Resolve only the selected op. In particular, array-only graph nodes do
+    # not require the segmentation or branch postprocessing dependencies.
+    DEFAULT_DECODER_REGISTRY._decoders.update(_BUILTIN_MODULES)
     _BUILTINS_REGISTERED = True
+
+
+def _load_feature(module_name: str, name: str):
+    try:
+        return getattr(import_module(module_name), name)
+    except ModuleNotFoundError as exc:
+        packages = {"skimage": "scikit-image", "scipy": "scipy", "mahotas": "mahotas"}
+        if exc.name not in packages:
+            raise
+        package = packages[exc.name]
+        raise ImportError(
+            f"{name} requires {package}. Install with: pip install {package}"
+        ) from exc
+
+
+_BUILTIN_MODULES = {
+    "remove_small_instances": "connectomics.decoding.utils",
+    "branch_merge": "connectomics.decoding.decoders.branch.merge",
+    "branch_split": "connectomics.decoding.decoders.branch.split",
+    "decode_abiss": "connectomics.decoding.decoders.abiss",
+    "decode_affinity_cc": "connectomics.decoding.decoders.segmentation",
+    "decode_distance_watershed": "connectomics.decoding.decoders.segmentation",
+    "decode_instance_binary_contour_distance": "connectomics.decoding.decoders.segmentation",
+    "decode_waterz": "connectomics.decoding.decoders.waterz",
+    "longrange_guided_split": "connectomics.decoding.decoders.longrange_guided_split",
+    "segmentation_grow": "connectomics.decoding.decoders.segmentation_grow",
+    "polarity2instance": "connectomics.decoding.decoders.synapse",
+    "decode_binary_contour_distance_watershed": "connectomics.decoding.decoders.segmentation",
+    "channel_gate": "connectomics.decoding.decoders.transforms",
+    "select_channels": "connectomics.decoding.decoders.transforms",
+    "naive_waterz": "connectomics.decoding.decoders.waterz",
+    "decode_mutex_watershed": "connectomics.decoding.decoders.mutex_watershed",
+    "branch_link": "connectomics.decoding.decoders.branch",
+    "branch_extend": "connectomics.decoding.decoders.branch",
+    "seg_2d": "connectomics.decoding.decoders.branch",
+    "segmentation_merge": "connectomics.decoding.decoders.segmentation_merge",
+    "shape_smooth": "connectomics.decoding.decoders.shape_smooth",
+    "correct_by_cell_type": "connectomics.decoding.morph_celltype_ec",
+    "combine_split": "connectomics.decoding.decoders.combine",
+}

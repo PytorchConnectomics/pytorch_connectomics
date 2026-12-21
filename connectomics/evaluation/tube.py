@@ -111,8 +111,7 @@ def _as_3d_segmentation(decoded_predictions: np.ndarray) -> np.ndarray:
         segmentation = segmentation[0]
     if segmentation.ndim != 3:
         raise ValueError(
-            "Tube evaluation requires one 3D instance segmentation, "
-            f"got shape {segmentation.shape}"
+            f"Tube evaluation requires one 3D instance segmentation, got shape {segmentation.shape}"
         )
     return segmentation
 

@@ -28,7 +28,7 @@ REPOSITORY = Path(__file__).resolve().parents[1]
 if str(REPOSITORY) not in sys.path:
     sys.path.insert(0, str(REPOSITORY))
 
-from connectomics.metrics.nerl import (  # noqa: E402 - after the sys.path insert
+from connectomics.metrics.nerl import (  # noqa: E402 - after sys.path setup
     extract_nerl_score_outputs,
     import_em_erl,
     skeleton_voi,
@@ -40,7 +40,8 @@ def _load_graph(skeleton_path: Path) -> tuple[Any, np.ndarray]:
     from em_erl import skel_to_erlgraph
 
     class Skeleton:
-        pass
+        vertices: np.ndarray
+        edges: np.ndarray
 
     skeletons = {}
     with h5py.File(skeleton_path, "r", locking=False) as handle:

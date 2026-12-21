@@ -10,12 +10,31 @@ from connectomics.config import Config
 from connectomics.evaluation import EvaluationContext, compute_test_metrics, run_evaluation_stage
 from connectomics.inference.output import resolve_output_filenames
 from connectomics.metrics.nerl import import_em_erl
-from connectomics.training.lightning.test_pipeline import (
-    _apply_predecode_prediction_crops,
-    _evaluate_decoded_predictions,
-    _predict_output_head,
-    run_test_step,
-)
+from connectomics.runtime.test_runner import run_test_step
+from connectomics.runtime.test_stages import _evaluate_decoded_predictions, _predict_output_head
+from connectomics.training.lightning.prediction_crops import _apply_predecode_prediction_crops
+
+
+@pytest.fixture(autouse=True)
+def _dummy_modules_own_cache_lookup(monkeypatch):
+    """The dummy modules below stub cache lookup, output naming and the TTA summary as methods."""
+    from connectomics.runtime import test_context, test_runner
+
+    monkeypatch.setattr(
+        test_context,
+        "_resolve_test_output_config",
+        lambda module, batch: module._resolve_test_output_config(batch),
+    )
+    monkeypatch.setattr(
+        test_runner,
+        "load_cached_predictions",
+        lambda module, *args: module._load_cached_predictions(*args),
+    )
+    monkeypatch.setattr(
+        test_runner,
+        "_summarize_tta_plan",
+        lambda module, image_ndim: module._summarize_tta_plan(image_ndim),
+    )
 
 
 class _DummyInferenceManager:
@@ -39,7 +58,7 @@ class _DummyModule:
     def __init__(self):
         self.device = torch.device("cpu")
         self.cfg = Config()
-        self.inference_manager = _DummyInferenceManager()
+        self._inference_manager = _DummyInferenceManager()
 
     def _get_runtime_inference_config(self):
         return self.cfg.inference
@@ -70,7 +89,7 @@ def test_predict_output_head_preserves_model_output_dtype():
             return torch.ones((1, 1, 2, 2, 2), dtype=torch.float16)
 
     module = _DummyModule()
-    module.inference_manager = _HalfInferenceManager()
+    module._inference_manager = _HalfInferenceManager()
 
     predictions, reference_shape = _predict_output_head(
         module,
@@ -116,7 +135,7 @@ class _NerlModule:
         self.cfg.evaluation.enabled = True
         self.cfg.evaluation.metrics = ["nerl"]
         self.cfg.data.test.skeleton = str(graph_path)
-        self.inference_manager = _DummyInferenceManager()
+        self._inference_manager = _DummyInferenceManager()
         self.saved_metrics = None
 
     def _get_runtime_inference_config(self):
@@ -166,7 +185,7 @@ def test_run_evaluation_stage_accepts_plain_context_and_arrays():
         metrics_sink=lambda metrics: saved_metrics.append(dict(metrics)),
     )
     decoded = np.array([[[1.0, 0.0], [0.0, 1.0]]], dtype=np.float32)
-    labels = torch.tensor([[[1.0, 0.0], [0.0, 1.0]]])
+    labels = np.array([[[1.0, 0.0], [0.0, 1.0]]], dtype=np.float32)
 
     result = run_evaluation_stage(
         context,
@@ -205,7 +224,7 @@ def test_test_pipeline_dispatches_gt_free_evaluation_without_labels(monkeypatch,
         return type("Result", (), {"duration_s": 0.0})()
 
     monkeypatch.setattr(
-        "connectomics.training.lightning.test_pipeline.run_evaluation_stage",
+        "connectomics.runtime.test_stages.run_evaluation_stage",
         fake_run_evaluation_stage,
     )
 
@@ -320,7 +339,7 @@ class _CroppingModule:
         self.device = torch.device("cpu")
         self.cfg = Config()
         self.cfg.inference.model.crop_pad = [1, 2, 3]
-        self.inference_manager = _DummyInferenceManager()
+        self._inference_manager = _DummyInferenceManager()
 
     def _get_runtime_inference_config(self):
         return self.cfg.inference
@@ -374,11 +393,11 @@ def test_run_test_step_crops_predictions_by_postprocessing_crop_pad(monkeypatch)
         captured["label_shape"] = tuple(labels.shape)
 
     monkeypatch.setattr(
-        "connectomics.training.lightning.test_pipeline._process_decoding_postprocessing",
+        "connectomics.runtime.test_runner._process_decoding_postprocessing",
         _fake_process_decoding_postprocessing,
     )
     monkeypatch.setattr(
-        "connectomics.training.lightning.test_pipeline._evaluate_decoded_predictions",
+        "connectomics.runtime.test_runner._evaluate_decoded_predictions",
         _fake_evaluate_decoded_predictions,
     )
 
@@ -420,7 +439,7 @@ class _AffinityCroppingModule:
                 },
             }
         ]
-        self.inference_manager = _DummyInferenceManager()
+        self._inference_manager = _DummyInferenceManager()
 
     def _get_runtime_inference_config(self):
         return self.cfg.inference
@@ -474,11 +493,11 @@ def test_run_test_step_crops_affinity_predictions_and_labels(monkeypatch):
         captured["label_shape"] = tuple(labels.shape)
 
     monkeypatch.setattr(
-        "connectomics.training.lightning.test_pipeline._process_decoding_postprocessing",
+        "connectomics.runtime.test_runner._process_decoding_postprocessing",
         _fake_process_decoding_postprocessing,
     )
     monkeypatch.setattr(
-        "connectomics.training.lightning.test_pipeline._evaluate_decoded_predictions",
+        "connectomics.runtime.test_runner._evaluate_decoded_predictions",
         _fake_evaluate_decoded_predictions,
     )
 
@@ -544,11 +563,11 @@ def test_run_test_step_banis_affinity_keeps_full_shape(monkeypatch):
         captured["label_shape"] = tuple(labels.shape)
 
     monkeypatch.setattr(
-        "connectomics.training.lightning.test_pipeline._process_decoding_postprocessing",
+        "connectomics.runtime.test_runner._process_decoding_postprocessing",
         _fake_process_decoding_postprocessing,
     )
     monkeypatch.setattr(
-        "connectomics.training.lightning.test_pipeline._evaluate_decoded_predictions",
+        "connectomics.runtime.test_runner._evaluate_decoded_predictions",
         _fake_evaluate_decoded_predictions,
     )
 
@@ -573,7 +592,7 @@ class _AsymmetricPostprocessAffinityModule:
                 },
             }
         ]
-        self.inference_manager = _DummyInferenceManager()
+        self._inference_manager = _DummyInferenceManager()
 
     def _get_runtime_inference_config(self):
         return self.cfg.inference
@@ -627,11 +646,11 @@ def test_run_test_step_combines_asymmetric_crop_pad_with_affinity_crop(monkeypat
         captured["label_shape"] = tuple(labels.shape)
 
     monkeypatch.setattr(
-        "connectomics.training.lightning.test_pipeline._process_decoding_postprocessing",
+        "connectomics.runtime.test_runner._process_decoding_postprocessing",
         _fake_process_decoding_postprocessing,
     )
     monkeypatch.setattr(
-        "connectomics.training.lightning.test_pipeline._evaluate_decoded_predictions",
+        "connectomics.runtime.test_runner._evaluate_decoded_predictions",
         _fake_evaluate_decoded_predictions,
     )
 
@@ -649,7 +668,7 @@ class _SavedPredictionPathCroppingModule:
         self.cfg = Config()
         self.cfg.inference.model.crop_pad = [1, 2, 3]
         self.cfg.decoding.load_prediction_path = "/tmp/raw_affinity_prediction.h5"
-        self.inference_manager = _DummyInferenceManager()
+        self._inference_manager = _DummyInferenceManager()
 
     def _get_runtime_inference_config(self):
         return self.cfg.inference
@@ -701,11 +720,11 @@ def test_run_test_step_crops_input_prediction_path_before_decode(monkeypatch):
         captured["label_shape"] = tuple(labels.shape)
 
     monkeypatch.setattr(
-        "connectomics.training.lightning.test_pipeline._process_decoding_postprocessing",
+        "connectomics.runtime.test_runner._process_decoding_postprocessing",
         _fake_process_decoding_postprocessing,
     )
     monkeypatch.setattr(
-        "connectomics.training.lightning.test_pipeline._evaluate_decoded_predictions",
+        "connectomics.runtime.test_runner._evaluate_decoded_predictions",
         _fake_evaluate_decoded_predictions,
     )
 
@@ -721,7 +740,7 @@ class _ListBatchModule:
     def __init__(self):
         self.device = torch.device("cpu")
         self.cfg = Config()
-        self.inference_manager = _DummyInferenceManager()
+        self._inference_manager = _DummyInferenceManager()
 
     def _get_runtime_inference_config(self):
         return self.cfg.inference
@@ -789,11 +808,11 @@ def test_run_test_step_handles_unstacked_list_batches(monkeypatch):
         )
 
     monkeypatch.setattr(
-        "connectomics.training.lightning.test_pipeline._process_decoding_postprocessing",
+        "connectomics.runtime.test_runner._process_decoding_postprocessing",
         _fake_process_decoding_postprocessing,
     )
     monkeypatch.setattr(
-        "connectomics.training.lightning.test_pipeline._evaluate_decoded_predictions",
+        "connectomics.runtime.test_runner._evaluate_decoded_predictions",
         _fake_evaluate_decoded_predictions,
     )
 
@@ -824,7 +843,7 @@ class _MaskCheckingInferenceManager(_DummyInferenceManager):
 class _MaskListBatchModule(_ListBatchModule):
     def __init__(self):
         super().__init__()
-        self.inference_manager = _MaskCheckingInferenceManager()
+        self._inference_manager = _MaskCheckingInferenceManager()
 
 
 def test_run_test_step_coerces_singleton_list_masks(monkeypatch):
@@ -836,11 +855,11 @@ def test_run_test_step_coerces_singleton_list_masks(monkeypatch):
     }
 
     monkeypatch.setattr(
-        "connectomics.training.lightning.test_pipeline._process_decoding_postprocessing",
+        "connectomics.runtime.test_runner._process_decoding_postprocessing",
         lambda _module, predictions_np, **kwargs: predictions_np,
     )
     monkeypatch.setattr(
-        "connectomics.training.lightning.test_pipeline._evaluate_decoded_predictions",
+        "connectomics.runtime.test_runner._evaluate_decoded_predictions",
         lambda *_args, **_kwargs: None,
     )
 
@@ -884,7 +903,7 @@ class _SaveAllHeadsModule:
         self.cfg.inference.model.head = "affinity"
         self.cfg.inference.save_results = True
         self.cfg.inference.save_all_heads = True
-        self.inference_manager = _SaveAllHeadsInferenceManager()
+        self._inference_manager = _SaveAllHeadsInferenceManager()
 
     def _get_runtime_inference_config(self):
         return self.cfg.inference
@@ -904,9 +923,6 @@ class _SaveAllHeadsModule:
     def _is_test_evaluation_enabled(self):
         return False
 
-    def _get_prediction_checkpoint_path(self):
-        return None
-
 
 def test_run_test_step_saves_all_named_output_heads(monkeypatch):
     module = _SaveAllHeadsModule()
@@ -920,22 +936,22 @@ def test_run_test_step_saves_all_named_output_heads(monkeypatch):
         saved.append((tuple(predictions_np.shape), tuple(filenames), suffix, mode))
 
     monkeypatch.setattr(
-        "connectomics.training.lightning.test_pipeline.write_outputs",
+        "connectomics.runtime.test_stages.write_outputs",
         _fake_write_outputs,
     )
     monkeypatch.setattr(
-        "connectomics.training.lightning.test_pipeline._process_decoding_postprocessing",
+        "connectomics.runtime.test_runner._process_decoding_postprocessing",
         lambda _module, predictions_np, **kwargs: predictions_np,
     )
     monkeypatch.setattr(
-        "connectomics.training.lightning.test_pipeline._evaluate_decoded_predictions",
+        "connectomics.runtime.test_runner._evaluate_decoded_predictions",
         lambda *_args, **_kwargs: None,
     )
 
     out = run_test_step(module, batch, batch_idx=0)
 
     assert isinstance(out, torch.Tensor)
-    assert module.inference_manager.requested_heads == ["affinity", "sdt"]
+    assert module._inference_manager.requested_heads == ["affinity", "sdt"]
     assert saved == [
         ((1, 2, 4, 4, 4), ("sample",), "raw_x1_head-affinity.h5", "test"),
         ((1, 1, 4, 4, 4), ("sample",), "raw_x1_head-sdt.h5", "test"),

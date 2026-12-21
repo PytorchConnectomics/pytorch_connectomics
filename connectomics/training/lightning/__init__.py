@@ -6,14 +6,12 @@ Exports Lightning-specific modules (model, data, trainer, callbacks, config/util
 
 from .callbacks import (
     EMAWeightsCallback,
-    NaNDetectionCallback,
     ValidationReseedingCallback,
     VisualizationCallback,
 )
 from .data import ConnectomicsDataModule, SimpleDataModule
 from .data_factory import create_datamodule
 from .model import ConnectomicsModule
-from .path_utils import expand_file_paths
 from .runtime import cleanup_run_directory, modify_checkpoint_state, setup_run_directory
 from .trainer import create_trainer
 from .utils import (
@@ -27,11 +25,9 @@ __all__ = [
     "SimpleDataModule",
     "create_trainer",
     "VisualizationCallback",
-    "NaNDetectionCallback",
     "EMAWeightsCallback",
     "ValidationReseedingCallback",
     "create_datamodule",
-    "expand_file_paths",
     "setup_run_directory",
     "cleanup_run_directory",
     "modify_checkpoint_state",

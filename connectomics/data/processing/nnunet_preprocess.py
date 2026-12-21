@@ -16,8 +16,8 @@ import logging
 from typing import Any, Dict, List, Optional, Sequence
 
 import numpy as np
-from monai.config import KeysCollection
-from monai.transforms import MapTransform
+
+from connectomics.utils.monai_compat import KeysCollection, MapTransform
 
 logger = logging.getLogger(__name__)
 
@@ -175,6 +175,10 @@ class NNUNetPreprocessd(MapTransform):
     ):
         super().__init__(keys, allow_missing_keys)
         self.image_key = image_key
+        if enabled:
+            from ...utils.monai_compat import require_optional_packages
+
+            require_optional_packages("NNUNetPreprocessd", [("scipy", "scipy")])
         self.enabled = enabled
         self.crop_to_nonzero = crop_to_nonzero
         self.source_spacing = list(source_spacing) if source_spacing is not None else None
@@ -190,11 +194,11 @@ class NNUNetPreprocessd(MapTransform):
         self.order_z = order_z
         if not (0.0 <= self.clip_percentile_low <= 1.0):
             raise ValueError(
-                "clip_percentile_low must be in [0, 1], " f"got {self.clip_percentile_low}"
+                f"clip_percentile_low must be in [0, 1], got {self.clip_percentile_low}"
             )
         if not (0.0 <= self.clip_percentile_high <= 1.0):
             raise ValueError(
-                "clip_percentile_high must be in [0, 1], " f"got {self.clip_percentile_high}"
+                f"clip_percentile_high must be in [0, 1], got {self.clip_percentile_high}"
             )
         if self.clip_percentile_low > self.clip_percentile_high:
             raise ValueError(
@@ -327,9 +331,7 @@ class NNUNetPreprocessd(MapTransform):
         )
         post_stats = self._format_debug_stats(image_np)
         logger.info(
-            "[NNUNetPreprocessd] key=%s mode=%s "
-            "clip=(%.3f,%.3f) nonzero_mask=%s "
-            "pre=%s post=%s",
+            "[NNUNetPreprocessd] key=%s mode=%s clip=(%.3f,%.3f) nonzero_mask=%s pre=%s post=%s",
             self.image_key,
             self.normalization,
             self.clip_percentile_low,
@@ -375,7 +377,7 @@ class NNUNetPreprocessd(MapTransform):
                 }
         except Exception:
             pass
-        raise TypeError("NNUNetPreprocessd expects numpy or tensor, " f"got {type(value)}")
+        raise TypeError(f"NNUNetPreprocessd expects numpy or tensor, got {type(value)}")
 
     @staticmethod
     def _from_numpy(value: np.ndarray, state: Dict[str, Any]) -> Any:
@@ -569,7 +571,7 @@ class NNUNetPreprocessd(MapTransform):
 
         stacked = np.stack(slices, axis=axis)
         if stacked.shape[axis] != int(target[axis]):
-            af = np.ones(3, dtype=np.float32)
+            af: np.ndarray = np.ones(3, dtype=np.float32)
             af[axis] = target[axis] / max(stacked.shape[axis], 1)
             z_order = self.order_z if not is_seg else self.label_order
             stacked = zoom(

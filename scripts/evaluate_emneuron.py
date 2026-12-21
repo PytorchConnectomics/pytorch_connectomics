@@ -237,16 +237,18 @@ def main() -> None:
                 # No region merges below a zero size threshold: one result for every merge
                 # threshold, recorded with merge=None.
                 cli_args["ws_merge_threshold"] = args.ws_merge_thresholds[0]
-                segs = {
-                    None: decode_abiss(
-                        aff, ABISS_CMD, abiss_home=args.abiss_home, env=env, cli_args=cli_args
-                    )
-                }
-            else:
-                cli_args["ws_merge_thresholds"] = list(args.ws_merge_thresholds)
-                segs = decode_abiss(
+                single_seg = decode_abiss(
                     aff, ABISS_CMD, abiss_home=args.abiss_home, env=env, cli_args=cli_args
                 )
+                assert isinstance(single_seg, np.ndarray)
+                segs: dict[float | None, np.ndarray] = {None: single_seg}
+            else:
+                cli_args["ws_merge_thresholds"] = list(args.ws_merge_thresholds)
+                batch_segs = decode_abiss(
+                    aff, ABISS_CMD, abiss_home=args.abiss_home, env=env, cli_args=cli_args
+                )
+                assert isinstance(batch_segs, dict)
+                segs = {float(k): v for k, v in batch_segs.items()}
             seconds = (time.time() - start) / len(segs)
             for merge, seg in sorted(segs.items()):
                 params = {

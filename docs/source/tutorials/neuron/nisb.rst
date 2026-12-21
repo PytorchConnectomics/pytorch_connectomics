@@ -58,11 +58,11 @@ Each of these is encoded directly in
 1 - Get the data
 ^^^^^^^^^^^^^^^^^^
 
-The NISB ``base`` split is staged on the lab cluster at:
+The NISB ``base`` split uses this directory layout.
 
 .. code-block:: text
 
-    /projects/weilab/dataset/nisb/base/
+    /path/to/nisb/base/
         train/seed{0..N}/data.zarr
         val/seed100/data.zarr
         test/seed101/data.zarr  +  skeleton.pkl
@@ -72,7 +72,7 @@ keeps it that way and the decoder consumes channels in axis-0, axis-1,
 axis-2 order. ``skeleton.pkl`` is required for NERL evaluation on
 ``test/seed101``.
 
-If you are working off-cluster, edit the ``data.train.path`` /
+Edit the ``data.train.path`` /
 ``data.val.path`` / ``data.test.path`` entries in
 ``base_banis.yaml`` (under the ``train:``, ``test:``, and ``tune:``
 sections) to point at your local copy.

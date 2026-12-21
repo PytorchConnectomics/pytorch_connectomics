@@ -28,9 +28,13 @@ jobs:
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
-          python -m pip install pytest pytest-cov
-          python -m pip install "pytc-bench @ git+https://github.com/PytorchConnectomics/pytc-bench@135be7d4eed1aa3dc720098ea5e8b96d4ea71441"
-          python -m pip install -e .
+          python -m pip install pytest pytest-cov einops
+          python -m pip install "pytc-bench[erl] @ git+https://github.com/PytorchConnectomics/pytc-bench@135be7d4eed1aa3dc720098ea5e8b96d4ea71441"
+          python -m pip install -e ".[fast]"
+      - name: Check public documentation and run the packaged demo
+        run: |
+          python scripts/lint_agent_docs.py
+          python scripts/main.py --demo
       - name: Validate tutorial configs
         run: python scripts/validate_tutorial_configs.py --glob 'tutorials/*.yaml' --glob 'tutorials/**/*.yaml'
       - name: Run tests
@@ -71,14 +75,13 @@ jobs:
           if not base or set(base) == {'0'}:
               base = subprocess.check_output(['git', 'hash-object', '-t', 'tree', '/dev/null'], text=True).strip()
           changed = subprocess.check_output(
-              ['git', 'diff', '--name-only', '--diff-filter=ACMRT', base, 'HEAD', '--', 'connectomics/', 'tests/', 'scripts/'],
-              text=True,
+              ['git', 'diff', '--name-only', '-z', '--diff-filter=ACMRT', base, 'HEAD', '--', '.', ':(exclude).ccc']
           )
-          files = [path for path in changed.splitlines() if path.endswith('.py')]
+          files = [os.fsdecode(path) for path in changed.split(b'\0') if path.endswith(b'.py')]
           if files:
               subprocess.check_call(['ruff', 'check', *files])
               subprocess.check_call(['ruff', 'format', '--check', *files])
               subprocess.check_call(['mypy', '--config-file', '.github/mypy_changed.ini', *files])
           else:
-              print('No changed Python files under connectomics/, tests/, or scripts/.')
+              print('No changed Python files.')
           PY

@@ -57,7 +57,7 @@ def test_config_validation():
         validate_config(cfg)
         print("[OK]Valid config passes validation")
     except ValueError as e:
-        raise AssertionError(f"Valid config failed validation: {e}")
+        raise AssertionError(f"Valid config failed validation: {e}") from e
 
     # Invalid config should fail
     cfg.data.dataloader.batch_size = -1
@@ -394,7 +394,7 @@ def test_shared_profile_resolution():
     assert cfg.system.num_workers == 4
     assert cfg.data.image_transform.normalize == "none"
     assert cfg.inference.test_time_augmentation.enabled is False
-    assert cfg.inference.sliding_window.overlap == 0.25
+    assert cfg.inference.window.overlap == 0.25
     print("[OK]Shared profile resolution works")
 
 
@@ -416,7 +416,8 @@ def test_system_profile_no_implicit_legacy_default():
 def test_yaml_shared_profile_selectors(tmp_path):
     """Test YAML selector-only shared keys for arch/aug/loss/label profiles."""
     base_yaml = tmp_path / "base.yaml"
-    base_yaml.write_text("""
+    base_yaml.write_text(
+        """
 arch_profiles:
   mednext:
     arch:
@@ -449,10 +450,12 @@ decoding_templates:
       - name: decode_instance_binary_contour_distance
         kwargs:
           min_instance_size: 5
-""".strip())
+""".strip()
+    )
 
     config_yaml = tmp_path / "config.yaml"
-    config_yaml.write_text(f"""
+    config_yaml.write_text(
+        f"""
 default:
   model:
     arch:
@@ -470,7 +473,8 @@ default:
   system:
     profile: single-gpu-cpu
 _base_: {base_yaml.name}
-""".strip())
+""".strip()
+    )
 
     cfg = load_config(config_yaml)
     cfg = resolve_default_profiles(cfg, mode="test")
@@ -486,7 +490,8 @@ def test_label_transform_profile_can_inherit_top_level_resolution(tmp_path):
     repo_root = Path(__file__).resolve().parents[2]
     base_profiles = repo_root / "connectomics" / "config" / "all_profiles.yaml"
     config_yaml = tmp_path / "config.yaml"
-    config_yaml.write_text(f"""
+    config_yaml.write_text(
+        f"""
 _base_:
   - {base_profiles}
 
@@ -495,7 +500,8 @@ default:
     label_transform:
       profile: label_aff9_sdt
       resolution: [30, 6, 6]
-""".strip())
+""".strip()
+    )
 
     cfg = load_config(config_yaml)
 
@@ -512,25 +518,29 @@ default:
 def test_arch_profile_rejects_non_model_sections(tmp_path):
     """Arch profiles with invalid keys are rejected by OmegaConf schema merge."""
     base_yaml = tmp_path / "base.yaml"
-    base_yaml.write_text("""
+    base_yaml.write_text(
+        """
 arch_profiles:
   bad_arch:
     arch:
       type: mednext
     optimization:
       max_epochs: 999
-""".strip())
+""".strip()
+    )
 
     config_yaml = tmp_path / "config.yaml"
-    config_yaml.write_text(f"""
+    config_yaml.write_text(
+        f"""
 default:
   model:
     arch:
       profile: bad_arch
 _base_: {base_yaml.name}
-""".strip())
+""".strip()
+    )
 
-    with pytest.raises(Exception):
+    with pytest.raises(Exception):  # noqa: B017 - exact loader error type not pinned
         load_config(config_yaml)
     print("[OK]Arch profile key boundary enforcement works")
 
@@ -538,7 +548,8 @@ _base_: {base_yaml.name}
 def test_arch_profile_precedence_explicit_model_fields_win(tmp_path):
     """Explicit model fields should override profile-applied model defaults."""
     base_yaml = tmp_path / "base.yaml"
-    base_yaml.write_text("""
+    base_yaml.write_text(
+        """
 arch_profiles:
   mednext:
     arch:
@@ -547,10 +558,12 @@ arch_profiles:
       size: S
     monai:
       dropout: 0.4
-""".strip())
+""".strip()
+    )
 
     config_yaml = tmp_path / "config.yaml"
-    config_yaml.write_text(f"""
+    config_yaml.write_text(
+        f"""
 _base_: {base_yaml.name}
 default:
   model:
@@ -559,7 +572,8 @@ default:
 model:
   monai:
     dropout: 0.1
-""".strip())
+""".strip()
+    )
 
     cfg = load_config(config_yaml)
     assert cfg.model.arch.type == "monai_basic_unet3d"
@@ -608,7 +622,8 @@ def test_data_transform_profile_precedence_stage_overrides_win():
 def test_yaml_dataloader_optimizer_profiles_apply(tmp_path):
     """Default-stage dataloader/optimization values should apply from YAML."""
     config_yaml = tmp_path / "config.yaml"
-    config_yaml.write_text("""
+    config_yaml.write_text(
+        """
 default:
   data:
     dataloader:
@@ -618,7 +633,8 @@ default:
     gradient_clip_val: 3.0
     optimizer:
       lr: 0.0003
-""".strip())
+""".strip()
+    )
 
     cfg = load_config(config_yaml)
     assert cfg.default.data.dataloader.use_preloaded_cache_train is True
@@ -660,7 +676,7 @@ def test_runtime_merge_and_inference_profile_for_test_mode():
     cfg.test.model.monai.dropout = 0.15
     cfg.default.inference.test_time_augmentation.enabled = False
     cfg.default.inference.window.overlap = 0.3
-    test_inference_cfg = getattr(cfg.test, "inference")
+    test_inference_cfg = cfg.test.inference
     test_inference_cfg.window.overlap = 0.4
     cfg._merge_context.explicit_field_paths = {
         "default.model.arch.type",
@@ -674,14 +690,15 @@ def test_runtime_merge_and_inference_profile_for_test_mode():
     assert cfg.model.arch.type == "mednext"
     assert cfg.model.monai.dropout == 0.15
     assert cfg.inference.test_time_augmentation.enabled is False
-    assert cfg.inference.sliding_window.overlap == 0.4
+    assert cfg.inference.window.overlap == 0.4
     print("[OK]Test mode runtime + inference profile merge works")
 
 
 def test_runtime_merge_test_data_section_overrides_runtime_data(tmp_path):
     """Mode-specific data merge should read overrides from test.data (not test.data_overrides)."""
     config_yaml = tmp_path / "cfg.yaml"
-    config_yaml.write_text("""
+    config_yaml.write_text(
+        """
 default:
   data:
     image_transform:
@@ -692,7 +709,8 @@ test:
       normalize: none
     val:
       image: "dummy.h5"
-""".strip())
+""".strip()
+    )
 
     cfg = load_config(config_yaml)
     cfg = resolve_default_profiles(cfg, mode="test")
@@ -700,32 +718,55 @@ test:
     print("[OK]test.data drives runtime data overrides")
 
 
-def test_inference_system_overrides_runtime_system_in_test_mode():
-    """inference.system stores test-mode resource overrides for inference."""
-    cfg = Config()
-    cfg.test = HydraTestConfig()
-    cfg.default.inference.system.num_gpus = 2
-    cfg.default.inference.system.num_workers = 3
-    test_inference_cfg = getattr(cfg.test, "inference")
-    test_inference_cfg.system.num_workers = 5
-    cfg._merge_context.explicit_field_paths = {
-        "default.inference.system.num_gpus",
-        "default.inference.system.num_workers",
-        "test.inference.system.num_workers",
-    }
+@pytest.mark.parametrize(
+    ("removed_yaml", "removed_path"),
+    [
+        ("system:\n      num_workers: 4", "default.inference.system"),
+        (
+            "test_time_augmentation:\n      flip_combinations: [[0]]",
+            "default.inference.test_time_augmentation.flip_combinations",
+        ),
+        (
+            "test_time_augmentation:\n      transforms: null",
+            "default.inference.test_time_augmentation.transforms",
+        ),
+    ],
+)
+def test_removed_dead_inference_fields_are_rejected_with_hint(tmp_path, removed_yaml, removed_path):
+    """Fields no stage ever read are gone; YAML that sets them gets a hint, not a bare error."""
+    config_yaml = tmp_path / "removed_inference_field.yaml"
+    config_yaml.write_text(
+        f"""
+default:
+  inference:
+    {removed_yaml}
+""".strip()
+    )
 
-    cfg = resolve_default_profiles(cfg, mode="test")
-    assert cfg.system.num_gpus == 1
-    assert cfg.system.num_workers == 8
-    assert cfg.inference.system.num_gpus == 2
-    assert cfg.inference.system.num_workers == 5
-    print("[OK]inference.system stores test-mode overrides")
+    escaped = removed_path.replace(".", r"\.")
+    with pytest.raises(ValueError, match=f"`{escaped}` was removed"):
+        load_config(config_yaml)
+
+
+def test_inference_runtime_alias_fields_are_gone_from_schema_and_dumps():
+    """One owner per inference concept: no alias attributes, none serialized."""
+    cfg = Config()
+    for alias in ("head", "select_channel", "crop_pad", "strategy", "do_eval", "sliding_window"):
+        assert not hasattr(cfg.inference, alias)
+    assert not hasattr(cfg.inference, "system")
+
+    cfg.inference.execution.do_eval = False
+    dumped = to_dict(cfg)["inference"]
+    assert dumped["execution"] == {"strategy": "whole_volume", "do_eval": False}
+    assert "do_eval" not in dumped and "sliding_window" not in dumped
+    assert from_dict(to_dict(cfg)).inference.execution.do_eval is False
 
 
 def test_enabled_flags_require_explicit_opt_in(tmp_path):
     """Most sections require explicit opt-in; image logging defaults to enabled."""
     config_yaml = tmp_path / "auto_enable.yaml"
-    config_yaml.write_text("""
+    config_yaml.write_text(
+        """
 inference:
   test_time_augmentation:
     flip_axes: all
@@ -742,7 +783,8 @@ monitor:
 optimization:
   ema:
     decay: 0.99
-""".strip())
+""".strip()
+    )
 
     cfg = load_config(config_yaml)
     cfg = resolve_default_profiles(cfg, mode="train")
@@ -750,16 +792,23 @@ optimization:
     assert cfg.inference.test_time_augmentation.enabled is False
     assert cfg.inference.save_results is False
     assert cfg.evaluation.enabled is False
-    assert cfg.monitor.logging.images.enabled is True
+    assert cfg.monitor.logging.images.enabled is False
+    assert cfg.monitor.logging.images.include_val is False
+    assert cfg.monitor.logging.csv and cfg.monitor.logging.detailed_losses
+    assert cfg.monitor.logging.progress_bar == "auto"
+    assert cfg.monitor.nan_detection.check_every_n_steps == 1
+    assert not cfg.model.channels_last_3d and not cfg.inference.model.prune_output_channels
+    assert cfg.inference.window.prefetch and cfg.inference.window.autocast_dtype is None
     assert cfg.optimization.ema.enabled is False
     # Explicit value in YAML should always win.
     assert cfg.monitor.early_stopping.enabled is False
     print("[OK]Enabled flags require explicit opt-in")
 
 
-def test_canonical_inference_sections_drive_runtime_aliases(tmp_path):
+def test_canonical_inference_sections_load(tmp_path):
     config_yaml = tmp_path / "canonical_inference.yaml"
-    config_yaml.write_text("""
+    config_yaml.write_text(
+        """
 inference:
   model:
     select_channel: [0, 1, 2]
@@ -780,15 +829,16 @@ inference:
   save_dtype: float16
 decoding:
   enabled: false
-""".strip())
+""".strip()
+    )
 
     cfg = load_config(config_yaml)
 
-    assert cfg.inference.strategy == "chunked"
-    assert cfg.inference.sliding_window.keep_input_on_cpu is True
-    assert cfg.inference.sliding_window.window_size == [144, 144, 144]
+    assert cfg.inference.execution.strategy == "chunked"
+    assert cfg.inference.window.keep_input_on_cpu is True
+    assert cfg.inference.window.window_size == [144, 144, 144]
     assert cfg.inference.model.output_dtype == "float16"
-    assert cfg.inference.select_channel == [0, 1, 2]
+    assert cfg.inference.model.select_channel == [0, 1, 2]
     assert cfg.inference.chunking.enabled is True
     assert cfg.inference.chunking.output_mode == "raw_prediction"
     assert cfg.inference.chunking.chunk_size == [1008, 1008, 1350]
@@ -814,10 +864,12 @@ decoding:
 )
 def test_inference_runtime_aliases_are_rejected_in_yaml(tmp_path, alias_yaml, canonical_path):
     config_yaml = tmp_path / "runtime_alias_inference.yaml"
-    config_yaml.write_text("""
+    config_yaml.write_text(
+        f"""
 inference:
   {alias_yaml}
-""".format(alias_yaml=alias_yaml).strip())
+""".strip()
+    )
 
     with pytest.raises(ValueError, match=canonical_path.replace(".", r"\.")):
         load_config(config_yaml)
@@ -825,12 +877,14 @@ inference:
 
 def test_stage_inference_runtime_aliases_are_rejected_in_yaml(tmp_path):
     config_yaml = tmp_path / "stage_runtime_alias_inference.yaml"
-    config_yaml.write_text("""
+    config_yaml.write_text(
+        """
 default:
   inference:
     save_prediction:
       enabled: true
-""".strip())
+""".strip()
+    )
 
     with pytest.raises(ValueError, match=r"default\.inference\.save_results"):
         load_config(config_yaml)
@@ -846,12 +900,14 @@ def test_inference_runtime_aliases_are_rejected_in_dict_and_cli():
 
 def test_removed_shared_stage_is_rejected(tmp_path):
     config_yaml = tmp_path / "removed_shared.yaml"
-    config_yaml.write_text("""
+    config_yaml.write_text(
+        """
 shared:
   model:
     arch:
       type: mednext
-""".strip())
+""".strip()
+    )
 
     with pytest.raises(ValueError, match="shared.*removed"):
         load_config(config_yaml)
@@ -859,11 +915,13 @@ shared:
 
 def test_nested_inference_decoding_is_rejected(tmp_path):
     config_yaml = tmp_path / "nested_inference_decoding.yaml"
-    config_yaml.write_text("""
+    config_yaml.write_text(
+        """
 inference:
   decoding:
     - name: decode_semantic
-""".strip())
+""".strip()
+    )
 
     with pytest.raises(Exception, match="decoding"):
         load_config(config_yaml)
@@ -871,11 +929,13 @@ inference:
 
 def test_nested_inference_evaluation_is_rejected(tmp_path):
     config_yaml = tmp_path / "nested_inference_evaluation.yaml"
-    config_yaml.write_text("""
+    config_yaml.write_text(
+        """
 inference:
   evaluation:
     enabled: true
-""".strip())
+""".strip()
+    )
 
     with pytest.raises(Exception, match="evaluation"):
         load_config(config_yaml)
@@ -883,11 +943,13 @@ inference:
 
 def test_removed_wandb_prefix_fields_are_rejected(tmp_path):
     config_yaml = tmp_path / "removed_wandb_prefix.yaml"
-    config_yaml.write_text("""
+    config_yaml.write_text(
+        """
 monitor:
   wandb:
     wandb_project: connectomics
-""".strip())
+""".strip()
+    )
 
     with pytest.raises(Exception, match="wandb_project"):
         load_config(config_yaml)
@@ -895,10 +957,12 @@ monitor:
 
 def test_removed_optimizer_step_aliases_are_rejected(tmp_path):
     config_yaml = tmp_path / "removed_optimizer_alias.yaml"
-    config_yaml.write_text("""
+    config_yaml.write_text(
+        """
 optimization:
   iter_num_per_epoch: 100
-""".strip())
+""".strip()
+    )
 
     with pytest.raises(Exception, match="iter_num_per_epoch"):
         load_config(config_yaml)
@@ -907,23 +971,27 @@ optimization:
 def test_shared_decoding_template_list_ref(tmp_path):
     """Allow list refs like `- template: decoding_bcd` under default.decoding."""
     base_yaml = tmp_path / "base.yaml"
-    base_yaml.write_text("""
+    base_yaml.write_text(
+        """
 decoding_templates:
   decoding_bcd:
     steps:
       - name: decode_instance_binary_contour_distance
         kwargs:
           min_instance_size: 3
-""".strip())
+""".strip()
+    )
 
     config_yaml = tmp_path / "config.yaml"
-    config_yaml.write_text(f"""
+    config_yaml.write_text(
+        f"""
 _base_: {base_yaml.name}
 default:
   decoding:
     steps:
       - template: decoding_bcd
-""".strip())
+""".strip()
+    )
 
     cfg = load_config(config_yaml)
     cfg = resolve_default_profiles(cfg, mode="test")
@@ -936,22 +1004,26 @@ default:
 def test_top_level_decoding_template_list_ref(tmp_path):
     """Allow list refs like `- template: decoding_bcd` under root decoding."""
     base_yaml = tmp_path / "base.yaml"
-    base_yaml.write_text("""
+    base_yaml.write_text(
+        """
 decoding_templates:
   decoding_bcd:
     steps:
       - name: decode_instance_binary_contour_distance
         kwargs:
           min_instance_size: 7
-""".strip())
+""".strip()
+    )
 
     config_yaml = tmp_path / "config.yaml"
-    config_yaml.write_text(f"""
+    config_yaml.write_text(
+        f"""
 _base_: {base_yaml.name}
 decoding:
   steps:
     - template: decoding_bcd
-""".strip())
+""".strip()
+    )
 
     cfg = load_config(config_yaml)
     assert cfg.decoding.steps is not None and len(cfg.decoding.steps) == 1
@@ -961,7 +1033,8 @@ decoding:
 
 def test_decoding_tuning_uses_structured_schema(tmp_path):
     config_yaml = tmp_path / "decoding_tuning.yaml"
-    config_yaml.write_text("""
+    config_yaml.write_text(
+        """
 decoding:
   tuning:
     enabled: true
@@ -973,7 +1046,8 @@ decoding:
           thresholds:
             range: [0.1, 0.9]
             step: 0.1
-""".strip())
+""".strip()
+    )
 
     cfg = load_config(config_yaml)
 
@@ -988,12 +1062,14 @@ decoding:
 
 def test_decoding_tuning_rejects_unknown_nested_keys(tmp_path):
     config_yaml = tmp_path / "bad_decoding_tuning.yaml"
-    config_yaml.write_text("""
+    config_yaml.write_text(
+        """
 decoding:
   tuning:
     enabled: true
     unknown_key: true
-""".strip())
+""".strip()
+    )
 
     with pytest.raises(Exception, match="unknown_key"):
         load_config(config_yaml)
@@ -1002,7 +1078,8 @@ decoding:
 def test_loss_profile_positional_overrides(tmp_path):
     """Loss profile + overrides dict patches individual list entries by index."""
     base_yaml = tmp_path / "base.yaml"
-    base_yaml.write_text("""
+    base_yaml.write_text(
+        """
 loss_profiles:
   loss_binary:
     losses:
@@ -1012,10 +1089,12 @@ loss_profiles:
       - function: DiceLoss
         weight: 1.0
         kwargs: {sigmoid: true, smooth_nr: 1e-5, smooth_dr: 1e-5}
-""".strip())
+""".strip()
+    )
 
     config_yaml = tmp_path / "config.yaml"
-    config_yaml.write_text(f"""
+    config_yaml.write_text(
+        f"""
 _base_: {base_yaml.name}
 default:
   model:
@@ -1024,7 +1103,8 @@ default:
       overrides:
         0: {{pos_weight: auto}}
         1: {{weight: 0.5}}
-""".strip())
+""".strip()
+    )
 
     cfg = load_config(config_yaml)
     cfg = resolve_default_profiles(cfg, mode="train")
@@ -1204,3 +1284,18 @@ def main():
 
 if __name__ == "__main__":
     main()
+
+
+@pytest.mark.parametrize(
+    "field,value", [("progress_bar", "on"), ("check_every_n_steps", 0), ("autocast_dtype", "fp32")]
+)
+def test_invalid_performance_settings(field, value):
+    cfg = Config()
+    section = {
+        "progress_bar": cfg.monitor.logging,
+        "check_every_n_steps": cfg.monitor.nan_detection,
+        "autocast_dtype": cfg.inference.window,
+    }[field]
+    setattr(section, field, value)
+    with pytest.raises(ValueError, match=field):
+        validate_config(cfg)

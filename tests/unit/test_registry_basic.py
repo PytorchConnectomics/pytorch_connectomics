@@ -141,7 +141,7 @@ def test_missing_architecture():
 
     try:
         get_architecture_builder("nonexistent_model")
-        assert False, "Should have raised ValueError"
+        raise AssertionError("Should have raised ValueError")
     except ValueError as e:
         assert "not found" in str(e), "Error message should mention 'not found'"
         print("  [OK]Correctly raises ValueError for missing architecture\n")

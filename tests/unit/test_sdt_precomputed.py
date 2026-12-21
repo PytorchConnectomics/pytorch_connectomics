@@ -3,7 +3,7 @@
 import numpy as np
 import pytest
 
-from connectomics.data.processing.distance import (
+from connectomics.data.processing.skeleton_edt import (
     _batch_skeletonize,
     skeleton_aware_distance_transform,
     skeleton_aware_edt_from_skeleton_vol,
@@ -83,7 +83,10 @@ class TestSDTPrecomputedMatchesDirect:
 
         # Path 1: direct (skeletonize + EDT in one call)
         sdt_direct = skeleton_aware_distance_transform(
-            label, resolution=resolution, alpha=alpha, bg_value=bg_value,
+            label,
+            resolution=resolution,
+            alpha=alpha,
+            bg_value=bg_value,
         )
 
         # Path 2: precomputed skeleton volume, then EDT from it
@@ -96,7 +99,11 @@ class TestSDTPrecomputedMatchesDirect:
                 skel_vol[verts[:, 0], verts[:, 1], verts[:, 2]] = inst_id
 
         sdt_precomputed = skeleton_aware_edt_from_skeleton_vol(
-            label, skel_vol, resolution=resolution, alpha=alpha, bg_value=bg_value,
+            label,
+            skel_vol,
+            resolution=resolution,
+            alpha=alpha,
+            bg_value=bg_value,
         )
 
         # Both should have the same shape and close values
@@ -105,7 +112,8 @@ class TestSDTPrecomputedMatchesDirect:
         # Background regions should match exactly
         bg_mask = label == 0
         np.testing.assert_array_equal(
-            sdt_direct[bg_mask], sdt_precomputed[bg_mask],
+            sdt_direct[bg_mask],
+            sdt_precomputed[bg_mask],
             err_msg="Background values differ",
         )
 
@@ -113,8 +121,10 @@ class TestSDTPrecomputedMatchesDirect:
         # but with padding=False they should match)
         fg_mask = label > 0
         np.testing.assert_allclose(
-            sdt_direct[fg_mask], sdt_precomputed[fg_mask],
-            atol=1e-5, rtol=1e-5,
+            sdt_direct[fg_mask],
+            sdt_precomputed[fg_mask],
+            atol=1e-5,
+            rtol=1e-5,
             err_msg="Foreground SDT values differ between direct and precomputed paths",
         )
 

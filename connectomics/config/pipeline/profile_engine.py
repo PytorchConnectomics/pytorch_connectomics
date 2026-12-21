@@ -1,5 +1,5 @@
 """
-YAML profile engine for Hydra configuration system.
+YAML profile engine for OmegaConf configuration system.
 
 Contains profile applier classes, declarative registration tables,
 and the engine that resolves profile references in YAML configs.
@@ -168,7 +168,7 @@ def _reject_removed_stage_keys(yaml_conf: DictConfig) -> None:
     if "shared" not in yaml_conf:
         return
     raise ValueError(
-        "Top-level 'shared' config section has been removed. " "Use top-level 'default' instead."
+        "Top-level 'shared' config section has been removed. Use top-level 'default' instead."
     )
 
 
@@ -276,6 +276,7 @@ class ValueProfileApplier(YamlProfileApplier):
         else:
             OmegaConf.update(yaml_conf, self.target_path, profiles[selected], force_add=True)
 
+        assert selected_path is not None
         self._apply_list_overrides(yaml_conf, selected_path)
 
         # Pipeline profiles are selected via `default.pipeline_profile`, but some
@@ -551,9 +552,9 @@ _VALUE_PROFILE_FAMILIES: List[Tuple[str, Tuple[str, ...], str, str, bool, Option
 ]
 
 
-def _build_value_profile_specs() -> (
-    List[Tuple[List[str], str, str, bool, Tuple[str, ...], Optional[str]]]
-):
+def _build_value_profile_specs() -> List[
+    Tuple[List[str], str, str, bool, Tuple[str, ...], Optional[str]]
+]:
     specs: List[Tuple[List[str], str, str, bool, Tuple[str, ...], Optional[str]]] = []
 
     for profiles_key, stages, selector_rel, target_rel, merge, list_key in _VALUE_PROFILE_FAMILIES:

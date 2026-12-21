@@ -101,6 +101,7 @@ def classify_end_quality(
         return "unknown", "not_judged_by_ends", None
     if not measured:
         return "unknown", "no_skeleton", None
+
     def explained(end: dict) -> bool:
         if end.get("spur") or end.get("at_border"):
             return True

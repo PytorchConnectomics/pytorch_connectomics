@@ -14,6 +14,7 @@ from ..data.processing.affinity import (
     resolve_stacked_label_channel_count,
 )
 from ..utils.channel_slices import resolve_channel_range
+from ..utils.config_access import cfg_get
 
 ValidityBox = tuple[slice, ...]
 ValidityEntry = Optional[Union[ValidityBox, torch.Tensor]]
@@ -60,10 +61,10 @@ class ViewValidity:
     channels: tuple[ValidityEntry, ...]
 
     @classmethod
-    def all_valid(cls, num_channels: int) -> "ViewValidity":
+    def all_valid(cls, num_channels: int) -> ViewValidity:
         return cls((None,) * int(num_channels))
 
-    def select(self, indices: Optional[Sequence[int]]) -> "ViewValidity":
+    def select(self, indices: Optional[Sequence[int]]) -> ViewValidity:
         if indices is None:
             return self
         return ViewValidity(tuple(self.channels[int(index)] for index in indices))
@@ -131,12 +132,6 @@ def _source_slices_for_shift(spatial_shape: Sequence[int], shift: Sequence[int])
     return tuple(slices)
 
 
-def _mapping_get(value: Any, key: str, default: Any = None) -> Any:
-    if isinstance(value, Mapping):
-        return value.get(key, default)
-    return getattr(value, key, default)
-
-
 def _resolve_raw_affinity_groups(
     cfg: Any,
     *,
@@ -149,12 +144,12 @@ def _resolve_raw_affinity_groups(
 
     total_label = resolve_stacked_label_channel_count(cfg)
     model_cfg = getattr(cfg, "model", None)
-    heads = _mapping_get(model_cfg, "heads", {}) or {}
+    heads = cfg_get(model_cfg, "heads", {}) or {}
     if not isinstance(heads, Mapping):
         heads = {}
 
     if not heads:
-        declared = _mapping_get(model_cfg, "out_channels", None)
+        declared = cfg_get(model_cfg, "out_channels", None)
         if declared is None or int(declared) != num_raw or total_label != num_raw:
             raise ValueError(
                 "Affinity TTA requires an unambiguous raw-output to stacked-label mapping. "
@@ -172,7 +167,7 @@ def _resolve_raw_affinity_groups(
                 "model head and declare model.heads.<name>.target_slice."
             )
         head_cfg = heads[head_name]
-        target_slice = _mapping_get(head_cfg, "target_slice", None)
+        target_slice = cfg_get(head_cfg, "target_slice", None)
         if target_slice is not None:
             start, stop = resolve_channel_range(
                 target_slice,
@@ -186,7 +181,7 @@ def _resolve_raw_affinity_groups(
                 )
             raw_window = (start, stop)
         else:
-            head_width = int(_mapping_get(head_cfg, "out_channels", 0))
+            head_width = int(cfg_get(head_cfg, "out_channels", 0))
             if len(heads) != 1 or head_width != num_raw or total_label != num_raw:
                 raise ValueError(
                     f"Affinity TTA cannot prove the label mapping for model head {head_name!r}. "
@@ -219,7 +214,7 @@ def _resolve_raw_affinity_groups(
         # bijection check below, which is the check that can actually see it.
         sub_offsets = [
             tuple(offset)
-            for offset in offsets[overlap_start - group_start:overlap_stop - group_start]
+            for offset in offsets[overlap_start - group_start : overlap_stop - group_start]
         ]
         local_start = overlap_start - window_start
         local_stop = overlap_stop - window_start
@@ -347,6 +342,45 @@ def validate_affinity_output(plan: Optional[AffinityTTAPlan], prediction: torch.
         )
 
 
+def _plan_selected_view(
+    view_plan: Optional[AffinityViewPlan],
+    selected_indices: Sequence[int],
+    num_raw: int,
+) -> Optional[tuple[list[int], Optional[AffinityViewPlan]]]:
+    """Map canonical ``selected_indices`` back to the minimal raw channels for one view.
+
+    Returns ``(needed_raw_src, compact_view_plan)`` when ``selected_indices`` is a strict
+    duplicate-free subset of ``range(num_raw)``, else ``None``.
+    """
+    selected = [int(i) for i in selected_indices]
+    if not selected or len(selected) >= int(num_raw) or len(set(selected)) != len(selected):
+        return None
+
+    move_by_dst = {m.dst: m for m in view_plan.moves} if view_plan is not None else {}
+    raw_sources: list[int] = []
+    shifts: list[Optional[tuple[int, ...]]] = []
+    for dst in selected:
+        move = move_by_dst.get(dst)
+        if move is not None:
+            raw_sources.append(int(move.src))
+            shifts.append(move.shift)
+        else:
+            raw_sources.append(dst)
+            shifts.append(None)
+
+    needed_src = sorted(set(raw_sources))
+    if len(needed_src) >= int(num_raw):
+        return None
+    src_to_compact = {raw_ch: compact_idx for compact_idx, raw_ch in enumerate(needed_src)}
+    compact_moves = tuple(
+        ChannelMove(src=src_to_compact[raw_src], dst=out_idx, shift=shift)
+        for out_idx, (raw_src, shift) in enumerate(zip(raw_sources, shifts))
+    )
+    compact_partial = frozenset(m.dst for m in compact_moves if m.shift is not None)
+    compact_plan = AffinityViewPlan(moves=compact_moves, partial_channels=compact_partial)
+    return needed_src, compact_plan
+
+
 def invert_view(
     prediction: torch.Tensor,
     *,
@@ -369,11 +403,20 @@ def invert_view(
         spatial = torch.flip(spatial, dims=[int(axis) + 2 for axis in flip_axes])
 
     validate_affinity_output(tta_plan, spatial)
-    validity: list[ValidityEntry] = [None] * int(spatial.shape[1])
+    num_channels = int(spatial.shape[1])
+    validity: list[ValidityEntry] = [None] * num_channels
     if view_plan is None or not view_plan.moves:
         return spatial, ViewValidity(tuple(validity))
 
-    corrected = spatial.clone()
+    if all(move.src == move.dst and move.shift is None for move in view_plan.moves):
+        return spatial, ViewValidity(tuple(validity))
+
+    written_dsts = {move.dst for move in view_plan.moves}
+    if len(written_dsts) == num_channels:
+        corrected = torch.empty_like(spatial)
+    else:
+        corrected = spatial.clone()
+
     spatial_shape = tuple(int(value) for value in spatial.shape[2:])
     for move in view_plan.moves:
         if move.shift is None:

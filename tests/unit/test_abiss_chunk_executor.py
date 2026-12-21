@@ -16,6 +16,29 @@ import yaml
 from connectomics.runtime import abiss_chunk
 
 
+def test_abiss_build_identity_detects_changed_binaries_and_worker_scripts(tmp_path, monkeypatch):
+    home = tmp_path / "installation"
+    binary = home / "build/ws"
+    binary.parent.mkdir(parents=True)
+    with pytest.raises(RuntimeError, match="missing build/ws"):
+        abiss_chunk._abiss_build_identity(home)
+    binary.write_bytes(b"first binary")
+    initial = abiss_chunk._abiss_build_identity(home)
+    assert initial.startswith("ws-sha256:")
+    binary.write_bytes(b"replacement")
+    assert initial != abiss_chunk._abiss_build_identity(home)
+
+    (home / ".git").mkdir()
+    binary.chmod(0o755)
+    monkeypatch.setattr(abiss_chunk.subprocess, "check_output", lambda *a, **kw: "fixture\n")
+    tracked = abiss_chunk._abiss_build_identity(home)
+    assert tracked.startswith("git:fixture:runtime-sha256:")
+    worker = home / "scripts/worker.sh"
+    worker.parent.mkdir()
+    worker.write_text("echo hello")
+    assert tracked != abiss_chunk._abiss_build_identity(home)
+
+
 def _prepared(
     tmp_path: Path,
     *,
@@ -167,7 +190,7 @@ def test_competitive_growth_names_the_watershed_it_reads(
     """nucleus_competition.py refuses a watershed it cannot identify.
 
     It looks for a manifest.json under WS_PATH carrying `abiss_build_id` and
-    `provenance_sha`, and the only writer used to be the seuron replay driver -- so a
+    `provenance_sha`, and the only writer used to be an external driver -- so a
     chunk config with NUC_PATH ran the watershed and then died at the new stage.
     """
     ws_dir = tmp_path / "precomputed" / "ws"
@@ -327,6 +350,7 @@ def test_runtime_secrets_stages_param_without_touching_credential_source(
     result = abiss_chunk.run_abiss_chunk(prepared, execute=True)
 
     assert json.loads(prepared.param_path.read_text()) == dict(prepared.param_payload)
+    assert prepared.runtime_secrets_dir is not None
     runtime_param = prepared.runtime_secrets_dir / "param"
     assert json.loads(runtime_param.read_text()) == dict(prepared.param_payload)
     runtime_credential = prepared.runtime_secrets_dir / "s3-secret"

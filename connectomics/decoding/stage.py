@@ -9,8 +9,10 @@ from typing import Any
 
 import numpy as np
 
-from .graph import normalize_graph, run_decode_graph
-from .pipeline import apply_decode_mode, resolve_decode_modes_from_cfg
+from ..utils.config_access import cfg_get
+from ..utils.decode_spec import normalize_graph, resolve_decode_modes_from_cfg
+from .graph import run_decode_graph
+from .pipeline import apply_decode_mode
 
 logger = logging.getLogger(__name__)
 
@@ -25,32 +27,24 @@ class DecodingStageResult:
     duration_s: float
 
 
-def _cfg_get(cfg: Any, name: str, default: Any = None) -> Any:
-    if cfg is None:
-        return default
-    if isinstance(cfg, dict):
-        return cfg.get(name, default)
-    return getattr(cfg, name, default)
-
-
 def _resolve_decode_graph_from_cfg(cfg: Any) -> Any:
-    decoding = _cfg_get(cfg, "decoding", None)
+    decoding = cfg_get(cfg, "decoding", None)
     if not decoding:
         return None
-    return _cfg_get(decoding, "graph", None)
+    return cfg_get(decoding, "graph", None)
 
 
 def apply_decoding_postprocessing(cfg: Any, data: np.ndarray) -> np.ndarray:
     """Apply postprocessing configured under ``cfg.decoding.postprocessing``."""
-    decoding_cfg = _cfg_get(cfg, "decoding", None)
-    postprocessing = _cfg_get(decoding_cfg, "postprocessing", None)
-    if not _cfg_get(postprocessing, "enabled", False):
+    decoding_cfg = cfg_get(cfg, "decoding", None)
+    postprocessing = cfg_get(decoding_cfg, "postprocessing", None)
+    if not cfg_get(postprocessing, "enabled", False):
         return data
 
     output = data
-    binary_config = _cfg_get(postprocessing, "binary", None)
-    if binary_config is not None and _cfg_get(binary_config, "enabled", False):
-        from .postprocess import apply_binary_postprocessing
+    binary_config = cfg_get(postprocessing, "binary", None)
+    if binary_config is not None and cfg_get(binary_config, "enabled", False):
+        from . import apply_binary_postprocessing
 
         if output.ndim in (4, 5):
             batch_size = output.shape[0]
@@ -84,7 +78,7 @@ def apply_decoding_postprocessing(cfg: Any, data: np.ndarray) -> np.ndarray:
 
         output = np.stack(results, axis=0)
 
-    instance_cc3d_config = _cfg_get(postprocessing, "instance_cc3d", None)
+    instance_cc3d_config = cfg_get(postprocessing, "instance_cc3d", None)
     if instance_cc3d_config is not None:
         import cc3d
 
@@ -92,34 +86,44 @@ def apply_decoding_postprocessing(cfg: Any, data: np.ndarray) -> np.ndarray:
         connectivity = cc3d_cfg.get("connectivity", 6)
         min_size = cc3d_cfg.get("min_size", 0)
 
-        spatial = output
-        had_batch = False
-        if spatial.ndim == 4:
-            had_batch = True
-            spatial = spatial[0]
+        if output.ndim == 4:
+            relabeled_items = []
+            for batch_item in output:
+                relabeled_item = cc3d.connected_components(
+                    batch_item.astype(np.uint32), connectivity=connectivity
+                )
+                if min_size > 0:
+                    relabeled_item = cc3d.dust(
+                        relabeled_item, threshold=min_size, connectivity=connectivity
+                    )
+                relabeled_items.append(relabeled_item)
+            output = np.stack(relabeled_items, axis=0)
+            total_instances = sum(max(len(np.unique(item)) - 1, 0) for item in relabeled_items)
+        else:
+            relabeled = cc3d.connected_components(
+                output.astype(np.uint32), connectivity=connectivity
+            )
+            if min_size > 0:
+                relabeled = cc3d.dust(relabeled, threshold=min_size, connectivity=connectivity)
+            output = relabeled
+            total_instances = max(len(np.unique(relabeled)) - 1, 0)
 
-        relabeled = cc3d.connected_components(spatial.astype(np.uint32), connectivity=connectivity)
-        if min_size > 0:
-            relabeled = cc3d.dust(relabeled, threshold=min_size, connectivity=connectivity)
-
-        output = relabeled[np.newaxis, ...] if had_batch else relabeled
         logger.info(
             "Instance cc3d postprocessing: connectivity=%d, min_size=%d, instances=%d",
             connectivity,
             min_size,
-            len(np.unique(relabeled)) - 1,
+            total_instances,
         )
 
-    output_transpose = _cfg_get(postprocessing, "output_transpose", [])
+    output_transpose = cfg_get(postprocessing, "output_transpose", [])
     if output_transpose:
         try:
             output = np.transpose(output, axes=output_transpose)
         except Exception as exc:
-            logger.warning(
-                "Transpose failed with axes %s: %s. Keeping original shape.",
-                output_transpose,
-                exc,
-            )
+            raise ValueError(
+                f"output_transpose={output_transpose!r} failed for output shape {output.shape}: "
+                f"{exc}"
+            ) from exc
 
     return output
 
@@ -156,6 +160,29 @@ def _read_affinity_mask_spec(mask_path: str) -> dict | None:
     }
 
 
+def _read_source_spatial_shape(src_image: str) -> tuple[int, ...]:
+    """Read the 3D spatial shape of a Zarr array/group or HDF5 source image."""
+    src_lower = str(src_image).lower()
+    if src_lower.endswith((".h5", ".hdf5")):
+        import h5py
+
+        with h5py.File(src_image, "r") as handle:
+            ds_name = "main" if "main" in handle else next(iter(handle.keys()))
+            raw_shape = tuple(int(v) for v in handle[ds_name].shape)
+    else:
+        import zarr
+
+        node = zarr.open(src_image, mode="r")
+        if hasattr(node, "keys") and not hasattr(node, "shape"):
+            ds_name = "main" if "main" in node else next(iter(node.keys()))
+            node = node[ds_name]
+        raw_shape = tuple(int(v) for v in node.shape)
+
+    if len(raw_shape) == 4:
+        return raw_shape[1:]
+    return raw_shape[:3]
+
+
 def _maybe_apply_affinity_mask(cfg: Any, predictions: np.ndarray) -> np.ndarray:
     """Zero affinity channels at masked-out voxels per ``decoding.affinity_mask_path``.
 
@@ -170,8 +197,8 @@ def _maybe_apply_affinity_mask(cfg: Any, predictions: np.ndarray) -> np.ndarray:
       external producers), fall back to reading the full ``(X, Y, Z) uint8``
       mask and zeroing per channel via boolean fancy indexing.
     """
-    decoding_cfg = _cfg_get(cfg, "decoding", None)
-    mask_path = _cfg_get(decoding_cfg, "affinity_mask_path", "") or ""
+    decoding_cfg = cfg_get(cfg, "decoding", None)
+    mask_path = cfg_get(decoding_cfg, "affinity_mask_path", "") or ""
     if not mask_path:
         return predictions
     if predictions.ndim != 4:
@@ -186,18 +213,20 @@ def _maybe_apply_affinity_mask(cfg: Any, predictions: np.ndarray) -> np.ndarray:
 
         src_image = spec.get("image_path") or spec.get("source_image") or ""
         if src_image:
-            import zarr
-
-            src_shape = tuple(zarr.open(src_image, mode="r").shape[:3])
+            src_shape = _read_source_spatial_shape(src_image)
             if src_shape != tuple(predictions.shape[1:]):
                 raise ValueError(
                     f"affinity_mask spec was built for source_image shape "
                     f"{src_shape}; current predictions have spatial shape "
                     f"{tuple(predictions.shape[1:])} ({mask_path})"
                 )
-        if spec["high_z"] - spec["low_z"] > predictions.shape[-1]:
+        if (
+            spec["low_z"] < 0
+            or spec["high_z"] > predictions.shape[-1]
+            or spec["high_z"] < spec["low_z"]
+        ):
             raise ValueError(
-                f"affinity_mask spec z range exceeds prediction z extent: "
+                f"affinity_mask spec z range is out of bounds for prediction z extent: "
                 f"[{spec['low_z']}, {spec['high_z']}) vs Z={predictions.shape[-1]}"
             )
         t0 = time.time()
@@ -205,9 +234,15 @@ def _maybe_apply_affinity_mask(cfg: Any, predictions: np.ndarray) -> np.ndarray:
         logger.info(
             "Applied affinity mask via spec %s in %.2fs: z=[%d,%d) "
             "border_width=%d bg_thresh=%d zeroed=%d/%d (%.2f%%) across %d channels",
-            mask_path, time.time() - t0,
-            spec["low_z"], spec["high_z"], spec["border_width"], spec["bg_thresh"],
-            n_zero, n_total, 100.0 * n_zero / max(n_total, 1),
+            mask_path,
+            time.time() - t0,
+            spec["low_z"],
+            spec["high_z"],
+            spec["border_width"],
+            spec["bg_thresh"],
+            n_zero,
+            n_total,
+            100.0 * n_zero / max(n_total, 1),
             predictions.shape[0],
         )
         return predictions
@@ -227,15 +262,13 @@ def _maybe_apply_affinity_mask(cfg: Any, predictions: np.ndarray) -> np.ndarray:
             mask = f[keys[0]][...]
     if mask.shape != predictions.shape[1:]:
         raise ValueError(
-            f"affinity_mask shape {mask.shape} != predictions spatial shape "
-            f"{predictions.shape[1:]}"
+            f"affinity_mask shape {mask.shape} != predictions spatial shape {predictions.shape[1:]}"
         )
     zero_idx = (mask == 0) if mask.dtype != np.bool_ else ~mask
     n_zero = int(zero_idx.sum())
     n_total = int(zero_idx.size)
     logger.info(
-        "Applying affinity mask (legacy load) %s: zeroing %d/%d voxels "
-        "(%.2f%%) across %d channels",
+        "Applying affinity mask (legacy load) %s: zeroing %d/%d voxels (%.2f%%) across %d channels",
         mask_path,
         n_zero,
         n_total,

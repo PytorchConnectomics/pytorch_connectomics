@@ -5,9 +5,6 @@ from __future__ import annotations
 import argparse
 import re
 from pathlib import Path
-from types import SimpleNamespace
-
-import pytest
 
 from connectomics.config import Config, save_config
 from connectomics.runtime.cli import setup_config

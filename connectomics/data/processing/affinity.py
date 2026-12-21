@@ -2,14 +2,16 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import Any, Optional
+from typing import TYPE_CHECKING, Any, Optional, Sequence, Tuple
 
 import numpy as np
-import torch
 
 from ...utils.channel_slices import resolve_channel_range
+from ...utils.config_access import cfg_get
+
+if TYPE_CHECKING:
+    import torch
 
 __all__ = [
     "AFFINITY_MODES",
@@ -67,7 +69,7 @@ class AffinityTarget:
             )
 
     @property
-    def shape(self) -> tuple[int, ...]:
+    def shape(self) -> Tuple[int, ...]:
         return self.values.shape
 
     @property
@@ -96,31 +98,20 @@ def normalize_affinity_mode(mode: Any) -> str:
     return normalized
 
 
-def _mapping_get(task: Any, key: str, default: Any = None) -> Any:
-    if isinstance(task, dict):
-        return task.get(key, default)
-    if hasattr(task, "get"):
-        try:
-            return task.get(key, default)
-        except TypeError:
-            pass
-    return getattr(task, key, default)
-
-
 def _task_name(task: Any) -> Optional[str]:
     if isinstance(task, str):
         return task
-    name = _mapping_get(task, "name", None)
+    name = cfg_get(task, "name", None)
     if name is not None:
         return name
-    task_name = _mapping_get(task, "task", None)
+    task_name = cfg_get(task, "task", None)
     if task_name is not None:
         return task_name
-    return _mapping_get(task, "type", None)
+    return cfg_get(task, "type", None)
 
 
 def _task_kwargs(task: Any) -> dict[str, Any]:
-    raw = _mapping_get(task, "kwargs", None)
+    raw = cfg_get(task, "kwargs", None)
     if raw is None:
         return {}
     if isinstance(raw, dict):
@@ -411,6 +402,8 @@ def compute_affinity_valid_mask(
     """
     mode = normalize_affinity_mode(affinity_mode)
     num_channels = len(offsets)
+    import torch
+
     mask = torch.zeros(num_channels, *spatial_shape, device=device, dtype=torch.bool)
 
     for i, offset in enumerate(offsets):
@@ -425,7 +418,7 @@ def compute_affinity_valid_mask(
 
 def seg_to_affinity(
     seg: np.ndarray,
-    offsets: Optional[list[str]] = None,
+    offsets: Optional[Sequence[str | tuple[int, int, int]]] = None,
     long_range: Optional[int] = None,
     affinity_mode: str = "deepem",
     semantic: bool = False,
@@ -434,7 +427,7 @@ def seg_to_affinity(
     Compute affinity maps from segmentation.
 
     ``deepem`` stores each edge at the destination voxel. ``banis`` stores
-    each edge at the source voxel and follows BANIS target semantics.
+    each edge at the source voxel and follows ``lib/banis`` target semantics.
     Edges outside the valid source/destination region, or touching ``seg == -1``
     unlabeled voxels, are marked invalid in the returned mask.
 
@@ -442,7 +435,7 @@ def seg_to_affinity(
     spatial dimensions — offset ``(a, b, c)`` shifts along ``seg`` axes 0, 1, 2
     in that order, regardless of whether callers label them ZYX or XYZ. The
     user is responsible for keeping the disk layout, label-target generation,
-    and decoder expectations on the same axis convention. Your BANIS
+    and decoder expectations on the same axis convention. Your ``lib/banis``
     setup stores zarr volumes XYZ and reads them without a spatial transpose,
     so axis 0 = X here, matching BANIS's ``comp_affinities``.
 
@@ -477,7 +470,7 @@ def seg_to_affinity(
         :class:`AffinityTarget` carrying ``values`` (bool) and ``mask`` (bool),
         each of shape ``(num_channels, A0, A1, A2)``. The two ``affinity_mode``s
         differ only in the edge-storage convention; the masking machinery is
-        identical, mirroring BANIS's ``loss_mask`` and DeepEM's
+        identical, mirroring ``lib/banis``'s ``loss_mask`` and ``lib/DeepEM``'s
         ``affinity_mask`` / valid-crop semantics.
     """
     mode = normalize_affinity_mode(affinity_mode)
@@ -497,19 +490,42 @@ def seg_to_affinity(
 
     num_channels = len(parsed_offsets)
     values = np.zeros((num_channels, *seg.shape), dtype=bool)
-    mask = np.zeros_like(values, dtype=bool)
-    labeled_mask = seg != -1
+    mask = np.zeros((num_channels, *seg.shape), dtype=bool)
+
+    seg_cmp = seg
+    if seg.size > 0 and np.issubdtype(seg.dtype, np.unsignedinteger):
+        has_ignore = False
+    elif seg.size > 0 and np.issubdtype(seg.dtype, np.integer):
+        lo = int(seg.min())
+        hi = int(seg.max())
+        has_ignore = lo <= -1 and bool((seg == -1).any())
+        # Narrowing to int16 doubles AVX2 comparison width across many affinity offsets.
+        if seg.itemsize > 2 and num_channels >= 6 and -32768 <= lo and hi <= 32767:
+            seg_cmp = seg.astype(np.int16)
+    else:
+        has_ignore = bool((seg == -1).any())
+
+    fg = seg_cmp > 0
+    labeled_mask = (seg_cmp != -1) if has_ignore else None
 
     for i, offset in enumerate(parsed_offsets):
         if all(value == 0 for value in offset):
-            values[i] = seg > 0
-            mask[i] = labeled_mask
+            values[i] = fg
+            if has_ignore:
+                assert labeled_mask is not None
+                mask[i] = labeled_mask
+            else:
+                mask[i] = True
             continue
 
         src_slice, dst_slice = _source_destination_slices(offset)
         storage_slice = dst_slice if mode == "deepem" else src_slice
-        values[i][storage_slice] = (seg[src_slice] == seg[dst_slice]) & (seg[storage_slice] > 0)
-        mask[i][storage_slice] = labeled_mask[src_slice] & labeled_mask[dst_slice]
+        values[i][storage_slice] = (seg_cmp[src_slice] == seg_cmp[dst_slice]) & fg[storage_slice]
+        if has_ignore:
+            assert labeled_mask is not None
+            mask[i][storage_slice] = labeled_mask[src_slice] & labeled_mask[dst_slice]
+        else:
+            mask[i][storage_slice] = True
 
     return AffinityTarget(values=values, mask=mask, affinity_mode=mode)
 
@@ -524,7 +540,7 @@ def local_caliber(
     NOT the same thing as ``distance_transform_edt(seg > 0)``. That EDT is how
     far a voxel sits below the nearest membrane, so it is small both inside a
     genuinely thin neurite AND just under the membrane of a thick one. Measured
-    on a exm 256^3 crop, 76.8% of the voxels with EDT < 27 nm actually live in
+    on a microscopy 256^3 crop, 76.8% of the voxels with EDT < 27 nm actually live in
     processes whose caliber exceeds 72 nm, and their median true caliber is
     120 nm (``corr(edt, caliber) = 0.56``). Anything that means to say "this
     process is thin" and reaches for the raw EDT is measuring the wrong thing.
@@ -562,7 +578,7 @@ def local_caliber(
 
 def seg_to_thin_affinity_weight(
     seg: np.ndarray,
-    offsets: Optional[list[str]] = None,
+    offsets: Optional[Sequence[str | tuple[int, int, int]]] = None,
     long_range: Optional[int] = None,
     affinity_mode: str = "banis",
     resolution: Sequence[float] = (1.0, 1.0, 1.0),
@@ -573,7 +589,7 @@ def seg_to_thin_affinity_weight(
 ) -> np.ndarray:
     """Per-edge affinity loss weight that upweights TRUE edges on thin processes.
 
-    Motivation from affinity separability measurements:
+    Motivation (measured on a reference volume):
     the predicted affinity on genuine same-instance edges falls with the local
     caliber of the process -- median 0.52 below 27 nm, then 0.62, 0.67, 0.74 above
     72 nm -- while the affinity on cross-instance edges is flat at 0.36 (p95 0.51)

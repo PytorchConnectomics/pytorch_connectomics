@@ -35,6 +35,7 @@ def register_architecture(name: str):
             warnings.warn(
                 f"Architecture '{name}' already registered. Overwriting previous registration.",
                 UserWarning,
+                stacklevel=2,
             )
         _ARCHITECTURE_REGISTRY[name] = builder_fn
         return builder_fn

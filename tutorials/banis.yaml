@@ -51,7 +51,7 @@ default:
       normalize: "divide-255"
     # Match BANIS target semantics:
     # - 6 channels only: short-range + long-range@10
-    # - source zarr is XYZ and stays XYZ, matching the BANIS source layout
+    # - source zarr is XYZ and stays XYZ, matching lib/banis
     # - decode_affinity_cc expects the first 3 channels in axis0, axis1, axis2 order
     label_transform:
       erosion: 0
@@ -87,7 +87,7 @@ default:
       keep_input_on_cpu: true
       sw_device: cuda
       output_device: cpu
-      # Match BANIS sliding-window inference: 128^3 windows, 50% overlap,
+      # Match lib/banis patched_inference: 128^3 windows, 50% overlap,
       # snap-to-edge grid, and distance-transform blending.
       window_size: [128, 128, 128]
       sw_batch_size: 8
@@ -108,7 +108,9 @@ default:
     - name: decode_affinity_cc
       kwargs:
         threshold: 0.75
-        backend: numba
+        # slab = same labels as numba, ~9x faster on a 1500x1500x1350 NISB quarter
+        # (23 s vs 210 s, 16 threads; measured 2026-12-05).
+        backend: slab
         # affinity_mode=banis stores edges at the source voxel.
         edge_offset: 0
 
@@ -148,9 +150,6 @@ train:
       enabled: false
   monitor:
     logging:
-      scalar:
-        loss: [train_loss_total_epoch, val_loss_total]
-        loss_every_n_steps: 100
       images:
         max_images: 8
         num_slices: 2

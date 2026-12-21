@@ -1,10 +1,10 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, Optional
 
 from .data import DataConfig
-from .decoding import DecodingConfig
+from .decoding import DecodingConfig, TuningParameterConfig
 from .evaluation import EvaluationConfig
 from .inference import InferenceConfig
 from .model import ModelConfig
@@ -51,26 +51,13 @@ class TestConfig:
 
 
 @dataclass
-class ParameterConfig:
-    """Single parameter configuration for optimization."""
-
-    type: str  # "float", "int", "categorical"
-    range: List[Any]  # [min, max] for numeric, [options...] for categorical
-    step: Optional[float] = None
-    log: bool = False
-    param_group: Optional[str] = None  # For tuple parameters
-    tuple_index: Optional[int] = None  # Position in tuple
-    description: Optional[str] = None
-
-
-@dataclass
 class DecodingParameterSpace:
     """Decoding function parameter space configuration."""
 
     enabled: bool = False
     function_name: str = "decode_semantic"
     defaults: Dict[str, Any] = field(default_factory=dict)
-    parameters: Dict[str, Any] = field(default_factory=dict)  # Dict[str, ParameterConfig]
+    parameters: Dict[str, TuningParameterConfig] = field(default_factory=dict)
 
 
 @dataclass
@@ -80,7 +67,7 @@ class PostprocessingParameterSpace:
     enabled: bool = False
     function_name: str = "remove_small_instances"
     defaults: Dict[str, Any] = field(default_factory=dict)
-    parameters: Dict[str, Any] = field(default_factory=dict)  # Dict[str, ParameterConfig]
+    parameters: Dict[str, TuningParameterConfig] = field(default_factory=dict)
 
 
 @dataclass
@@ -91,6 +78,47 @@ class ParameterSpaceConfig:
     postprocessing: PostprocessingParameterSpace = field(
         default_factory=PostprocessingParameterSpace
     )
+
+
+@dataclass
+class TuneLoggingConfig:
+    """Tuning log verbosity."""
+
+    verbose: bool = True  # one log line per trial
+    show_progress_bar: bool = True
+
+
+@dataclass
+class TuneSamplerConfig:
+    """Optuna sampler: ``TPE``, ``CmaEs``, ``Random`` or ``Grid``."""
+
+    name: str = "TPE"
+    kwargs: Dict[str, Any] = field(default_factory=dict)
+
+
+@dataclass
+class TunePrunerConfig:
+    """Optuna pruner: ``Median`` or ``Hyperband``."""
+
+    enabled: bool = False
+    name: str = "Median"
+    kwargs: Dict[str, Any] = field(default_factory=dict)
+
+
+@dataclass
+class TuneObjectiveConfig:
+    """Metric (``adapted_rand`` or ``nerl``) and its direction."""
+
+    metric: str = "adapted_rand"
+    direction: str = "minimize"
+
+
+@dataclass
+class TuneOptimizationConfig:
+    """Objective selection; only ``mode: single`` is implemented."""
+
+    mode: str = "single"
+    single_objective: TuneObjectiveConfig = field(default_factory=TuneObjectiveConfig)
 
 
 @dataclass
@@ -105,19 +133,14 @@ class TuneConfig:
     inference: InferenceConfig = field(default_factory=InferenceConfig)
     decoding: DecodingConfig = field(default_factory=DecodingConfig)
     evaluation: EvaluationConfig = field(default_factory=EvaluationConfig)
-    logging: Dict[str, Any] = field(default_factory=lambda: {"verbose": True})
+    logging: TuneLoggingConfig = field(default_factory=TuneLoggingConfig)
     parameter_space: ParameterSpaceConfig = field(default_factory=ParameterSpaceConfig)
 
     # Tuning storage policy — flat siblings under the `save_*` action group
     # (replaces former `tune.output:` sub-block).
-    save_path: Optional[str] = None             # study/best-params dir
+    save_path: Optional[str] = None  # study/best-params dir
     save_predictions_path: Optional[str] = None  # cached intermediate predictions dir
-    save_cache_suffix: str = "_tta_x1_prediction.h5"
-    save_all_trials: bool = False
-    save_best_segmentation: bool = True
     save_study: bool = True
-    save_visualizations: Optional[Dict[str, Any]] = None
-    save_report: Optional[Dict[str, Any]] = None
 
     n_trials: int = 100
     timeout: Optional[int] = None
@@ -125,11 +148,6 @@ class TuneConfig:
     study_name: str = "parameter_optimization"
     storage: Optional[str] = None
     load_if_exists: bool = True
-    sampler: Dict[str, Any] = field(default_factory=lambda: {"name": "TPE"})
-    pruner: Optional[Dict[str, Any]] = None
-    optimization: Dict[str, Any] = field(
-        default_factory=lambda: {
-            "mode": "single",
-            "single_objective": {"metric": "adapted_rand", "direction": "minimize"},
-        }
-    )
+    sampler: TuneSamplerConfig = field(default_factory=TuneSamplerConfig)
+    pruner: Optional[TunePrunerConfig] = None
+    optimization: TuneOptimizationConfig = field(default_factory=TuneOptimizationConfig)

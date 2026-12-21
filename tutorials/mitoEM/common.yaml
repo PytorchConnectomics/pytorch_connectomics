@@ -79,7 +79,7 @@ default:
       profile: aug_em_neuron_fast
       rotate:
         enabled: true
-        spatial_axes: [0, 1, 2]
+        spatial_axes: [1, 2]
   inference:
     model:
       head: aff_r1
@@ -125,10 +125,6 @@ train:
     precision: "bf16-mixed"
   monitor:
     logging:
-      scalar:
-        loss: [train_loss_total_epoch, val_loss_total, train_loss_term_0_weighted, train_loss_term_1_weighted,
-          train_loss_term_2_weighted]
-        loss_every_n_steps: 50
       images:
         head: aff_r1
         log_every_n_epochs: 10
@@ -140,10 +136,10 @@ train:
       monitor: val_loss_total
       mode: min
   data:
-    root_path: datasets/mitoem
+    root_path: /path/to/mito/mitoEM
 
 test:
   data:
-    root_path: datasets/mitoem
+    root_path: /path/to/mito/mitoEM
     test:
       resolution: [30, 8, 8]

@@ -13,8 +13,8 @@ import os
 from typing import Any, Dict, Sequence, Tuple
 
 import numpy as np
-from monai.config import KeysCollection
-from monai.transforms import MapTransform
+
+from connectomics.utils.monai_compat import KeysCollection, MapTransform
 
 from .io import read_volume, save_volume
 from .tiles import reconstruct_volume_from_tiles

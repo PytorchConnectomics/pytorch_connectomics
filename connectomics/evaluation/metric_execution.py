@@ -3,115 +3,98 @@
 from __future__ import annotations
 
 import logging
-from typing import Any, Optional
+from typing import Any, Dict
 
-import torch
-import torchmetrics
+import numpy as np
 
-from ..metrics.metrics_seg import AdaptedRandError
-from ..metrics.segmentation_numpy import instance_matching, instance_matching_simple, voi
 from .context import EvaluationContext
 
 logger = logging.getLogger(__name__)
 
 
-_INSTANCE_INTEGER_DTYPES = tuple(
-    dtype
-    for dtype in (
-        torch.uint8,
-        torch.int8,
-        torch.int16,
-        torch.int32,
-        torch.int64,
-        getattr(torch, "uint16", None),
-        getattr(torch, "uint32", None),
-        getattr(torch, "uint64", None),
-    )
-    if dtype is not None
-)
+def align_metric_arrays(
+    pred: np.ndarray,
+    labels: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray]:
+    pred = np.squeeze(pred)
+    labels = np.squeeze(labels)
 
+    if pred.shape == labels.shape:
+        return pred, labels
 
-def _max_value(tensor: torch.Tensor) -> float:
-    """Return a scalar max for dtypes where torch reductions may be missing."""
-    if tensor.is_floating_point():
-        return float(tensor.max().item())
-    if tensor.dtype == torch.bool:
-        return float(tensor.to(torch.uint8).max().item())
-    if tensor.dtype == getattr(torch, "uint64", None):
-        return float(tensor.to(torch.float64).max().item())
-    return float(tensor.to(torch.int64).max().item())
+    logger.warning("Shape mismatch: pred=%s, labels=%s", pred.shape, labels.shape)
+    if pred.ndim == labels.ndim - 1:
+        pred = pred[np.newaxis]
+    elif labels.ndim == pred.ndim - 1:
+        labels = labels[np.newaxis]
 
-
-def align_metric_tensors(
-    pred_tensor: torch.Tensor,
-    labels_tensor: torch.Tensor,
-) -> tuple[Optional[torch.Tensor], Optional[torch.Tensor]]:
-    pred_tensor = pred_tensor.squeeze()
-    labels_tensor = labels_tensor.squeeze()
-
-    if pred_tensor.shape == labels_tensor.shape:
-        return pred_tensor, labels_tensor
-
-    logger.warning("Shape mismatch: pred=%s, labels=%s", pred_tensor.shape, labels_tensor.shape)
-    if pred_tensor.ndim == labels_tensor.ndim - 1:
-        pred_tensor = pred_tensor.unsqueeze(0)
-    elif labels_tensor.ndim == pred_tensor.ndim - 1:
-        labels_tensor = labels_tensor.unsqueeze(0)
-
-    if pred_tensor.shape != labels_tensor.shape:
-        logger.warning(
-            "Cannot compute metrics: incompatible shapes after alignment, pred=%s, labels=%s",
-            pred_tensor.shape,
-            labels_tensor.shape,
+    if pred.shape != labels.shape:
+        raise ValueError(
+            "Cannot compute metrics: incompatible shapes after alignment, "
+            f"pred={tuple(pred.shape)}, labels={tuple(labels.shape)}"
         )
-        return None, None
 
-    return pred_tensor, labels_tensor
+    return pred, labels
 
 
-def is_instance_segmentation(pred_tensor: torch.Tensor) -> bool:
-    return pred_tensor.dtype in _INSTANCE_INTEGER_DTYPES or (
-        pred_tensor.dtype == torch.float32 and _max_value(pred_tensor) > 1.0
+def is_instance_segmentation(pred: np.ndarray) -> bool:
+    return np.issubdtype(pred.dtype, np.integer) or (
+        pred.dtype == np.float32 and float(pred.max()) > 1.0
     )
 
 
 def compute_instance_metrics(
     context: EvaluationContext,
-    pred_tensor: torch.Tensor,
-    labels_tensor: torch.Tensor,
+    pred: np.ndarray,
+    labels: np.ndarray,
     volume_prefix: str,
-    metrics_dict: dict[str, Any],
+    metrics_dict: Dict[str, Any],
     instance_iou_threshold: float,
 ) -> None:
-    pred_instances = pred_tensor.long()
-    labels_instances = labels_tensor.long()
+    from connectomics.utils.monai_compat import require_optional_packages
+
+    if context.requested_metrics & {
+        "adapted_rand",
+        "voi",
+        "instance_accuracy",
+        "instance_accuracy_detail",
+    }:
+        require_optional_packages("compute_instance_metrics", [("scipy", "scipy")])
+    from ..metrics.segmentation_numpy import (
+        adapted_rand,
+        adapted_rand_and_voi,
+        instance_matching,
+        instance_matching_simple,
+        voi,
+    )
+
+    want_are = context.metric_requested("adapted_rand")
+    want_voi = context.metric_requested("voi")
+    if want_are or want_voi:
+        # The label-overlap table dominates both metrics; build it once when both are on.
+        if want_are and want_voi:
+            are_raw, prec_raw, rec_raw, split, merge = adapted_rand_and_voi(pred, labels)
+        elif want_are:
+            are_raw, prec_raw, rec_raw = adapted_rand(pred, labels, all_stats=True)
+        else:
+            split, merge = voi(pred, labels)
 
     adapted_rand_metric = context.metric("adapted_rand")
-    if context.metric_requested("adapted_rand"):
-        per_volume_metric = AdaptedRandError(return_all_stats=True).to(context.device)
-        per_volume_metric.update(pred_instances.cpu(), labels_instances.cpu())
-        adapted_rand_value = per_volume_metric.compute()
-        if isinstance(adapted_rand_value, dict):
-            are_score = adapted_rand_value.get(
-                "adapted_rand_error",
-                adapted_rand_value.get("are", list(adapted_rand_value.values())[0]),
-            )
-            are_score = are_score.item() if hasattr(are_score, "item") else float(are_score)
-        else:
-            are_score = adapted_rand_value.item()
+    if want_are:
+        are_score = float(are_raw)
+        are_prec = float(prec_raw)
+        are_rec = float(rec_raw)
         logger.info("%sAdapted Rand Error: %.6f", volume_prefix, are_score)
-        if isinstance(adapted_rand_value, dict):
-            for k, v in adapted_rand_value.items():
-                val = v.item() if hasattr(v, "item") else float(v)
-                logger.info("%s  %s: %.6f", volume_prefix, k, val)
+        logger.info("%s  adapted_rand_error: %.6f", volume_prefix, are_score)
+        logger.info("%s  adapted_rand_precision: %.6f", volume_prefix, are_prec)
+        logger.info("%s  adapted_rand_recall: %.6f", volume_prefix, are_rec)
 
         metrics_dict["adapted_rand_error"] = are_score
-        if isinstance(adapted_rand_metric, torchmetrics.Metric):
-            adapted_rand_metric.update(pred_instances.cpu(), labels_instances.cpu())
+        if adapted_rand_metric is not None:
+            adapted_rand_metric.update_scores(are_score, are_prec, are_rec)
 
     voi_metric = context.metric("voi")
-    if context.metric_requested("voi"):
-        split, merge = voi(pred_instances.cpu().numpy(), labels_instances.cpu().numpy())
+    if want_voi:
         logger.info("%sVOI Split: %.6f", volume_prefix, split)
         logger.info("%sVOI Merge: %.6f", volume_prefix, merge)
         logger.info("%sVOI Total: %.6f", volume_prefix, split + merge)
@@ -120,28 +103,36 @@ def compute_instance_metrics(
         metrics_dict["voi_merge"] = merge
         metrics_dict["voi_total"] = split + merge
 
-        if isinstance(voi_metric, torchmetrics.Metric):
-            voi_metric.update(pred_instances.cpu(), labels_instances.cpu())
+        if voi_metric is not None:
+            voi_metric.update_scores(split, merge)
+
+    if context.metric_requested("instance_accuracy") or context.metric_requested(
+        "instance_accuracy_detail"
+    ):
+        # Instance matching counts label overlaps in the native integer dtype; only a
+        # non-integer array (float instance IDs) is converted.
+        pred_np = pred if np.issubdtype(pred.dtype, np.integer) else pred.astype(np.int64)
+        labels_np = labels if np.issubdtype(labels.dtype, np.integer) else labels.astype(np.int64)
 
     instance_accuracy_metric = context.metric("instance_accuracy")
     if context.metric_requested("instance_accuracy"):
         stats = instance_matching(
-            labels_instances.cpu().numpy(),
-            pred_instances.cpu().numpy(),
+            labels_np,
+            pred_np,
             thresh=instance_iou_threshold,
             criterion="iou",
         )
         logger.info("%sInstance Accuracy: %.6f", volume_prefix, stats["accuracy"])
         metrics_dict["instance_accuracy"] = stats["accuracy"]
 
-        if isinstance(instance_accuracy_metric, torchmetrics.Metric):
-            instance_accuracy_metric.update(pred_instances.cpu(), labels_instances.cpu())
+        if instance_accuracy_metric is not None:
+            instance_accuracy_metric.update_counts(stats["tp"], stats["fp"], stats["fn"])
 
     instance_accuracy_detail_metric = context.metric("instance_accuracy_detail")
     if context.metric_requested("instance_accuracy_detail"):
         stats_simple = instance_matching_simple(
-            labels_instances.cpu().numpy(),
-            pred_instances.cpu().numpy(),
+            labels_np,
+            pred_np,
             thresh=instance_iou_threshold,
             criterion="iou",
         )
@@ -159,72 +150,63 @@ def compute_instance_metrics(
         metrics_dict["instance_recall_detail"] = stats_simple["recall"]
         metrics_dict["instance_f1_detail"] = stats_simple["f1"]
 
-        if isinstance(instance_accuracy_detail_metric, torchmetrics.Metric):
-            instance_accuracy_detail_metric.update(pred_instances.cpu(), labels_instances.cpu())
+        if instance_accuracy_detail_metric is not None:
+            instance_accuracy_detail_metric.update_counts(
+                stats_simple["tp"], stats_simple["fp"], stats_simple["fn"]
+            )
 
 
 def compute_binary_metrics(
     context: EvaluationContext,
-    pred_tensor: torch.Tensor,
-    labels_tensor: torch.Tensor,
+    pred: np.ndarray,
+    labels: np.ndarray,
     volume_prefix: str,
-    metrics_dict: dict[str, Any],
+    metrics_dict: Dict[str, Any],
     prediction_threshold: float,
 ) -> None:
-    pred_for_threshold = pred_tensor if pred_tensor.is_floating_point() else pred_tensor.float()
-    labels_for_threshold = (
-        labels_tensor if labels_tensor.is_floating_point() else labels_tensor.float()
-    )
+    requested = [name for name in ("jaccard", "dice", "accuracy") if context.metric_requested(name)]
+    if not requested:
+        return
 
-    if _max_value(pred_tensor) <= 1.0:
-        pred_binary = (pred_for_threshold > prediction_threshold).long()
+    if float(pred.min()) >= 0.0 and float(pred.max()) <= 1.0:
+        pred_binary = pred > prediction_threshold
     else:
-        pred_binary = (torch.sigmoid(pred_for_threshold) > prediction_threshold).long()
+        from ..utils.monai_compat import is_package_available
 
-    labels_binary = (
-        (labels_for_threshold > prediction_threshold).long()
-        if _max_value(labels_tensor) <= 1.0
-        else (labels_for_threshold > 0).long()
-    )
+        logits: np.ndarray = pred.astype(np.float32, copy=False)
+        if is_package_available("scipy"):
+            from scipy.special import expit
 
-    jaccard_metric = context.metric("jaccard")
-    if context.metric_requested("jaccard"):
-        jaccard_value = torchmetrics.functional.jaccard_index(
-            pred_binary,
-            labels_binary,
-            task="binary",
-        )
-        logger.info("%sJaccard: %.6f", volume_prefix, jaccard_value.item())
-        metrics_dict["jaccard"] = jaccard_value.item()
-        if jaccard_metric is not None:
-            jaccard_metric.update(pred_binary.cpu(), labels_binary.cpu())
+            probabilities = expit(logits)
+        else:
+            probabilities = np.exp(-np.logaddexp(0, -logits))
+        pred_binary = probabilities > prediction_threshold
+    labels_binary = labels > prediction_threshold if float(labels.max()) <= 1.0 else labels > 0
 
-    dice_metric = context.metric("dice")
-    if context.metric_requested("dice"):
-        # Foreground Dice, 2TP / (2TP + FP + FN), is the binary F1 score.
-        dice_value = torchmetrics.functional.classification.binary_f1_score(
-            pred_binary, labels_binary
-        )
-        logger.info("%sDice: %.6f", volume_prefix, dice_value.item())
-        metrics_dict["dice"] = dice_value.item()
-        if dice_metric is not None:
-            dice_metric.update(pred_binary.cpu(), labels_binary.cpu())
+    # One pass over the volume serves all three scores.
+    tp = int(np.count_nonzero(pred_binary & labels_binary))
+    fp = int(np.count_nonzero(pred_binary)) - tp
+    fn = int(np.count_nonzero(labels_binary)) - tp
+    tn = pred_binary.size - tp - fp - fn
 
-    accuracy_metric = context.metric("accuracy")
-    if context.metric_requested("accuracy"):
-        accuracy_value = torchmetrics.functional.accuracy(
-            pred_binary,
-            labels_binary,
-            task="binary",
-        )
-        logger.info("%sAccuracy: %.6f", volume_prefix, accuracy_value.item())
-        metrics_dict["accuracy"] = accuracy_value.item()
-        if accuracy_metric is not None:
-            accuracy_metric.update(pred_binary.cpu(), labels_binary.cpu())
+    def _ratio(numerator: int, denominator: int) -> float:
+        return numerator / denominator if denominator else 0.0
+
+    scores = {
+        "jaccard": _ratio(tp, tp + fp + fn),
+        "dice": _ratio(2 * tp, 2 * tp + fp + fn),
+        "accuracy": _ratio(tp + tn, pred_binary.size),
+    }
+    for name in requested:
+        logger.info("%s%s: %.6f", volume_prefix, name.capitalize(), scores[name])
+        metrics_dict[name] = scores[name]
+        metric = context.metric(name)
+        if metric is not None:
+            metric.update_counts(tp, fp, fn, tn)
 
 
 __all__ = [
-    "align_metric_tensors",
+    "align_metric_arrays",
     "compute_binary_metrics",
     "compute_instance_metrics",
     "is_instance_segmentation",

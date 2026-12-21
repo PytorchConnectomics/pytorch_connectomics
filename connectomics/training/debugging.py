@@ -11,7 +11,6 @@ This module implements:
 from __future__ import annotations
 
 import logging
-import pdb
 from typing import Any, Dict, List, Optional, Tuple
 
 import torch
@@ -137,15 +136,11 @@ class NaNDetectionHook:
                 print(f"\n{'=' * 80}")
 
                 if self.debug_on_nan:
-                    print("\nEntering debugger...")
-                    print("Available variables:")
-                    print("  - module: The layer that produced NaN")
-                    print("  - inputs: Layer inputs (tuple)")
-                    print("  - output: Layer output (NaN detected here)")
-                    print("  - tensor: The specific output tensor with NaN")
-                    print("  - self: Hook object with statistics")
-                    print("\nUse 'c' to continue, 'q' to quit, 'up' to go up stack\n")
-                    pdb.set_trace()
+                    raise RuntimeError(
+                        f"{issue_type} detected in layer '{self.layer_name}{suffix}' "
+                        f"({module.__class__.__name__}, "
+                        f"forward_count={self.stats['forward_count']})"
+                    )
 
                 break
 
@@ -281,8 +276,7 @@ class NaNDetectionHookManager:
             for name, hook in self.hooks.items():
                 if hook.stats["nan_count"] > 0 or hook.stats["inf_count"] > 0:
                     print(
-                        f"   {name}: NaN={hook.stats['nan_count']}, "
-                        f"Inf={hook.stats['inf_count']}"
+                        f"   {name}: NaN={hook.stats['nan_count']}, Inf={hook.stats['inf_count']}"
                     )
         else:
             print("\nNo NaN/Inf detected in any layer")

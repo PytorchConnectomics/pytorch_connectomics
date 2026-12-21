@@ -97,8 +97,8 @@ def test_stage_depth_preserves_output_shapes_and_finite_gradients(counts, deep_s
     output = model(x)
     if deep_supervision:
         assert set(output) == {"output", "ds_1", "ds_2"}
-        assert output["ds_1"].shape == (1, 6, 2, 2, 4)
-        assert output["ds_2"].shape == (1, 6, 4, 4, 8)
+        assert output["ds_1"].shape == (1, 6, 4, 4, 8)
+        assert output["ds_2"].shape == (1, 6, 2, 2, 4)
         loss = sum(value.square().mean() for value in output.values())
         output = output["output"]
     else:

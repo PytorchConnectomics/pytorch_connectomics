@@ -19,13 +19,11 @@ import logging
 import multiprocessing as mp
 import traceback
 import warnings
-from collections import defaultdict
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Union
 
 import h5py
 import numpy as np
-import torch
 from omegaconf import DictConfig, OmegaConf
 
 try:
@@ -37,32 +35,17 @@ try:
 except ImportError:
     OPTUNA_AVAILABLE = False
 
-from connectomics.config.hardware import is_mps_available
-from connectomics.metrics.metrics_seg import adapted_rand
-from connectomics.runtime.output_naming import (
-    tuning_best_params_filename,
-    tuning_best_params_filename_candidates,
-    tuning_study_db_filename,
-)
-
+from ...utils.config_access import cfg_get as _cfg_value
 from ..registry import get_decoder
-from ..utils import remove_small_instances
+from .results import TunerResultsMixin
+from .trial_eval import _bad_objective_value, _execute_trial_payload
+from .worker_ipc import TrialEvaluationTimeoutError, _run_trial_payload_with_timeout
 
 logger = logging.getLogger(__name__)
 
 __all__ = [
     "OptunaDecodingTuner",
-    "TrialEvaluationTimeoutError",
 ]
-
-
-class TrialEvaluationTimeoutError(TimeoutError):
-    """Raised when a single tuning trial exceeds the configured wall-clock limit."""
-
-
-def _bad_objective_value(direction: str) -> float:
-    """Return the worst possible objective value for the given direction."""
-    return float("inf") if direction == "minimize" else float("-inf")
 
 
 def _expand_tuning_paths(path_or_pattern: Any, *, field_name: str) -> list[str]:
@@ -87,30 +70,6 @@ def _expand_tuning_paths(path_or_pattern: Any, *, field_name: str) -> list[str]:
     raise TypeError(f"{field_name} must be string or list, got {type(path_or_pattern)}")
 
 
-def _resolve_tuning_prediction_files(
-    cfg,
-    predictions_dir: Path,
-    cache_suffix: str,
-) -> tuple[list[str], list[str]]:
-    """Resolve cached prediction files for the current tune dataset only."""
-    tune_image_pattern = getattr(getattr(cfg.data, "val", None), "image", None)
-    if tune_image_pattern is None:
-        raise ValueError("Missing data.val.image in configuration")
-
-    image_files = _expand_tuning_paths(tune_image_pattern, field_name="data.val.image")
-    if not image_files:
-        raise FileNotFoundError(f"No image files found matching pattern: {tune_image_pattern}")
-
-    # Per-volume layout: <predictions_dir>/<volume_stem>/<cache_suffix>
-    from connectomics.runtime.output_naming import _stem_from_image_path
-
-    expected_files = [
-        predictions_dir / _stem_from_image_path(str(path)) / cache_suffix for path in image_files
-    ]
-    existing_files = [str(path) for path in expected_files if path.exists()]
-    return existing_files, [str(path) for path in expected_files]
-
-
 def _print_best_params_yaml(best_params_file: Path) -> None:
     """Print the current best-params YAML to stdout for interactive tune runs."""
     try:
@@ -128,30 +87,6 @@ def _print_best_params_yaml(best_params_file: Path) -> None:
         logger.info("[empty]")
 
 
-def _resolve_best_params_file(
-    cfg: Any,
-    output_dir: Path,
-    *,
-    checkpoint_path: str | Path | None = None,
-) -> Path:
-    """Return the primary best-params path for the current tuning context."""
-    return output_dir / tuning_best_params_filename(cfg, checkpoint_path=checkpoint_path)
-
-
-def _resolve_existing_best_params_file(
-    cfg: Any,
-    output_dir: Path,
-    *,
-    checkpoint_path: str | Path | None = None,
-) -> Path | None:
-    """Return the first matching best-params file, preferring the current exact name."""
-    for candidate in tuning_best_params_filename_candidates(cfg, checkpoint_path=checkpoint_path):
-        candidate_path = output_dir / candidate
-        if candidate_path.exists():
-            return candidate_path
-    return None
-
-
 def _expand_glob_or_list(value: Any) -> list[str]:
     """Expand a path / glob pattern / list-of-paths into a sorted list."""
     from glob import glob
@@ -167,14 +102,6 @@ def _expand_glob_or_list(value: Any) -> list[str]:
     return [text]
 
 
-def _cfg_value(cfg_obj: Any, key: str, default: Any = None) -> Any:
-    if cfg_obj is None:
-        return default
-    if isinstance(cfg_obj, dict):
-        return cfg_obj.get(key, default)
-    return getattr(cfg_obj, key, default)
-
-
 def _resolve_nerl_num_workers(value: int) -> int:
     """Resolve ``nerl_num_workers``: ``-1`` means use all available CPUs."""
     if value < 0:
@@ -182,341 +109,7 @@ def _resolve_nerl_num_workers(value: int) -> int:
     return max(1, value)
 
 
-def _compute_segmentation_metric(
-    segmentation: np.ndarray,
-    ground_truth: np.ndarray | None,
-    mask: np.ndarray | None,
-    metric_name: str,
-    *,
-    nerl_context: Optional[Dict[str, Any]] = None,
-    volume_index: int = 0,
-) -> tuple[float, float, float]:
-    """Compute a metric triplet for one volume.
-
-    Returns ``(metric, precision, recall)`` for ``adapted_rand`` and
-    ``(nerl, pred_erl, gt_erl)`` for ``nerl``.
-    """
-    if metric_name == "nerl":
-        if nerl_context is None:
-            raise ValueError("metric='nerl' requires a nerl_context payload entry")
-        from connectomics.metrics.nerl import compute_nerl_score
-
-        skeletons = nerl_context["skeleton_values"]
-        skeleton_value = skeletons[volume_index] if skeletons else None
-        masks = nerl_context.get("skeleton_mask_values")
-        skeleton_mask_value = masks[volume_index] if masks else None
-        return compute_nerl_score(
-            segmentation,
-            skeleton_value,
-            skeleton_mask_value=skeleton_mask_value,
-            resolution=nerl_context.get("resolution"),
-            merge_threshold=nerl_context.get("merge_threshold", 1),
-            chunk_num=nerl_context.get("chunk_num", 1),
-            num_workers=nerl_context.get("num_workers", 1),
-            graph_options=nerl_context.get("graph_options"),
-        )
-
-    if ground_truth is None:
-        raise ValueError(f"metric={metric_name!r} requires ground-truth labels")
-
-    gt_masked = ground_truth * mask if mask is not None else ground_truth
-    seg_masked = segmentation * mask if mask is not None else segmentation
-
-    if metric_name == "adapted_rand":
-        are_val, prec_val, rec_val = adapted_rand(seg_masked, gt_masked, all_stats=True)
-        return float(are_val), float(prec_val), float(rec_val)
-
-    raise ValueError(f"Unknown metric: {metric_name}")
-
-
-def _decode_with_pipeline_spatial_transpose(
-    decoder_fn,
-    predictions: np.ndarray,
-    decoding_params: Dict[str, Any],
-) -> np.ndarray | Dict[float, np.ndarray]:
-    """Run a decoder while honoring the pipeline-level spatial_transpose kwarg."""
-    params = dict(decoding_params)
-    spatial_transpose = params.pop("spatial_transpose", None)
-    # ``decoder_fn`` comes from ``get_decoder`` and follows the graph-op call
-    # contract: it takes a *list* of input arrays (a unary decoder asserts
-    # ``len(inputs) == 1`` then calls ``fn(inputs[0])``). Passing the bare
-    # (C, *spatial) array makes the wrapper read the channel dim as the input
-    # count and reject multi-channel affinity. Wrap it like ``run_decode_graph``.
-    if spatial_transpose is None:
-        return decoder_fn([predictions], **params)
-
-    from ..pipeline import _apply_spatial_transpose, _invert_axis_permutation
-
-    transposed = _apply_spatial_transpose(predictions, spatial_transpose)
-    result = decoder_fn([transposed], **params)
-    inverse = _invert_axis_permutation(spatial_transpose)
-    if isinstance(result, dict):
-        return {
-            threshold: _apply_spatial_transpose(segmentation, inverse)
-            for threshold, segmentation in result.items()
-        }
-    return _apply_spatial_transpose(result, inverse)
-
-
-def _evaluate_standard_trial_payload(
-    *,
-    decoder_fn=None,
-    decoder_fn_name: str | None = None,
-    predictions_list: list[np.ndarray],
-    ground_truth_list: list[np.ndarray] | None,
-    mask_list: list[np.ndarray] | None,
-    decoding_params: Dict[str, Any],
-    postproc_params: Optional[Dict[str, Any]],
-    metric_name: str,
-    nerl_context: Optional[Dict[str, Any]] = None,
-) -> Dict[str, Any]:
-    """Run one standard decoding trial and return aggregate metrics."""
-    if decoder_fn is None:
-        if not decoder_fn_name:
-            raise ValueError("Trial payload requires decoder_fn or decoder_fn_name")
-        decoder_fn = get_decoder(decoder_fn_name)
-    metric_values: list[float] = []
-    precision_values: list[float] = []
-    recall_values: list[float] = []
-
-    for vol_idx, pred_vol in enumerate(predictions_list):
-        gt_vol = ground_truth_list[vol_idx] if ground_truth_list else None
-        mask_vol = mask_list[vol_idx] if mask_list else None
-
-        try:
-            decoded = _decode_with_pipeline_spatial_transpose(
-                decoder_fn,
-                pred_vol,
-                decoding_params,
-            )
-            if isinstance(decoded, dict):
-                raise TypeError("Decoder returned a dict for a standard trial")
-            segmentation = decoded
-        except Exception as exc:
-            raise RuntimeError(
-                f"Decoding failed for volume {vol_idx} with params={decoding_params!r}"
-            ) from exc
-
-        if postproc_params is not None:
-            try:
-                segmentation = remove_small_instances(segmentation, **postproc_params)
-            except Exception as exc:
-                raise RuntimeError(
-                    f"Post-processing failed for volume {vol_idx} "
-                    f"with params={postproc_params!r}"
-                ) from exc
-
-        try:
-            are_val, prec_val, rec_val = _compute_segmentation_metric(
-                segmentation,
-                gt_vol,
-                mask_vol,
-                metric_name,
-                nerl_context=nerl_context,
-                volume_index=vol_idx,
-            )
-        except Exception as exc:
-            raise RuntimeError(
-                f"Metric computation failed for volume {vol_idx} "
-                f"(metric={metric_name}, seg_shape={segmentation.shape}, "
-                f"dtype={segmentation.dtype})"
-            ) from exc
-
-        metric_values.append(are_val)
-        precision_values.append(prec_val)
-        recall_values.append(rec_val)
-
-    return {
-        "avg_metric": float(np.mean(metric_values)),
-        "avg_precision": float(np.mean(precision_values)) if precision_values else 0.0,
-        "avg_recall": float(np.mean(recall_values)) if recall_values else 0.0,
-        "per_vol_are": metric_values,
-        "per_vol_precision": precision_values,
-        "per_vol_recall": recall_values,
-    }
-
-
-def _evaluate_batch_trial_payload(
-    *,
-    decoder_fn=None,
-    decoder_fn_name: str | None = None,
-    predictions_list: list[np.ndarray],
-    ground_truth_list: list[np.ndarray] | None,
-    mask_list: list[np.ndarray] | None,
-    batch_params: Dict[str, Any],
-    postproc_params: Optional[Dict[str, Any]],
-    metric_name: str,
-    direction: str,
-    candidate_values: list[float],
-    nerl_context: Optional[Dict[str, Any]] = None,
-) -> Dict[str, Any]:
-    """Run one batch-decoder trial and return aggregate metrics."""
-    if decoder_fn is None:
-        if not decoder_fn_name:
-            raise ValueError("Trial payload requires decoder_fn or decoder_fn_name")
-        decoder_fn = get_decoder(decoder_fn_name)
-    candidate_are: Dict[float, List[float]] = {val: [] for val in candidate_values}
-    candidate_prec: Dict[float, List[float]] = {val: [] for val in candidate_values}
-    candidate_rec: Dict[float, List[float]] = {val: [] for val in candidate_values}
-
-    for vol_idx, pred_vol in enumerate(predictions_list):
-        gt_vol = ground_truth_list[vol_idx] if ground_truth_list else None
-        mask_vol = mask_list[vol_idx] if mask_list else None
-
-        try:
-            results = _decode_with_pipeline_spatial_transpose(
-                decoder_fn,
-                pred_vol,
-                batch_params,
-            )
-        except Exception as exc:
-            raise RuntimeError(
-                f"Batch decoding failed for volume {vol_idx} with params={batch_params!r}"
-            ) from exc
-
-        if not isinstance(results, dict):
-            raise TypeError("Decoder did not return a dict in batch mode")
-
-        for candidate in candidate_values:
-            seg = results.get(round(candidate, 10))
-            if seg is None:
-                continue
-
-            if postproc_params is not None:
-                try:
-                    seg = remove_small_instances(seg, **postproc_params)
-                except Exception:
-                    continue
-
-            are_val, prec_val, rec_val = _compute_segmentation_metric(
-                seg,
-                gt_vol,
-                mask_vol,
-                metric_name,
-                nerl_context=nerl_context,
-                volume_index=vol_idx,
-            )
-            candidate_are[candidate].append(are_val)
-            candidate_prec[candidate].append(prec_val)
-            candidate_rec[candidate].append(rec_val)
-
-    best_candidate = candidate_values[0]
-    best_metric = _bad_objective_value(direction)
-    for candidate in candidate_values:
-        if not candidate_are[candidate]:
-            continue
-        finite_values = [value for value in candidate_are[candidate] if np.isfinite(value)]
-        if not finite_values:
-            continue
-        avg_metric = float(np.mean(finite_values))
-        if (direction == "minimize" and avg_metric < best_metric) or (
-            direction == "maximize" and avg_metric > best_metric
-        ):
-            best_metric = avg_metric
-            best_candidate = candidate
-
-    best_prec_values = candidate_prec.get(best_candidate, [])
-    best_rec_values = candidate_rec.get(best_candidate, [])
-
-    return {
-        "best_metric": best_metric,
-        "best_candidate": best_candidate,
-        "avg_precision": float(np.mean(best_prec_values)) if best_prec_values else 0.0,
-        "avg_recall": float(np.mean(best_rec_values)) if best_rec_values else 0.0,
-        "per_vol_are": list(candidate_are.get(best_candidate, [])),
-        "per_vol_precision": list(candidate_prec.get(best_candidate, [])),
-        "per_vol_recall": list(candidate_rec.get(best_candidate, [])),
-        "per_candidate_metric": {
-            candidate: float(np.mean([value for value in values if np.isfinite(value)]))
-            for candidate, values in candidate_are.items()
-            if values and any(np.isfinite(value) for value in values)
-        },
-    }
-
-
-def _execute_trial_payload(evaluation_kind: str, payload: Dict[str, Any]) -> Dict[str, Any]:
-    """Execute one tuning trial payload in-process."""
-    if evaluation_kind == "standard":
-        return _evaluate_standard_trial_payload(**payload)
-    if evaluation_kind in {"abiss_batch", "waterz_batch"}:
-        return _evaluate_batch_trial_payload(**payload)
-    raise ValueError(f"Unknown evaluation kind: {evaluation_kind}")
-
-
-def _trial_evaluation_worker(send_conn, evaluation_kind: str, payload: Dict[str, Any]) -> None:
-    """Execute a trial payload in a child process and send back a small summary dict."""
-    try:
-        send_conn.send({"ok": True, "result": _execute_trial_payload(evaluation_kind, payload)})
-    except Exception:
-        try:
-            send_conn.send({"ok": False, "traceback": traceback.format_exc()})
-        except Exception:
-            pass
-    finally:
-        send_conn.close()
-
-
-def _get_trial_process_context() -> Any:
-    """Choose a multiprocessing start method for timeout-enforced trials."""
-    methods = ("fork", "spawn")
-    if (torch.cuda.is_available() and torch.cuda.is_initialized()) or is_mps_available():
-        # Tune mode runs inference before Optuna; forking after an accelerator
-        # runtime is initialized is unsafe and can hang.
-        methods = ("spawn", "fork")
-
-    for method in methods:
-        try:
-            return mp.get_context(method)
-        except ValueError:
-            continue
-    return mp.get_context()
-
-
-def _run_trial_payload_with_timeout(
-    evaluation_kind: str,
-    payload: Dict[str, Any],
-    *,
-    timeout_sec: float,
-) -> Dict[str, Any]:
-    """Execute a trial payload in a child process and abort it on timeout."""
-    ctx = _get_trial_process_context()
-    recv_conn, send_conn = ctx.Pipe(duplex=False)
-    process = ctx.Process(
-        target=_trial_evaluation_worker,
-        args=(send_conn, evaluation_kind, payload),
-    )
-    process.start()
-    send_conn.close()
-
-    try:
-        process.join(timeout_sec)
-        if process.is_alive():
-            process.terminate()
-            process.join(2.0)
-            if process.is_alive():
-                process.kill()
-                process.join()
-            raise TrialEvaluationTimeoutError(
-                f"{evaluation_kind} evaluation exceeded timeout of {timeout_sec:g}s"
-            )
-
-        if not recv_conn.poll(0.1):
-            raise RuntimeError(
-                f"Trial worker exited without returning a result (exitcode={process.exitcode})"
-            )
-
-        message = recv_conn.recv()
-    finally:
-        recv_conn.close()
-
-    if not isinstance(message, dict):
-        raise RuntimeError("Trial worker returned an invalid response")
-    if not message.get("ok", False):
-        raise RuntimeError(message.get("traceback", "Trial worker failed without traceback"))
-    return message["result"]
-
-
-class OptunaDecodingTuner:
+class OptunaDecodingTuner(TunerResultsMixin):
     """
     Optuna-based parameter tuner for decoding/post-processing.
 
@@ -528,7 +121,7 @@ class OptunaDecodingTuner:
     - Flexible parameter search spaces with tuple support
 
     Args:
-        cfg: Hydra configuration with tune and tune.parameter_space sections
+        cfg: OmegaConf configuration with tune and tune.parameter_space sections
         predictions: Model predictions (C, D, H, W) or path to .h5 file
         ground_truth: Ground truth labels (D, H, W) or path to .h5 file
         mask: Optional foreground mask (D, H, W) or path to .h5 file
@@ -594,6 +187,10 @@ class OptunaDecodingTuner:
         if tune_cfg is None:
             raise ValueError("Missing tune configuration required for Optuna tuning")
         self.tune_cfg: Any = tune_cfg
+        # Output files. The runner sets these to its checkpoint-aware names; standalone
+        # use falls back to plain names under ``tune.save_path``.
+        self.best_params_path: Optional[Path] = None
+        self.study_db_path: Optional[Path] = None
 
         param_space_cfg = getattr(self.tune_cfg, "parameter_space", None)
         if param_space_cfg is None:
@@ -603,11 +200,7 @@ class OptunaDecodingTuner:
         self._nerl_context = self._build_nerl_context()
 
         # Resolve decoder function from registry
-        self.decoder_fn_name = getattr(
-            self.param_space_cfg.decoding,
-            "function_name",
-            "decode_instance_binary_contour_distance",
-        )
+        self.decoder_fn_name = self.param_space_cfg.decoding.function_name
         self.decoder_fn = get_decoder(self.decoder_fn_name)
 
         # Initialize trial counter
@@ -634,8 +227,8 @@ class OptunaDecodingTuner:
             ):
                 mt_cfg = self.param_space_cfg.decoding.parameters.get("ws_merge_threshold", None)
             if mt_cfg is not None:
-                lo, hi = mt_cfg["range"]
-                step = mt_cfg.get("step", None)
+                lo, hi = mt_cfg.range
+                step = mt_cfg.step
                 if step:
                     self._abiss_all_merge_thresholds = [
                         round(lo + i * step, 10) for i in range(int(round((hi - lo) / step)) + 1)
@@ -657,8 +250,8 @@ class OptunaDecodingTuner:
             ):
                 thr_cfg = self.param_space_cfg.decoding.parameters.get("thresholds", None)
             if thr_cfg is not None:
-                lo, hi = thr_cfg["range"]
-                step = thr_cfg.get("step", None)
+                lo, hi = thr_cfg.range
+                step = thr_cfg.step
                 if step:
                     self._waterz_all_thresholds = [
                         round(lo + i * step, 10) for i in range(int(round((hi - lo) / step)) + 1)
@@ -674,26 +267,7 @@ class OptunaDecodingTuner:
 
     def _build_nerl_context(self) -> Optional[Dict[str, Any]]:
         """Resolve skeleton/evaluation_cfg required for NERL-driven tuning."""
-        opt_cfg = getattr(self.tune_cfg, "optimization", None)
-        single_obj = (
-            (
-                opt_cfg.get("single_objective")
-                if isinstance(opt_cfg, dict)
-                else getattr(opt_cfg, "single_objective", None)
-            )
-            if opt_cfg is not None
-            else None
-        )
-        metric = (
-            (
-                single_obj.get("metric")
-                if isinstance(single_obj, dict)
-                else getattr(single_obj, "metric", None)
-            )
-            if single_obj is not None
-            else None
-        )
-        if metric != "nerl":
+        if self.tune_cfg.optimization.single_objective.metric != "nerl":
             return None
 
         tune_data_cfg = getattr(self.tune_cfg, "data", None)
@@ -729,7 +303,7 @@ class OptunaDecodingTuner:
             "skeleton_values": skeleton_values,
             "skeleton_mask_values": skeleton_mask_values,
             "resolution": resolution,
-            "merge_threshold": int(_cfg_value(evaluation_cfg, "nerl_merge_threshold", 1)),
+            "merge_threshold": int(_cfg_value(evaluation_cfg, "nerl_merge_threshold", 50)),
             "chunk_num": int(_cfg_value(evaluation_cfg, "nerl_chunk_num", 1)),
             "num_workers": _resolve_nerl_num_workers(
                 int(_cfg_value(evaluation_cfg, "nerl_num_workers", -1))
@@ -787,7 +361,7 @@ class OptunaDecodingTuner:
 
     def _handle_timed_out_trial(
         self,
-        trial: "optuna.Trial",
+        trial: optuna.Trial,
         *,
         evaluation_kind: str,
         params: Dict[str, Any],
@@ -828,8 +402,8 @@ class OptunaDecodingTuner:
             # Use first dataset
             first_key = list(f.keys())[0]
             warnings.warn(
-                f"Using first dataset '{first_key}' from {path}. "
-                f"Available keys: {list(f.keys())}"
+                f"Using first dataset '{first_key}' from {path}. Available keys: {list(f.keys())}",
+                stacklevel=2,
             )
             return f[first_key][:]
 
@@ -916,16 +490,17 @@ class OptunaDecodingTuner:
         # Get optimization direction
         direction = self._get_optimization_direction()
 
+        # Fail before the study runs, not after, when its result has nowhere to go.
+        self._best_params_file()
+
         # Resolve storage: auto-generate SQLite path when save_study=True
-        storage = getattr(self.tune_cfg, "storage", None)
-        if not storage and getattr(self.tune_cfg, "save_study", False):
-            output_dir = getattr(self.tune_cfg, "save_path", None)
-            if output_dir:
-                db_path = Path(output_dir) / tuning_study_db_filename(
-                    self.cfg,
-                    self.tune_cfg.study_name,
-                    checkpoint_path=getattr(self, "_prediction_checkpoint_path", None),
-                )
+        storage = self.tune_cfg.storage
+        if not storage and self.tune_cfg.save_study:
+            output_dir = self.tune_cfg.save_path
+            db_path = self.study_db_path or (
+                Path(output_dir) / f"{self.tune_cfg.study_name}.db" if output_dir else None
+            )
+            if db_path is not None:
                 storage = f"sqlite:///{db_path}"
                 logger.info("Auto-generated study storage: %s", storage)
         if storage and storage.startswith("sqlite:///"):
@@ -971,7 +546,7 @@ class OptunaDecodingTuner:
         n_trials = self.tune_cfg.n_trials
         timeout = self.tune_cfg.timeout
 
-        metric = self.tune_cfg.optimization["single_objective"]["metric"]
+        metric = self.tune_cfg.optimization.single_objective.metric
         trial_timeout = self._get_trial_timeout_seconds()
         if timeout is not None and trial_timeout is None:
             logger.warning(
@@ -993,7 +568,7 @@ class OptunaDecodingTuner:
             self._objective,
             n_trials=n_trials,
             timeout=timeout,
-            show_progress_bar=getattr(self.tune_cfg.logging, "show_progress_bar", True),
+            show_progress_bar=self.tune_cfg.logging.show_progress_bar,
         )
 
         if not np.isfinite(float(study.best_value)):
@@ -1013,10 +588,8 @@ class OptunaDecodingTuner:
     def _create_sampler(self) -> optuna.samplers.BaseSampler:
         """Create Optuna sampler from config."""
         sampler_cfg = self.tune_cfg.sampler
-        sampler_name = sampler_cfg["name"]
-        # sampler_cfg may be a plain dict (TuneConfig.sampler is Dict[str, Any]),
-        # so attribute access would silently return the default and drop kwargs.
-        sampler_kwargs = sampler_cfg.get("kwargs", {}) or {}
+        sampler_name = sampler_cfg.name
+        sampler_kwargs = sampler_cfg.kwargs
 
         # Convert OmegaConf to dict
         if isinstance(sampler_kwargs, DictConfig):
@@ -1035,13 +608,13 @@ class OptunaDecodingTuner:
 
     def _create_pruner(self) -> Optional[optuna.pruners.BasePruner]:
         """Create Optuna pruner from config."""
-        pruner_cfg = getattr(self.tune_cfg, "pruner", None)
+        pruner_cfg = self.tune_cfg.pruner
 
-        if pruner_cfg is None or not getattr(pruner_cfg, "enabled", False):
+        if pruner_cfg is None or not pruner_cfg.enabled:
             return None
 
-        pruner_name = getattr(pruner_cfg, "name", "Median")
-        pruner_kwargs = getattr(pruner_cfg, "kwargs", {})
+        pruner_name = pruner_cfg.name
+        pruner_kwargs = pruner_cfg.kwargs
 
         # Convert OmegaConf to dict
         if isinstance(pruner_kwargs, DictConfig):
@@ -1052,15 +625,15 @@ class OptunaDecodingTuner:
         elif pruner_name == "Hyperband":
             return HyperbandPruner(**pruner_kwargs)
         else:
-            warnings.warn(f"Unknown pruner: {pruner_name}, using None")
+            warnings.warn(f"Unknown pruner: {pruner_name}, using None", stacklevel=2)
             return None
 
     def _get_optimization_direction(self) -> str:
         """Get optimization direction from config."""
         opt_cfg = self.tune_cfg.optimization
 
-        if opt_cfg["mode"] == "single":
-            return opt_cfg["single_objective"]["direction"]
+        if opt_cfg.mode == "single":
+            return opt_cfg.single_objective.direction
         else:
             raise NotImplementedError("Multi-objective optimization not yet implemented")
 
@@ -1070,7 +643,7 @@ class OptunaDecodingTuner:
 
     def _abiss_batch_objective(
         self,
-        trial: "optuna.Trial",
+        trial: optuna.Trial,
         decoding_params: Dict[str, Any],
         postproc_params: Optional[Dict[str, Any]],
     ) -> float:
@@ -1080,7 +653,7 @@ class OptunaDecodingTuner:
         (watershed + region-graph computed once), evaluates each resulting
         segmentation, and reports the best metric to Optuna.
         """
-        metric_name = self.tune_cfg.optimization["single_objective"]["metric"]
+        metric_name = self.tune_cfg.optimization.single_objective.metric
         direction = self._get_optimization_direction()
         bad_value = _bad_objective_value(direction)
 
@@ -1139,7 +712,7 @@ class OptunaDecodingTuner:
         for mt_val, avg_metric in result["per_candidate_metric"].items():
             trial.set_user_attr(f"are_mt_{mt_val}", float(avg_metric))
 
-        if getattr(self.tune_cfg.logging, "verbose", True):
+        if self.tune_cfg.logging.verbose:
             mt_summary = " | ".join(
                 f"mt={mt:.2f}:{float(avg_metric):.4f}"
                 for mt, avg_metric in result["per_candidate_metric"].items()
@@ -1162,7 +735,7 @@ class OptunaDecodingTuner:
 
     def _waterz_batch_objective(
         self,
-        trial: "optuna.Trial",
+        trial: optuna.Trial,
         decoding_params: Dict[str, Any],
         postproc_params: Optional[Dict[str, Any]],
     ) -> float:
@@ -1172,7 +745,7 @@ class OptunaDecodingTuner:
         incrementally merges for each threshold — so N thresholds are
         nearly as fast as one.
         """
-        metric_name = self.tune_cfg.optimization["single_objective"]["metric"]
+        metric_name = self.tune_cfg.optimization.single_objective.metric
         direction = self._get_optimization_direction()
         bad_value = _bad_objective_value(direction)
 
@@ -1227,7 +800,7 @@ class OptunaDecodingTuner:
         for thr_val, avg_metric in result["per_candidate_metric"].items():
             trial.set_user_attr(f"are_thr_{thr_val}", float(avg_metric))
 
-        if getattr(self.tune_cfg.logging, "verbose", True):
+        if self.tune_cfg.logging.verbose:
             thr_summary = " | ".join(
                 f"t={thr:.2f}:{float(avg_metric):.4f}"
                 for thr, avg_metric in result["per_candidate_metric"].items()
@@ -1282,7 +855,7 @@ class OptunaDecodingTuner:
         if self._waterz_batch_enabled:
             return self._waterz_batch_objective(trial, decoding_params, postproc_params)
 
-        metric_name = self.tune_cfg.optimization["single_objective"]["metric"]
+        metric_name = self.tune_cfg.optimization.single_objective.metric
         direction = self._get_optimization_direction()
         bad_value = _bad_objective_value(direction)
 
@@ -1320,13 +893,12 @@ class OptunaDecodingTuner:
         avg_recall = float(result["avg_recall"])
 
         # Log progress with precision and recall
-        if getattr(self.tune_cfg.logging, "verbose", True):
+        if self.tune_cfg.logging.verbose:
             per_vol_are = " ".join(f"{v:.3f}" for v in result["per_vol_are"])
             per_vol_prec = " ".join(f"{v:.3f}" for v in result["per_vol_precision"])
             per_vol_rec = " ".join(f"{v:.3f}" for v in result["per_vol_recall"])
             logger.info(
-                "Trial %3d: ARE=%.4f Prec=%.4f Rec=%.4f "
-                "(per-vol ARE: [%s] Prec: [%s] Rec: [%s])",
+                "Trial %3d: ARE=%.4f Prec=%.4f Rec=%.4f (per-vol ARE: [%s] Prec: [%s] Rec: [%s])",
                 self.trial_count,
                 avg_metric,
                 avg_precision,
@@ -1344,362 +916,3 @@ class OptunaDecodingTuner:
         trial.set_user_attr("per_vol_recall", result["per_vol_recall"])
 
         return avg_metric
-
-    @staticmethod
-    def _suggest_param(trial: optuna.Trial, name: str, cfg: Any) -> Any:
-        """Suggest a single parameter from its config spec."""
-        param_type = cfg["type"]
-        if param_type == "float":
-            return trial.suggest_float(
-                name,
-                cfg["range"][0],
-                cfg["range"][1],
-                step=cfg.get("step", None),
-                log=cfg.get("log", False),
-            )
-        elif param_type == "int":
-            return trial.suggest_int(
-                name,
-                cfg["range"][0],
-                cfg["range"][1],
-                step=cfg.get("step", 1),
-                log=cfg.get("log", False),
-            )
-        elif param_type == "categorical":
-            return trial.suggest_categorical(name, cfg["choices"])
-        else:
-            raise ValueError(f"Unknown parameter type: {param_type}")
-
-    def _sample_parameters(self, trial: optuna.Trial) -> Dict[str, Any]:
-        """Sample parameters from search space."""
-        params = {}
-
-        # Sample decoding parameters
-        if hasattr(self.param_space_cfg, "decoding") and self.param_space_cfg.decoding.parameters:
-            for name, cfg in self.param_space_cfg.decoding.parameters.items():
-                # When batch mode is active, the threshold parameter is
-                # swept internally (not sampled by Optuna).
-                if self._abiss_batch_enabled and name == "ws_merge_threshold":
-                    continue
-                if self._waterz_batch_enabled and name == "thresholds":
-                    continue
-                params[name] = self._suggest_param(trial, name, cfg)
-
-        # Sample post-processing parameters
-        if (
-            hasattr(self.param_space_cfg, "postprocessing")
-            and self.param_space_cfg.postprocessing.enabled
-        ):
-            for name, cfg in self.param_space_cfg.postprocessing.parameters.items():
-                params[name] = self._suggest_param(trial, name, cfg)
-
-        return params
-
-    def _build_default_trial_params(self) -> Optional[Dict[str, Any]]:
-        """Build a param dict from config defaults to seed the first Optuna trial.
-
-        Maps ``parameter_space.decoding.defaults`` (and postprocessing defaults)
-        back to the flat Optuna parameter names used by ``_suggest_param``.
-        """
-        params: Dict[str, Any] = {}
-
-        # --- decoding defaults ---
-        decoding_cfg = getattr(self.param_space_cfg, "decoding", None)
-        defaults = getattr(decoding_cfg, "defaults", None) if decoding_cfg else None
-        param_defs = getattr(decoding_cfg, "parameters", None) if decoding_cfg else None
-
-        if defaults and param_defs:
-            for name, pcfg in param_defs.items():
-                if self._abiss_batch_enabled and name == "ws_merge_threshold":
-                    continue
-                if self._waterz_batch_enabled and name == "thresholds":
-                    continue
-                val = self._lookup_default(defaults, name, pcfg)
-                if val is not None:
-                    params[name] = val
-
-        # --- postprocessing defaults ---
-        postproc_cfg = getattr(self.param_space_cfg, "postprocessing", None)
-        if postproc_cfg and getattr(postproc_cfg, "enabled", False):
-            pp_defaults = getattr(postproc_cfg, "defaults", None)
-            pp_params = getattr(postproc_cfg, "parameters", None)
-            if pp_defaults and pp_params:
-                for name, pcfg in pp_params.items():
-                    val = self._lookup_default(pp_defaults, name, pcfg)
-                    if val is not None:
-                        params[name] = val
-
-        return params if params else None
-
-    @staticmethod
-    def _lookup_default(defaults: Any, name: str, pcfg: Any) -> Any:
-        """Resolve a single default value from the defaults block.
-
-        Handles three layouts:
-        - ``nest_under``: ``defaults.<nest_under>.<name>``
-        - ``param_group`` + ``tuple_index``: ``defaults.<param_group>[tuple_index]``
-        - direct: ``defaults.<name>``
-        """
-        # nested (e.g. cli_args.ws_high_threshold)
-        nest_under = (
-            pcfg.get("nest_under", None)
-            if hasattr(pcfg, "get")
-            else getattr(pcfg, "nest_under", None)
-        )
-        if nest_under:
-            nested = (
-                getattr(defaults, nest_under, None)
-                if not isinstance(defaults, dict)
-                else defaults.get(nest_under)
-            )
-            if nested is not None:
-                val = (
-                    nested.get(name, None)
-                    if isinstance(nested, dict)
-                    else getattr(nested, name, None)
-                )
-                if val is not None:
-                    return val
-
-        # tuple param (e.g. binary_threshold[0])
-        param_group = (
-            pcfg.get("param_group", None)
-            if hasattr(pcfg, "get")
-            else getattr(pcfg, "param_group", None)
-        )
-        tuple_index = (
-            pcfg.get("tuple_index", None)
-            if hasattr(pcfg, "get")
-            else getattr(pcfg, "tuple_index", None)
-        )
-        if param_group is not None and tuple_index is not None:
-            group_val = (
-                getattr(defaults, param_group, None)
-                if not isinstance(defaults, dict)
-                else defaults.get(param_group)
-            )
-            if isinstance(group_val, (list, tuple)) and int(tuple_index) < len(group_val):
-                return group_val[int(tuple_index)]
-
-        # direct
-        val = (
-            getattr(defaults, name, None) if not isinstance(defaults, dict) else defaults.get(name)
-        )
-        return val
-
-    def _reconstruct_decoding_params(self, sampled_params: Dict[str, Any]) -> Dict[str, Any]:
-        """
-        Reconstruct decoding function parameters from sampled values.
-
-        Handles:
-        - Tuple parameters via ``param_group`` / ``tuple_index`` fields.
-        - Nested dict parameters via ``nest_under`` field (e.g. ``cli_args``
-          for ``decode_abiss``).
-
-        Args:
-            sampled_params: Dictionary of sampled parameter values
-
-        Returns:
-            Dictionary of parameters ready for decoding function
-        """
-        decoding_defaults = self.param_space_cfg.decoding.defaults
-        # Deep-copy defaults so nested dicts (like cli_args) are independent.
-        decoding_params: Dict[str, Any] = {}
-        for k, v in decoding_defaults.items():
-            decoding_params[k] = dict(v) if isinstance(v, dict) else v
-
-        # Group tuple parameters
-        tuple_params: Dict[str, Dict[int, Any]] = defaultdict(dict)
-        scalar_params: Dict[str, Any] = {}
-        nested_params: Dict[str, Dict[str, Any]] = defaultdict(dict)
-
-        # Collect postprocessing parameter names to skip them
-        postproc_param_names = set()
-        if (
-            hasattr(self.param_space_cfg, "postprocessing")
-            and self.param_space_cfg.postprocessing.enabled
-        ):
-            postproc_param_names = set(self.param_space_cfg.postprocessing.parameters.keys())
-
-        for param_name, value in sampled_params.items():
-            # Skip post-processing parameters
-            if param_name in postproc_param_names:
-                continue
-
-            # Check parameter config for grouping hints
-            param_cfg = self.param_space_cfg.decoding.parameters.get(param_name, {})
-
-            if "param_group" in param_cfg:
-                # Part of a tuple parameter
-                group_name = param_cfg["param_group"]
-                tuple_index = param_cfg["tuple_index"]
-                tuple_params[group_name][tuple_index] = value
-            elif "nest_under" in param_cfg:
-                # Nested under a dict key (e.g. cli_args for decode_abiss)
-                nest_key = param_cfg["nest_under"]
-                nested_params[nest_key][param_name] = value
-            else:
-                # Scalar parameter
-                scalar_params[param_name] = value
-
-        # Reconstruct tuples
-        for group_name, indexed_values in tuple_params.items():
-            sorted_items = sorted(indexed_values.items())
-            tuple_values = tuple(val for idx, val in sorted_items)
-            decoding_params[group_name] = tuple_values
-
-        # Add scalar parameters
-        decoding_params.update(scalar_params)
-
-        # Merge nested parameters into their target dicts
-        for nest_key, nested_vals in nested_params.items():
-            if nest_key in decoding_params and isinstance(decoding_params[nest_key], dict):
-                decoding_params[nest_key].update(nested_vals)
-            else:
-                decoding_params[nest_key] = nested_vals
-
-        return decoding_params
-
-    def _reconstruct_postproc_params(self, sampled_params: Dict[str, Any]) -> Dict[str, Any]:
-        """
-        Reconstruct post-processing parameters from sampled values.
-
-        Args:
-            sampled_params: Dictionary of sampled parameter values
-
-        Returns:
-            Dictionary of parameters for post-processing
-        """
-        if (
-            not hasattr(self.param_space_cfg, "postprocessing")
-            or not self.param_space_cfg.postprocessing.enabled
-        ):
-            return {}
-
-        postproc_defaults = self.param_space_cfg.postprocessing.defaults
-        postproc_params = dict(postproc_defaults)  # Start with defaults
-
-        # Update with sampled parameters
-        for param_name in self.param_space_cfg.postprocessing.parameters.keys():
-            if param_name in sampled_params:
-                postproc_params[param_name] = sampled_params[param_name]
-
-        return postproc_params
-
-    @staticmethod
-    def _inject_batch_best_params(
-        decoding_params: Dict[str, Any], best_trial: "optuna.trial.FrozenTrial"
-    ) -> None:
-        """Restore inner-sweep parameters that are stored as trial attributes."""
-        best_ws_mt = best_trial.user_attrs.get("best_ws_merge_threshold", None)
-        if best_ws_mt is not None:
-            cli = decoding_params.get("cli_args", {})
-            cli["ws_merge_threshold"] = best_ws_mt
-            decoding_params["cli_args"] = cli
-
-        best_threshold = best_trial.user_attrs.get("best_threshold", None)
-        if best_threshold is not None:
-            decoding_params["thresholds"] = best_threshold
-
-    def _print_results(self, study: optuna.Study):
-        """Log optimization results."""
-        best_trial = study.best_trial
-        best_prec = best_trial.user_attrs.get("precision", None)
-        best_rec = best_trial.user_attrs.get("recall", None)
-
-        lines = [
-            f"OPTIMIZATION COMPLETE | {len(study.trials)} trials",
-            f"Best trial: #{best_trial.number} | ARE: {study.best_value:.4f}",
-        ]
-        if best_prec is not None:
-            lines.append(f"  Precision: {best_prec:.4f}")
-        if best_rec is not None:
-            lines.append(f"  Recall:    {best_rec:.4f}")
-
-        per_vol_are = best_trial.user_attrs.get("per_vol_are", None)
-        per_vol_prec = best_trial.user_attrs.get("per_vol_precision", None)
-        per_vol_rec = best_trial.user_attrs.get("per_vol_recall", None)
-        if per_vol_are:
-            lines.append(f"  Per-volume ARE:  [{' '.join(f'{v:.3f}' for v in per_vol_are)}]")
-        if per_vol_prec:
-            lines.append(f"  Per-volume Prec: [{' '.join(f'{v:.3f}' for v in per_vol_prec)}]")
-        if per_vol_rec:
-            lines.append(f"  Per-volume Rec:  [{' '.join(f'{v:.3f}' for v in per_vol_rec)}]")
-
-        best_decoding_params = self._reconstruct_decoding_params(study.best_params)
-
-        self._inject_batch_best_params(best_decoding_params, best_trial)
-
-        lines.append("  Params:")
-        for key, value in best_decoding_params.items():
-            lines.append(f"    {key}: {value}")
-
-        if getattr(self.param_space_cfg, "postprocessing", None) and getattr(
-            self.param_space_cfg.postprocessing, "enabled", False
-        ):
-            best_postproc_params = self._reconstruct_postproc_params(study.best_params)
-            if best_postproc_params:
-                lines.append("  Post-processing params:")
-                for key, value in best_postproc_params.items():
-                    lines.append(f"    {key}: {value}")
-
-        logger.info("\n".join(lines))
-
-    def _save_results(self, study: optuna.Study):
-        """Save optimization results to disk."""
-        output_dir = Path(self.tune_cfg.save_path)
-        output_dir.mkdir(parents=True, exist_ok=True)
-
-        # Save best parameters
-        best_params_file = _resolve_best_params_file(
-            self.cfg,
-            output_dir,
-            checkpoint_path=getattr(self, "_prediction_checkpoint_path", None),
-        )
-        best_decoding_params = self._reconstruct_decoding_params(study.best_params)
-        best_postproc_params = self._reconstruct_postproc_params(study.best_params)
-
-        best_trial = study.best_trial
-        self._inject_batch_best_params(best_decoding_params, best_trial)
-
-        # Create YAML content
-        params_dict = {
-            "best_trial": best_trial.number,
-            "best_value": float(study.best_value),
-            "best_precision": float(best_trial.user_attrs.get("precision", 0.0)),
-            "best_recall": float(best_trial.user_attrs.get("recall", 0.0)),
-            "metric": self.tune_cfg.optimization["single_objective"]["metric"],
-            "decoding_function": self.decoder_fn_name,
-            "decoding_params": best_decoding_params,
-        }
-
-        # Add per-volume metrics if available
-        per_vol_are = best_trial.user_attrs.get("per_vol_are", None)
-        per_vol_prec = best_trial.user_attrs.get("per_vol_precision", None)
-        per_vol_rec = best_trial.user_attrs.get("per_vol_recall", None)
-        if per_vol_are:
-            params_dict["per_volume_are"] = [float(v) for v in per_vol_are]
-        if per_vol_prec:
-            params_dict["per_volume_precision"] = [float(v) for v in per_vol_prec]
-        if per_vol_rec:
-            params_dict["per_volume_recall"] = [float(v) for v in per_vol_rec]
-
-        if best_postproc_params:
-            params_dict["postprocessing_params"] = best_postproc_params
-
-        # Save as YAML
-        with open(best_params_file, "w") as f:
-            OmegaConf.save(params_dict, f)
-
-        logger.info("Best parameters saved to: %s", best_params_file)
-
-        # Save study if requested
-        if self.tune_cfg.save_study:
-            resolved = getattr(self, "_resolved_storage", None)
-            if resolved:
-                logger.info("Study persisted to database: %s", resolved)
-            else:
-                logger.warning(
-                    "save_study=True but no storage configured and output_dir "
-                    "not set — study not persisted to database"
-                )

@@ -6,11 +6,11 @@ import numpy as np
 import pytest
 
 from connectomics.config.pipeline.config_io import from_dict
-from connectomics.decoding.base import DecodeGraph, DecodeNode
 from connectomics.decoding.decoders.combine import combine_split
-from connectomics.decoding.graph import run_decode_graph, steps_to_graph, validate_graph
+from connectomics.decoding.graph import run_decode_graph, steps_to_graph
 from connectomics.decoding.pipeline import apply_decode_pipeline
 from connectomics.decoding.registry import DecoderRegistry
+from connectomics.utils.decode_spec import DecodeGraph, DecodeNode, validate_graph
 
 
 def test_steps_lower_to_graph_executor_with_legacy_hooks():

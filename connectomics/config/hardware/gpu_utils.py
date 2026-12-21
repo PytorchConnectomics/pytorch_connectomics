@@ -13,7 +13,6 @@ from typing import Any, Dict, Tuple
 import psutil
 import torch
 
-
 SUPPORTED_ACCELERATORS = ("auto", "cpu", "cuda", "mps")
 
 
@@ -60,7 +59,7 @@ def get_accelerator_device_count(accelerator: str = "auto") -> int:
         try:
             return int(torch.cuda.device_count())
         except Exception as exc:
-            warnings.warn(f"Failed to query CUDA device count: {exc}")
+            warnings.warn(f"Failed to query CUDA device count: {exc}", stacklevel=2)
             return 0
     if resolved == "mps":
         # PyTorch exposes Apple silicon's unified GPU as one MPS device.
@@ -121,7 +120,7 @@ def get_gpu_info() -> Dict[str, Any]:
     try:
         info["num_gpus"] = torch.cuda.device_count()
     except Exception as e:
-        warnings.warn(f"Failed to query CUDA device count: {e}")
+        warnings.warn(f"Failed to query CUDA device count: {e}", stacklevel=2)
         return info
 
     for i in range(info["num_gpus"]):
@@ -147,7 +146,7 @@ def get_gpu_info() -> Dict[str, Any]:
             # Keep the process alive when a specific GPU index is invalid/broken.
             # This is especially useful on clusters with dead devices or mismatched
             # CUDA_VISIBLE_DEVICES / SLURM GPU cgroup mappings.
-            warnings.warn(f"Skipping GPU index {i} during CUDA probe: {e}")
+            warnings.warn(f"Skipping GPU index {i} during CUDA probe: {e}", stacklevel=2)
             info["gpu_names"].append(f"<unavailable:{i}>")
             info["total_memory_gb"].append(0.0)
             info["available_memory_gb"].append(0.0)
@@ -198,20 +197,20 @@ def estimate_gpu_memory_required(
 
     # Calculate feature maps for each stage
     current_size = np.array(patch_size, dtype=np.float64)
-    total_voxels = 0
+    total_voxels: float = 0.0
     num_features = base_features
 
     # Input
-    total_voxels += np.prod(current_size) * in_channels * batch_size
+    total_voxels += float(np.prod(current_size)) * in_channels * batch_size
 
     # Encoder
     for stage in range(num_pool_stages + 1):
         # Each stage has ~3 conv layers, each producing feature maps
-        total_voxels += np.prod(current_size) * num_features * 3 * batch_size
+        total_voxels += float(np.prod(current_size)) * num_features * 3 * batch_size
 
         # Deep supervision outputs
         if deep_supervision and stage > 0 and stage < num_pool_stages:
-            total_voxels += np.prod(current_size) * out_channels * batch_size
+            total_voxels += float(np.prod(current_size)) * out_channels * batch_size
 
         # Pooling (divide by 2 in each dimension)
         current_size = current_size / 2
@@ -221,14 +220,14 @@ def estimate_gpu_memory_required(
     for stage in range(num_pool_stages):
         current_size = current_size * 2
         num_features = num_features // 2
-        total_voxels += np.prod(current_size) * num_features * 3 * batch_size
+        total_voxels += float(np.prod(current_size)) * num_features * 3 * batch_size
 
         if deep_supervision and stage < num_pool_stages - 1:
-            total_voxels += np.prod(current_size) * out_channels * batch_size
+            total_voxels += float(np.prod(current_size)) * out_channels * batch_size
 
     # Output
     current_size = np.array(patch_size, dtype=np.float64)
-    total_voxels += np.prod(current_size) * out_channels * batch_size
+    total_voxels += float(np.prod(current_size)) * out_channels * batch_size
 
     # Bytes per element (4 for FP32, 2 for FP16)
     bytes_per_element = 2 if mixed_precision else 4

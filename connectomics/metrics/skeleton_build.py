@@ -13,9 +13,9 @@ from __future__ import annotations
 
 import logging
 import os
-from collections.abc import Sequence
+import uuid
 from pathlib import Path
-from typing import Any
+from typing import Any, Sequence
 
 import numpy as np
 
@@ -36,7 +36,7 @@ class _Skel:
 def _erl_api():
     from ..metrics.nerl import import_em_erl
 
-    import_em_erl()  # ensures the installed em_erl package is importable, raises a clear error if not
+    import_em_erl()  # ensures em_erl is importable, raises a clear error if not
     from em_erl.erl import ERLGraph, skel_to_erlgraph
 
     return ERLGraph, skel_to_erlgraph
@@ -58,9 +58,8 @@ def build_erl_graph(
             to kimimaro is scaled by the same factor, so vertex coordinates stay
             in the full-resolution physical frame.
     """
-    import kimimaro
-
-    from ..data.processing.distance import kimimaro_config
+    from ..data.processing.skeleton_edt import kimimaro_config
+    from ..utils.shm_guard import skeletonize as guarded_skeletonize
 
     _, skel_to_erlgraph = _erl_api()
 
@@ -75,7 +74,7 @@ def build_erl_graph(
         down,
         aniso,
     )
-    skels = kimimaro.skeletonize(
+    skels = guarded_skeletonize(
         small,
         **kimimaro_config(small, aniso),
         parallel=int(num_workers),
@@ -124,8 +123,13 @@ def ensure_erl_graph(
     del labels
 
     npz_path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = npz_path.with_name(npz_path.stem + ".TMP.npz")
-    graph.save_npz(str(tmp))
-    os.replace(tmp, npz_path)
+    tmp = npz_path.with_name(f".{npz_path.stem}.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp.npz")
+    try:
+        graph.save_npz(str(tmp))
+        os.replace(tmp, npz_path)
+    except Exception:
+        if tmp.exists():
+            tmp.unlink()
+        raise
     logger.info("wrote %s (%d skeletons)", npz_path, graph.num_skeletons)
     return npz_path

@@ -1,91 +1,36 @@
-"""Decoder graph normalization, validation, and execution."""
+"""Decoder graph execution; the graph spec lives in ``utils/decode_spec.py``."""
 
 from __future__ import annotations
 
 from collections import Counter
-from collections.abc import Iterable, Mapping, Sequence
-from typing import Any
+from typing import Any, Iterable, List, Mapping, Sequence
 
 import numpy as np
 
-from ..utils.channel_slices import (
-    normalize_channel_range_selector,
-    resolve_channel_indices,
-    resolve_channel_range,
+from ..utils.channel_slices import resolve_channel_indices, resolve_channel_range
+from ..utils.decode_spec import (
+    RAW_REF,
+    DecodeGraph,
+    DecodeNode,
+    normalize_decode_modes,
+    validate_graph,
 )
-from .base import DecodeGraph, DecodeNode
 from .pipeline import (
     _apply_spatial_transpose,
     _invert_axis_permutation,
     _prepare_batched_input,
-    normalize_decode_modes,
 )
 from .registry import DEFAULT_DECODER_REGISTRY, DecoderRegistry, ensure_builtin_decoders_registered
-
-RAW_REF = "raw"
 
 
 def _is_raw_ref(ref: str) -> bool:
     return ref == RAW_REF or (ref.startswith("raw[") and ref.endswith("]"))
 
 
-def _coerce_kwargs(kwargs: Any) -> dict[str, Any]:
-    if kwargs is None:
-        return {}
-    if hasattr(kwargs, "items"):
-        return dict(kwargs)
-    raise TypeError(f"Decode node kwargs must be a mapping, got {type(kwargs).__name__}.")
-
-
-def _get_value(obj: Any, name: str, default: Any = None) -> Any:
-    if isinstance(obj, Mapping):
-        return obj.get(name, default)
-    return getattr(obj, name, default)
-
-
-def _normalize_node(node: Any) -> DecodeNode:
-    if isinstance(node, DecodeNode):
-        return DecodeNode(
-            enabled=bool(node.enabled),
-            name=str(node.name),
-            op=str(node.op),
-            inputs=list(node.inputs),
-            kwargs=_coerce_kwargs(node.kwargs),
-        )
-
-    enabled = bool(_get_value(node, "enabled", True))
-    name = _get_value(node, "name", "")
-    op = _get_value(node, "op", "")
-    inputs = _get_value(node, "inputs", [])
-    kwargs = _coerce_kwargs(_get_value(node, "kwargs", {}))
-    return DecodeNode(
-        enabled=enabled,
-        name=str(name),
-        op=str(op),
-        inputs=[str(ref) for ref in (inputs or [])],
-        kwargs=kwargs,
-    )
-
-
-def normalize_graph(cfg: Any) -> DecodeGraph:
-    """Normalize dict/dataclass/OmegaConf graph config into a ``DecodeGraph``."""
-    if isinstance(cfg, DecodeGraph):
-        return DecodeGraph(
-            nodes=[_normalize_node(node) for node in cfg.nodes],
-            output=str(cfg.output),
-        )
-    if cfg is None:
-        raise ValueError("Decode graph configuration is missing.")
-
-    nodes = _get_value(cfg, "nodes", [])
-    output = _get_value(cfg, "output", "")
-    return DecodeGraph(nodes=[_normalize_node(node) for node in (nodes or [])], output=str(output))
-
-
 def steps_to_graph(steps: Iterable[Any]) -> DecodeGraph:
     """Lower a linear decode step list into a chain-shaped graph."""
     normalized = [step for step in normalize_decode_modes(steps) if step.enabled]
-    nodes: list[DecodeNode] = []
+    nodes: List[DecodeNode] = []
     previous = RAW_REF
     for idx, step in enumerate(normalized):
         name = f"node_{idx}"
@@ -102,107 +47,6 @@ def steps_to_graph(steps: Iterable[Any]) -> DecodeGraph:
 
     output = nodes[-1].name if nodes else ""
     return DecodeGraph(nodes=nodes, output=output)
-
-
-def _validate_input_ref(ref: str, kept_names: set[str], disabled_names: set[str]) -> str | None:
-    if ref == RAW_REF:
-        return None
-    if ref.startswith("raw[") and ref.endswith("]"):
-        selector = ref[4:-1]
-        if not selector:
-            raise ValueError("Raw input slice must not be empty.")
-        normalize_channel_range_selector(selector, context=f"graph input reference {ref}")
-        return None
-    if ref.startswith("raw[") or ref.endswith("]"):
-        raise ValueError(f"Invalid graph input reference {ref!r}.")
-    if ref in kept_names:
-        return ref
-    if ref in disabled_names:
-        raise ValueError(f"Graph input reference {ref!r} points to a disabled node.")
-    raise ValueError(f"Graph input reference {ref!r} is unknown.")
-
-
-def _toposort(nodes: Sequence[DecodeNode]) -> list[DecodeNode]:
-    by_name = {node.name: node for node in nodes}
-    deps = {node.name: [ref for ref in node.inputs if ref in by_name] for node in nodes}
-    state: dict[str, str] = {}
-    ordered: list[DecodeNode] = []
-
-    def visit(name: str, stack: list[str]) -> None:
-        marker = state.get(name)
-        if marker == "done":
-            return
-        if marker == "visiting":
-            cycle = " -> ".join([*stack, name])
-            raise ValueError(f"Decode graph contains a cycle: {cycle}.")
-        state[name] = "visiting"
-        for dep in deps[name]:
-            visit(dep, [*stack, name])
-        state[name] = "done"
-        ordered.append(by_name[name])
-
-    for node in nodes:
-        visit(node.name, [])
-    return ordered
-
-
-def _output_ancestors(nodes: Sequence[DecodeNode], output: str) -> set[str]:
-    """Return the output node and every enabled node needed to compute it."""
-    by_name = {node.name: node for node in nodes}
-    required = {output}
-    pending = [output]
-    while pending:
-        name = pending.pop()
-        for ref in by_name[name].inputs:
-            if ref in by_name and ref not in required:
-                required.add(ref)
-                pending.append(ref)
-    return required
-
-
-def validate_graph(graph: Any) -> DecodeGraph:
-    """Validate a graph and return a graph containing kept nodes in topological order."""
-    normalized = normalize_graph(graph)
-    names = [node.name for node in normalized.nodes]
-    for idx, node in enumerate(normalized.nodes):
-        if not node.name:
-            raise ValueError(f"Decode graph node {idx} is missing required field 'name'.")
-        if node.name == RAW_REF:
-            raise ValueError("'raw' is a reserved graph input reference, not a legal node name.")
-        if not node.op:
-            raise ValueError(f"Decode graph node {node.name!r} is missing required field 'op'.")
-
-    duplicate_names = sorted(name for name, count in Counter(names).items() if count > 1)
-    if duplicate_names:
-        raise ValueError(
-            f"Decode graph node names must be unique, got duplicates {duplicate_names}."
-        )
-
-    kept = [node for node in normalized.nodes if node.enabled]
-    if not kept:
-        raise ValueError("Decode graph must contain at least one enabled node.")
-    kept_names = {node.name for node in kept}
-    disabled_names = {node.name for node in normalized.nodes if not node.enabled}
-
-    if not normalized.output:
-        raise ValueError("Decode graph is missing required field 'output'.")
-    if normalized.output in disabled_names:
-        raise ValueError(f"Decode graph output {normalized.output!r} points to a disabled node.")
-    if normalized.output not in kept_names:
-        raise ValueError(
-            f"Decode graph output {normalized.output!r} does not name an enabled node."
-        )
-
-    for node in kept:
-        if not node.inputs:
-            raise ValueError(f"Decode graph node {node.name!r} must declare at least one input.")
-        for ref in node.inputs:
-            _validate_input_ref(ref, kept_names, disabled_names)
-
-    ordered = _toposort(kept)
-    required = _output_ancestors(kept, normalized.output)
-    executable = [node for node in ordered if node.name in required]
-    return DecodeGraph(nodes=executable, output=normalized.output)
 
 
 def _resolve_raw_ref(ref: str, raw: np.ndarray) -> np.ndarray:
@@ -235,7 +79,7 @@ def _resolve_inputs(
 
 def _resolve_decoder_kwargs(node: DecodeNode, inputs: Sequence[np.ndarray]) -> dict[str, Any]:
     kwargs = dict(node.kwargs)
-    # `tag` is reserved for output naming (runtime.output_naming reads it to
+    # `tag` is reserved for output naming (utils.output_naming reads it to
     # replace the auto-generated kwargs slug) and is never a decoder argument.
     # Without this pop the naming feature is unusable: passing it would reach
     # the decoder as an unexpected keyword.
@@ -360,9 +204,6 @@ def _stack_batch_outputs(results: list[Any]) -> np.ndarray:
 
 
 __all__ = [
-    "RAW_REF",
-    "normalize_graph",
     "run_decode_graph",
     "steps_to_graph",
-    "validate_graph",
 ]

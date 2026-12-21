@@ -17,4 +17,3 @@ class DualViewMedNeXtConfig:
     view_angles_deg: List[float] = field(default_factory=lambda: [-45.0, 45.0])
     angle_conditioning: bool = False
     gate_reduction: int = 4
-

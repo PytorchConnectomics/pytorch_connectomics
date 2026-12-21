@@ -1,6 +1,7 @@
 from typing import List, Optional
 
 import numpy as np
+import pytest
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
@@ -8,7 +9,14 @@ import torchmetrics
 
 from connectomics.config import Config
 from connectomics.config.schema.stages import TestConfig as HydraTestConfig
-from connectomics.evaluation import log_test_epoch_metrics, save_metrics_to_file
+from connectomics.evaluation import save_metrics_to_file
+from connectomics.runtime.prediction_cache import load_cached_predictions
+from connectomics.runtime.test_context import (
+    _evaluation_context_from_module,
+    _resolve_test_output_config,
+)
+from connectomics.runtime.test_metrics import log_test_epoch_metrics
+from connectomics.runtime.test_runner import attach_test_runner
 from connectomics.training.lightning import ConnectomicsModule
 
 
@@ -93,8 +101,16 @@ def test_training_step_uses_deep_supervision_branch():
     branch_called = {"used": False}
 
     def fake_deep_supervision(
-        outputs, labels, stage="train", mask=None, target_mask=None, gt_seg=None
+        outputs,
+        labels,
+        stage="train",
+        mask=None,
+        target_mask=None,
+        gt_seg=None,
+        sync_scalars=True,
+        deferred_nonfinite=None,
     ):
+        assert sync_scalars and deferred_nonfinite is None
         branch_called["used"] = True
         return torch.tensor(0.0, requires_grad=True), {"train_loss_total": 0.0}
 
@@ -367,13 +383,11 @@ def test_resolve_test_output_config_uses_runtime_inference_output_path(monkeypat
     module = ConnectomicsModule(cfg, model=SimpleModel())
 
     monkeypatch.setattr(
-        "connectomics.training.lightning.model.resolve_output_filenames",
+        "connectomics.runtime.test_context.resolve_output_filenames",
         lambda _cfg, _batch, global_step=0: ["sample_a"],
     )
 
-    mode, output_dir, cache_suffix, filenames = ConnectomicsModule._resolve_test_output_config(
-        module, batch={}
-    )
+    mode, output_dir, cache_suffix, filenames = _resolve_test_output_config(module, batch={})
 
     assert mode == "test"
     assert output_dir == "/tmp/test_results"
@@ -391,13 +405,11 @@ def test_resolve_test_output_config_uses_current_tta_suffix_when_tta_is_enabled(
     module = ConnectomicsModule(cfg, model=SimpleModel())
 
     monkeypatch.setattr(
-        "connectomics.training.lightning.model.resolve_output_filenames",
+        "connectomics.runtime.test_context.resolve_output_filenames",
         lambda _cfg, _batch, global_step=0: ["sample_a"],
     )
 
-    mode, output_dir, cache_suffix, filenames = ConnectomicsModule._resolve_test_output_config(
-        module, batch={}
-    )
+    mode, output_dir, cache_suffix, filenames = _resolve_test_output_config(module, batch={})
 
     assert mode == "test"
     assert output_dir == "/tmp/test_results"
@@ -416,13 +428,11 @@ def test_resolve_test_output_config_includes_checkpoint_name_in_tta_suffix(monke
     module._prediction_checkpoint_path = "/tmp/checkpoints/best.ckpt"
 
     monkeypatch.setattr(
-        "connectomics.training.lightning.model.resolve_output_filenames",
+        "connectomics.runtime.test_context.resolve_output_filenames",
         lambda _cfg, _batch, global_step=0: ["sample_a"],
     )
 
-    mode, output_dir, cache_suffix, filenames = ConnectomicsModule._resolve_test_output_config(
-        module, batch={}
-    )
+    mode, output_dir, cache_suffix, filenames = _resolve_test_output_config(module, batch={})
 
     assert mode == "test"
     assert output_dir == "/tmp/test_results"
@@ -447,13 +457,11 @@ def test_resolve_test_output_config_includes_output_head_in_tta_suffix(monkeypat
     module = ConnectomicsModule(cfg, model=SimpleMultiHeadModel())
 
     monkeypatch.setattr(
-        "connectomics.training.lightning.model.resolve_output_filenames",
+        "connectomics.runtime.test_context.resolve_output_filenames",
         lambda _cfg, _batch, global_step=0: ["sample_a"],
     )
 
-    mode, output_dir, cache_suffix, filenames = ConnectomicsModule._resolve_test_output_config(
-        module, batch={}
-    )
+    mode, output_dir, cache_suffix, filenames = _resolve_test_output_config(module, batch={})
 
     assert mode == "test"
     assert output_dir == "/tmp/test_results"
@@ -468,7 +476,7 @@ def test_save_metrics_to_file_uses_runtime_inference_output_path(tmp_path):
     module = ConnectomicsModule(cfg, model=SimpleModel())
 
     save_metrics_to_file(
-        module._evaluation_context(),
+        _evaluation_context_from_module(module),
         {
             "volume_name": "vol0",
             "jaccard": 0.5,
@@ -496,7 +504,7 @@ def test_save_metrics_to_file_matches_final_prediction_tag(tmp_path):
     module._prediction_checkpoint_path = "/tmp/checkpoints/best.ckpt"
 
     save_metrics_to_file(
-        module._evaluation_context(),
+        _evaluation_context_from_module(module),
         {
             "volume_name": "test-input",
             "jaccard": 0.5,
@@ -504,9 +512,7 @@ def test_save_metrics_to_file_matches_final_prediction_tag(tmp_path):
     )
 
     assert (
-        tmp_path
-        / "test-input"
-        / "eval_decoded_x1_ch0-1-2_waterz_aff50_his256-0.4.txt"
+        tmp_path / "test-input" / "eval_decoded_x1_ch0-1-2_waterz_aff50_his256-0.4.txt"
     ).exists()
 
     # decode_experiments.tsv is a cross-volume log at the save_path root.
@@ -530,10 +536,12 @@ def test_load_cached_predictions_reads_existing_prediction_files(tmp_path, monke
 
     expected = np.ones((1, 4, 4, 4), dtype=np.float32)
     monkeypatch.setattr(
-        "connectomics.training.lightning.model.read_volume", lambda *_args, **_kwargs: expected
+        "connectomics.runtime.prediction_cache.read_volume",
+        lambda *_args, **_kwargs: expected,
     )
 
-    predictions, loaded, suffix = module._load_cached_predictions(
+    predictions, loaded, suffix = load_cached_predictions(
+        module,
         str(tmp_path),
         ["sample"],
         "raw_x1.h5",
@@ -562,10 +570,12 @@ def test_load_cached_predictions_prefers_final_prediction_for_checkpoint_tagged_
 
     expected = np.ones((1, 4, 4, 4), dtype=np.float32)
     monkeypatch.setattr(
-        "connectomics.training.lightning.model.read_volume", lambda *_args, **_kwargs: expected
+        "connectomics.runtime.prediction_cache.read_volume",
+        lambda *_args, **_kwargs: expected,
     )
 
-    predictions, loaded, suffix = module._load_cached_predictions(
+    predictions, loaded, suffix = load_cached_predictions(
+        module,
         str(tmp_path),
         ["sample"],
         "raw_x12.h5",
@@ -586,11 +596,12 @@ def test_load_cached_predictions_does_not_pick_unrelated_tta_channel_cache(tmp_p
     unrelated_tta_file.write_text("stub")
 
     monkeypatch.setattr(
-        "connectomics.training.lightning.model.read_volume",
+        "connectomics.runtime.prediction_cache.read_volume",
         lambda *_args, **_kwargs: np.ones((1, 4, 4, 4), dtype=np.float32),
     )
 
-    predictions, loaded, suffix = module._load_cached_predictions(
+    predictions, loaded, suffix = load_cached_predictions(
+        module,
         str(tmp_path),
         ["sample"],
         "_x1_ch4-6-9_prediction_waterz_t0.4.h5",
@@ -616,11 +627,12 @@ def test_load_cached_predictions_does_not_pick_legacy_tta_cache_when_checkpoint_
     legacy_tta_file.write_text("stub")
 
     monkeypatch.setattr(
-        "connectomics.training.lightning.model.read_volume",
+        "connectomics.runtime.prediction_cache.read_volume",
         lambda *_args, **_kwargs: np.ones((1, 4, 4, 4), dtype=np.float32),
     )
 
-    predictions, loaded, suffix = module._load_cached_predictions(
+    predictions, loaded, suffix = load_cached_predictions(
+        module,
         str(tmp_path),
         ["sample"],
         "raw_x1.h5",
@@ -630,6 +642,13 @@ def test_load_cached_predictions_does_not_pick_legacy_tta_cache_when_checkpoint_
     assert predictions is None
     assert loaded is False
     assert suffix == "raw_x1.h5"
+
+
+def test_test_step_without_attached_runner_names_the_attach_function():
+    module = ConnectomicsModule(_base_config(), model=SimpleModel())
+
+    with pytest.raises(RuntimeError, match="attach_test_runner"):
+        module.test_step({}, 0)
 
 
 def test_on_test_epoch_end_logs_aggregated_metrics_once():
@@ -642,6 +661,7 @@ def test_on_test_epoch_end_logs_aggregated_metrics_once():
     _stub_logging(module, sink=logged_names)
     module.test_accuracy = torchmetrics.Accuracy(task="binary")
     module.test_accuracy.update(torch.tensor([1, 0]), torch.tensor([1, 0]))
+    attach_test_runner(module)
 
     module.on_test_epoch_end()
 
@@ -667,7 +687,7 @@ def test_log_test_epoch_metrics_uses_rank_zero_only_logging_for_distributed_tta_
     module.log = log_override
     module.test_accuracy = torchmetrics.Accuracy(task="binary")
     module.test_accuracy.update(torch.tensor([1, 0]), torch.tensor([1, 0]))
-    context = module._evaluation_context()
+    context = _evaluation_context_from_module(module)
     context.distributed_single_volume_sharding = True
 
     monkeypatch.setattr(torch.distributed, "is_available", lambda: True)
@@ -696,7 +716,7 @@ def test_log_test_epoch_metrics_skips_nonzero_ranks_for_distributed_tta_sharding
     module.log = log_override
     module.test_accuracy = torchmetrics.Accuracy(task="binary")
     module.test_accuracy.update(torch.tensor([1, 0]), torch.tensor([1, 0]))
-    context = module._evaluation_context()
+    context = _evaluation_context_from_module(module)
     context.distributed_single_volume_sharding = True
 
     monkeypatch.setattr(torch.distributed, "is_available", lambda: True)

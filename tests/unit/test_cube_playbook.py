@@ -1,12 +1,12 @@
 """Step fixtures captured before migration from untouched a692d2e3 drivers.
 
-The capture harness used the same scenario() and serialize() below. Moritz's main
-storage count was set to 2 to match the synthetic BBOX; its smoke count was left
-at 3584. All completion predicates ran against real temporary files. Only config
+The capture harness used the same scenario() and serialize() below. All completion predicates ran against real temporary files. Only config
 loaders were replaced. Fixtures are immutable evidence, never regenerated here.
 """
 
 import json
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -196,10 +196,10 @@ def test_original_step_baselines(tmp_path, monkeypatch, dataset, pipeline, state
         assert serialize(steps, tmp_path) == baseline[state]
 
 
-@pytest.mark.parametrize("pipeline", ["cube_from_scratch"])
+@pytest.mark.parametrize("pipeline", ["cube", "cube_from_scratch"])
 @pytest.mark.parametrize("failure", ["absent", "null"])
 def test_fitted_values_on_both_sequences(tmp_path, monkeypatch, pipeline, failure):
-    dataset = "j0126"
+    dataset = "third" if pipeline == "cube" else "j0126"
     params, workflows, pytc = scenario(dataset, tmp_path, "pending")
     params.pipeline = pipeline
     keys = ("WS_HIGH_THRESHOLD", "WS_LOW_THRESHOLD", "AGG_THRESHOLD", "CHUNK_SIZE")
@@ -214,8 +214,10 @@ def test_fitted_values_on_both_sequences(tmp_path, monkeypatch, pipeline, failur
         cube_decode, "load_workflow_yaml", lambda p: OmegaConf.create(workflows[p.name])
     )
     monkeypatch.setattr(cube_decode, "load_pytc_config", lambda p: OmegaConf.create(pytc[p.name]))
+    for filename, content in workflows.items():
+        (tmp_path / filename).write_text(yaml.safe_dump(content))
     with pytest.raises(ValueError) as error:
-        cube_decode.build_steps(params, REPO / f"tutorials/neuron_{dataset}")
+        cube_decode.build_steps(params, tmp_path)
     for key in keys:
         assert key in str(error.value)
     assert failure in str(error.value).lower()
@@ -234,6 +236,7 @@ def third_tutorial(root):
         "data": {
             "affinity_precomputed": str(root / "third_affinity"),
             "gt_skeletons": str(root / "third_skeletons"),
+            "scorer": str(root / "score.py"),
             "keep_mask": str(root / "third_keep.h5"),
             "mask_ratio": [2, 4, 4],
             "masks": {
@@ -294,13 +297,13 @@ def test_config_only_onboarding(tmp_path, monkeypatch, capsys):
     assert {p.name for p in tutorial.iterdir()} == {"params.yaml", "2_abiss.yaml"}
     for step in steps:
         assert str(tmp_path) in step.command
-        assert "neuron_moritz_l4" not in step.command
         assert "neuron_j0126" not in step.command
     mask, smoke, abiss, guard, score = steps
     assert str(tutorial / "params.yaml") in mask.command
     assert str(tmp_path / "third_keep.h5") in mask.command
     assert str(tutorial / "2_abiss.yaml") in abiss.command
     assert str(tmp_path / "third_output") in guard.command
+    assert str(tmp_path / "score.py") in score.command
     assert str(tmp_path / "third_skeletons") in score.command
     assert "--global-origin-zyx 71 13 17" in score.command
     assert "--resolution-xyz-nm 8 9 25" in score.command
@@ -322,6 +325,28 @@ def test_config_only_onboarding(tmp_path, monkeypatch, capsys):
     assert resolved.param.AFF_PATH == f"file://{tmp_path}/third_affinity"
     assert "third_output/abiss_smoke" in resolved.param.SEG_PATH
     assert resolved.param.AFF_KEEP_MASK == str(tmp_path / "third_keep.h5") + "::main"
+
+    # The published config uses portable placeholders, before local overrides.
+    for path in tutorial.glob("*.yaml"):
+        path.write_text(
+            path.read_text()
+            .replace(str(tmp_path), "/path/to/data")
+            .replace(str(REPO), "/path/to/repository")
+        )
+    result = subprocess.run(
+        [
+            sys.executable,
+            str(REPO / "scripts/validate_tutorial_configs.py"),
+            "--glob",
+            "neuron_third/*.yaml",
+        ],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        timeout=180,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "Validated 1 tutorial configs successfully; skipped 1" in result.stdout
 
 
 def test_unknown_sequence(tmp_path):

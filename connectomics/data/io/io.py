@@ -94,13 +94,18 @@ def read_hdf5(
 
 
 def write_hdf5(
-    filename: str,
+    filename: str | Path,
     data_array: Union[np.ndarray, List[np.ndarray]],
     dataset: Union[str, List[str]] = "main",
     compression: str = "gzip",
     compression_level: int = 4,
+    shuffle: bool = False,
 ) -> None:
-    """Write data to HDF5 file."""
+    """Write data to HDF5 file.
+
+    ``shuffle`` adds the HDF5 byte-shuffle filter in front of the compressor
+    (lossless, read back transparently); it helps multi-byte float data most.
+    """
     with h5py.File(filename, "w") as fh:
         if isinstance(dataset, list):
             for i, name in enumerate(dataset):
@@ -110,6 +115,7 @@ def write_hdf5(
                     data=data_array[i],
                     compression=compression,
                     compression_opts=_opts,
+                    shuffle=shuffle and compression is not None,
                     dtype=data_array[i].dtype,
                 )
         else:
@@ -119,7 +125,7 @@ def write_hdf5(
                 data=data_array,
                 compression=compression,
                 compression_opts=_opts,
-                dtype=data_array.dtype,
+                shuffle=shuffle and compression is not None,
             )
 
 
@@ -266,9 +272,7 @@ def _normalize_4d_volume(data: np.ndarray) -> np.ndarray:
 # =============================================================================
 
 
-def _nd2_output_axes_and_shape(
-    filename: str, sizes: dict[str, int]
-) -> tuple[list[str], tuple]:
+def _nd2_output_axes_and_shape(filename: str, sizes: dict[str, int]) -> tuple[list[str], tuple]:
     """Resolve ND2 axes to PyTC's channel-first volume convention."""
     unsupported = [axis for axis in sizes if axis not in {"C", "Z", "Y", "X"}]
     if unsupported:
@@ -285,7 +289,7 @@ def _nd2_output_axes_and_shape(
     if "Y" not in sizes or "X" not in sizes:
         raise ValueError(f"ND2 input must contain Y and X axes: {filename}")
 
-    output_axes = [axis for axis in ("C", "Z", "Y", "X") if axis in sizes]
+    output_axes: list[str] = [axis for axis in ("C", "Z", "Y", "X") if axis in sizes]
     output_shape = tuple(int(sizes[axis]) for axis in output_axes)
     return output_axes, output_shape
 
@@ -410,7 +414,7 @@ def read_volume(
         if "*" in filename or "?" in filename:
             file_list = sorted(glob.glob(filename))
             if not file_list:
-                raise FileNotFoundError("No TIFF files found matching: " f"{filename}")
+                raise FileNotFoundError(f"No TIFF files found matching: {filename}")
             volumes = []
             for fp in file_list:
                 vol = _read_tiff_volume(fp)
@@ -517,7 +521,7 @@ def save_volume(
 
     else:
         raise ValueError(
-            f"Unsupported format: {file_format}. " f"Expected: h5, zarr, tiff, png, nii, nii.gz"
+            f"Unsupported format: {file_format}. Expected: h5, zarr, tiff, png, nii, nii.gz"
         )
 
 

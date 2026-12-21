@@ -12,7 +12,6 @@ from typing import Optional
 import cc3d
 import fastremap
 import numpy as np
-from numba import njit, prange
 
 from connectomics.data.processing import get_seg_type
 from connectomics.decoding.utils import cast2dtype
@@ -24,6 +23,34 @@ from connectomics.utils.shared_buffer import (
 )
 
 from .segmentation_kernels import _affinity_foreground_mask
+
+try:
+    from numba import njit, prange
+
+    _NUMBA_AVAILABLE = True
+except ImportError:
+    _NUMBA_AVAILABLE = False
+
+    def njit(*args, **kwargs):
+        """Fallback no-op decorator when optional ``numba`` is not installed."""
+
+        def _decorator(fn):
+            return fn
+
+        if len(args) == 1 and callable(args[0]) and not kwargs:
+            return args[0]
+        return _decorator
+
+    prange = range
+
+
+def _require_numba() -> None:
+    if not _NUMBA_AVAILABLE:
+        raise ImportError(
+            "Slab affinity connected components requires optional dependency `numba`. "
+            "Install it with `pip install 'pytorch-connectomics[fast]'` or `pip install numba`."
+        )
+
 
 UINT32_LIMIT = 1 << 32
 SLAB_VOXEL_LIMIT = (1 << 32) - 1
@@ -210,7 +237,7 @@ def _init_fork_worker(hard, seg, eo, table_size):
 
 
 def _fork_worker(bounds):
-    hard, seg, eo, table = _fork_state
+    hard, seg, eo, table = _fork_state  # noqa: F821
     return _local_slab(hard, seg, eo, bounds, table)
 
 
@@ -270,8 +297,6 @@ def _resolve_parallel(parallel, workers):
 
 def _finish(seg):
     seg = fastremap.refit(seg)
-    if seg.size and not np.any(seg == 0):
-        seg[0, 0, 0] = 0
     return cast2dtype(seg)
 
 
@@ -342,6 +367,7 @@ def _connected_components_slab(
     buffer_dir=None,
 ):
     """Consume an array or transfer ownership of a SharedArray on every exit path."""
+    _require_numba()
     hard_buffer = hard if isinstance(hard, SharedArray) else None
     label_buffer = None
     anonymous = None

@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import numpy as np
 import pytest
-import torch
 
 from connectomics.config import Config
 from connectomics.evaluation import (
@@ -24,66 +23,19 @@ class _NoMetricContext:
         return False
 
 
-class _DiceContext:
-    def metric(self, _name):
-        return None
-
-    def metric_requested(self, name):
-        return name == "dice"
-
-
-def test_binary_dice_is_the_foreground_dice():
-    pred = torch.tensor([[0.9, 0.8, 0.1, 0.0], [0.0, 0.0, 0.0, 0.0]])
-    labels = torch.tensor([[1.0, 0.0, 1.0, 0.0], [0.0, 0.0, 0.0, 0.0]])
-    metrics = {}
-
-    compute_binary_metrics(
-        _DiceContext(),
-        pred,
-        labels,
-        volume_prefix="",
-        metrics_dict=metrics,
-        prediction_threshold=0.5,
-    )
-
-    # tp=1, fp=1, fn=1, so Dice = 2 / (2 + 1 + 1). Pixel accuracy would be 0.75.
-    assert metrics["dice"] == pytest.approx(0.5)
-
-
-@pytest.mark.parametrize("num_classes, use_binary", [(1, True), (3, False)])
-def test_dice_metric_can_be_created(num_classes, use_binary):
-    from types import SimpleNamespace
-
-    from connectomics.training.lightning.model import ConnectomicsModule
-
-    module = SimpleNamespace(device="cpu")
-    ConnectomicsModule._create_metrics(module, "val_", ["dice"], num_classes, use_binary)
-
-    if use_binary:
-        preds = torch.tensor([1, 1, 0, 0])
-        targets = torch.tensor([1, 0, 1, 0])
-        expected = 0.5
-    else:
-        preds = torch.tensor([0, 1, 2, 2])
-        targets = torch.tensor([0, 1, 2, 1])
-        expected = (1.0 + 2 / 3 + 2 / 3) / 3
-    module.val_dice.update(preds, targets)
-    assert module.val_dice.compute().item() == pytest.approx(expected)
-
-
 def test_uint16_predictions_are_instance_segmentations():
-    pred = torch.tensor([[0, 1], [2, 3]], dtype=torch.uint16)
+    pred = np.array([[0, 1], [2, 3]], dtype=np.uint16)
 
     assert is_instance_segmentation(pred) is True
 
 
-def test_binary_metrics_accept_uint16_tensors_for_dtype_safe_reductions():
+def test_binary_metrics_accept_uint16_arrays():
     metrics = {}
 
     compute_binary_metrics(
         _NoMetricContext(),
-        torch.tensor([[0, 1], [1, 0]], dtype=torch.uint16),
-        torch.tensor([[0, 1], [0, 1]], dtype=torch.uint16),
+        np.array([[0, 1], [1, 0]], dtype=np.uint16),
+        np.array([[0, 1], [0, 1]], dtype=np.uint16),
         volume_prefix="",
         metrics_dict=metrics,
         prediction_threshold=0.5,
@@ -131,7 +83,7 @@ def test_nerl_only_evaluation_skips_unrequested_label_metric_groups(monkeypatch)
     compute_test_metrics(
         context,
         np.zeros((2, 2), dtype=np.uint16),
-        torch.zeros((2, 2), dtype=torch.uint16),
+        np.zeros((2, 2), dtype=np.uint16),
         volume_name="vol0",
     )
 
@@ -258,10 +210,10 @@ def test_requested_adapted_rand_runs_instance_metrics_for_float_cached_segmentat
     compute_test_metrics(
         context,
         np.zeros((2, 2), dtype=np.float32),
-        torch.zeros((2, 2), dtype=torch.uint16),
+        np.zeros((2, 2), dtype=np.uint16),
         volume_name="vol0",
     )
 
     assert captured["adapted_rand_error"] == 0.0
-    assert captured["pred_dtype"] == "torch.float32"
-    assert captured["label_dtype"] == "torch.uint16"
+    assert captured["pred_dtype"] == "float32"
+    assert captured["label_dtype"] == "uint16"

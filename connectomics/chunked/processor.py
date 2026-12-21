@@ -17,8 +17,8 @@ Architecture (deliberately flat):
     is ~50ms; for hundreds of chunks the total serialization overhead is
     negligible against compute.
 
-- Resume: a JSON sidecar ``<output>.chunks.json`` records completed chunk
-  keys; restarts skip them.
+- Resume: one marker file per completed chunk under ``<output>.chunks.done/``
+  (see :mod:`connectomics.chunked.run`); restarts skip marked chunks.
 
 Subclasses override :meth:`setup` (output allocation hook) and
 :meth:`process_chunk` (pure per-chunk compute).
@@ -26,11 +26,10 @@ Subclasses override :meth:`setup` (output allocation hook) and
 
 from __future__ import annotations
 
-import multiprocessing as mp
 import os
 import time
-from concurrent.futures import ProcessPoolExecutor, as_completed
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
+from functools import partial
 from pathlib import Path
 from typing import Any, Optional, Tuple
 
@@ -43,9 +42,21 @@ import numpy as np
 os.environ.setdefault("HDF5_USE_FILE_LOCKING", "FALSE")
 
 from .chunk_grid import ChunkRef, build_chunk_grid
-from .manifest import ManifestConfigMismatch, ResumeManifest
+from .run import DoneMarkers, run_blockwise
 
 __all__ = ["ChunkedProcessor", "ChunkedProcessorConfig"]
+
+# Config fields that do not change what a block holds (where and how it is stored, how
+# many workers). Every other field, including a subclass's own, is part of the marker
+# config, so resuming under different parameters raises.
+_MARKER_EXCLUDED_FIELDS = (
+    "output_path",
+    "parallel",
+    "compression",
+    "compression_level",
+    "h5_chunks",
+    "overwrite",
+)
 
 
 @dataclass
@@ -113,10 +124,10 @@ class ChunkedProcessor:
 
         shape = tuple(get_vol_shape(self.config.input_path, dataset=self.config.input_dataset))
         if len(shape) == 3:
-            spatial = tuple(int(v) for v in shape)
+            spatial = (int(shape[0]), int(shape[1]), int(shape[2]))
             ndim = 3
         elif len(shape) == 4:
-            spatial = tuple(int(v) for v in shape[-3:])
+            spatial = (int(shape[-3]), int(shape[-2]), int(shape[-1]))
             ndim = 4
         else:
             raise ValueError(
@@ -151,51 +162,46 @@ class ChunkedProcessor:
         out_path = Path(self.config.output_path)
         out_path.parent.mkdir(parents=True, exist_ok=True)
 
-        manifest_path = out_path.with_suffix(out_path.suffix + ".chunks.json")
-        manifest_cfg = {
-            "chunk_shape": list(self.config.chunk_shape),
-            "overlap": int(self.config.overlap),
-            "output_dtype": str(self._output_dtype),
-            "output_shape": list(self._output_shape),
-        }
-        manifest = ResumeManifest.load_or_create(
-            manifest_path, manifest_cfg, overwrite=self.config.overwrite
+        # A marker says "this block is in the output", so markers cannot outlive it:
+        # a freshly allocated dataset is empty whatever the markers claim.
+        allocate = self.config.overwrite or not self._output_dataset_exists()
+        markers = DoneMarkers(
+            out_path.with_suffix(out_path.suffix + ".chunks.done"),
+            {
+                **{
+                    name: value
+                    for name, value in asdict(self.config).items()
+                    if name not in _MARKER_EXCLUDED_FIELDS
+                },
+                "output_dtype": str(self._output_dtype),
+                "output_shape": list(self._output_shape),
+            },
+            overwrite=allocate,
         )
 
-        if self.config.overwrite or not self._output_dataset_exists():
+        if allocate:
             self._allocate_output(self._output_shape, self._output_dtype)
 
-        remaining = [c for c in grid if c.key not in manifest.completed]
-        n_done = len(grid) - len(remaining)
         print(
-            f"ChunkedProcessor: {len(grid)} chunks total, {n_done} already completed, "
-            f"{len(remaining)} to process. chunk_shape={self.config.chunk_shape}, "
+            f"ChunkedProcessor: {len(grid)} chunks total, chunk_shape={self.config.chunk_shape}, "
             f"parallel={self.config.parallel}, overlap={self.config.overlap}",
             flush=True,
         )
-        if not remaining:
-            return str(out_path)
 
         t_start = time.time()
-        mp_ctx = mp.get_context("spawn")
-        with ProcessPoolExecutor(
-            max_workers=max(1, self.config.parallel), mp_context=mp_ctx
-        ) as pool:
-            futures = {pool.submit(_worker_pipeline, self, chunk): chunk for chunk in remaining}
-            for fut in as_completed(futures):
-                chunk = futures[fut]
-                try:
-                    key = fut.result()
-                except Exception as exc:  # noqa: BLE001
-                    raise RuntimeError(f"Worker failed for chunk {chunk.key}: {exc}") from exc
-                manifest.mark_completed(key)
-                done = len(manifest.completed)
-                print(f"  chunk {done}/{len(grid)} {key}: written", flush=True)
+        summary = run_blockwise(
+            grid,
+            partial(_worker_pipeline, self),
+            markers,
+            parallel=max(1, self.config.parallel),
+            on_done=lambda chunk: print(f"  chunk {chunk.key}: written", flush=True),
+        )
 
         elapsed = time.time() - t_start
-        rate = len(remaining) / max(elapsed, 1e-9)
+        rate = summary.processed / max(elapsed, 1e-9)
         print(
-            f"  done in {elapsed:.1f}s ({rate:.2f} chunks/s, {len(remaining)} processed)",
+            f"  done in {elapsed:.1f}s ({rate:.2f} chunks/s, {summary.processed} processed, "
+            f"{summary.skipped} already completed)",
             flush=True,
         )
         return str(out_path)
@@ -241,9 +247,7 @@ class ChunkedProcessor:
         from connectomics.data.io.io import read_volume
 
         halo = (int(self.config.overlap),) * 3
-        read_start, read_stop, _ = _resolve_halo_region(
-            chunk, self._input_shape, halo=halo
-        )
+        read_start, read_stop, _ = _resolve_halo_region(chunk, self._input_shape, halo=halo)
         # Read with read_volume; for h5/zarr it supports lazy slicing through
         # an explicit (Z, Y, X) slice tuple via dataset[...]; fall back to a
         # direct h5py read for HDF5 to avoid loading the full volume.
@@ -258,8 +262,9 @@ class ChunkedProcessor:
                     return np.asarray(ds[(slice(None), *slc)])
                 return np.asarray(ds[slc])
         if ".zarr" in path:
-            from ..data.io.io import _split_zarr_path  # type: ignore[attr-defined]
             import zarr  # type: ignore[import]
+
+            from ..data.io.io import _split_zarr_path  # type: ignore[attr-defined]
 
             zarr_path, sub = _split_zarr_path(path)
             store = zarr.open(zarr_path, mode="r")
@@ -284,8 +289,9 @@ class ChunkedProcessor:
             with h5py.File(path, "r") as f:
                 return self.config.output_dataset in f
         if ".zarr" in path:
-            from ..data.io.io import _split_zarr_path  # type: ignore[attr-defined]
             import zarr  # type: ignore[import]
+
+            from ..data.io.io import _split_zarr_path  # type: ignore[attr-defined]
 
             zarr_path, sub = _split_zarr_path(path)
             if not Path(zarr_path).exists():
@@ -324,8 +330,9 @@ class ChunkedProcessor:
                 f.create_dataset(self.config.output_dataset, **kwargs)
             return
         if ".zarr" in path:
-            from ..data.io.io import _split_zarr_path  # type: ignore[attr-defined]
             import zarr  # type: ignore[import]
+
+            from ..data.io.io import _split_zarr_path  # type: ignore[attr-defined]
 
             zarr_path, sub = _split_zarr_path(path)
             Path(zarr_path).parent.mkdir(parents=True, exist_ok=True)
@@ -364,8 +371,9 @@ class ChunkedProcessor:
             # Zarr stores each chunk as its own file; with output_chunks
             # aligned to processor chunks, concurrent worker writes target
             # disjoint files and require no locking.
-            from ..data.io.io import _split_zarr_path  # type: ignore[attr-defined]
             import zarr  # type: ignore[import]
+
+            from ..data.io.io import _split_zarr_path  # type: ignore[attr-defined]
 
             zarr_path, sub = _split_zarr_path(path)
             store = zarr.open(zarr_path, mode="a")

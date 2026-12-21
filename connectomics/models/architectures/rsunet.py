@@ -359,7 +359,8 @@ class RSUNet(ConnectomicsModel):
         self.depth = len(width) - 1
         self.width = width
         self.supports_deep_supervision = deep_supervision
-        self.output_scales = 5 if deep_supervision else 1
+        num_ds_heads = min(4, self.depth)
+        self.output_scales = (1 + num_ds_heads) if deep_supervision else 1
 
         # Default: anisotropic downsampling (1,2,2) for EM data
         if down_factors is None:
@@ -434,13 +435,16 @@ class RSUNet(ConnectomicsModel):
         # Output head
         self.output_head = nn.Conv3d(width[0], out_channels, kernel_size=1)
 
-        # Deep supervision heads (from deeper to shallower)
-        # Keys follow the base class contract: ds_1 (deepest) through ds_4 (shallowest)
+        # Deep supervision heads ordered from finest supervised scale to coarsest:
+        # ds_1 (level 1, 1/2 res) ... ds_k (level k, 1/2^k res), matching
+        # ConnectomicsModel, MedNeXtWrapper, and LossOrchestrator expectations.
         if deep_supervision:
-            self.ds_heads = nn.ModuleList()
-            for d in range(min(4, self.depth)):
-                level_idx = self.depth - d  # Go from deepest to shallower
-                self.ds_heads.append(nn.Conv3d(width[level_idx], out_channels, kernel_size=1))
+            self.ds_heads = nn.ModuleList(
+                [
+                    nn.Conv3d(width[level_idx], out_channels, kernel_size=1)
+                    for level_idx in range(1, num_ds_heads + 1)
+                ]
+            )
 
         # Initialize weights
         self.init_weights()
@@ -463,15 +467,14 @@ class RSUNet(ConnectomicsModel):
             skips.append(x)
             x = down(x)
 
-        # Collect deep supervision features (from bottleneck to top)
-        if self.supports_deep_supervision:
-            ds_features = []
+        # Collect deep supervision features keyed by resolution level (1..num_ds_heads)
+        ds_features: Dict[int, torch.Tensor] = {}
 
         # Decoder
         for i, up in enumerate(self.up_blocks):
-            # For deep supervision, store features from deeper layers
-            if self.supports_deep_supervision and (self.depth - i - 1) < len(self.ds_heads):
-                ds_features.append(x)
+            level_idx = self.depth - i
+            if self.supports_deep_supervision and 1 <= level_idx <= len(self.ds_heads):
+                ds_features[level_idx] = x
 
             x = up(x, skips.pop())
 
@@ -483,13 +486,33 @@ class RSUNet(ConnectomicsModel):
         if not self.supports_deep_supervision:
             return output
 
-        # Deep supervision outputs: ds_1 (deepest) through ds_N (shallowest)
-        # Matches base class contract and LossOrchestrator expectations
+        # Deep supervision outputs: ds_1 (1/2 res) through ds_N (coarsest supervised res)
+        # Matches ConnectomicsModel, MedNeXtWrapper, and LossOrchestrator expectations.
         result = {"output": output}
-        for i, (feat, head) in enumerate(zip(ds_features, self.ds_heads)):
-            result[f"ds_{i + 1}"] = head(feat)
+        for level_idx, head in enumerate(self.ds_heads, start=1):
+            result[f"ds_{level_idx}"] = head(ds_features[level_idx])
 
         return result
+
+    def _load_from_state_dict(self, state_dict, prefix, *args, **kwargs):
+        # Checkpoints saved before the deep-supervision reorder stored ds_heads
+        # coarsest-first (ds_heads[0] on width[depth]). Reverse those keys when the
+        # first head's input width shows the old order. Undetectable (and left
+        # as-is) when the supervised levels all share one width.
+        if self.supports_deep_supervision:
+            ds_prefix = f"{prefix}ds_heads."
+            num_heads = len(self.ds_heads)
+            first = state_dict.get(f"{ds_prefix}0.weight")
+            if (
+                first is not None
+                and first.shape[1] == self.width[num_heads]
+                and first.shape[1] != self.width[1]
+            ):
+                legacy = {k: state_dict.pop(k) for k in list(state_dict) if k.startswith(ds_prefix)}
+                for key, value in legacy.items():
+                    idx, rest = key[len(ds_prefix) :].split(".", 1)
+                    state_dict[f"{ds_prefix}{num_heads - 1 - int(idx)}.{rest}"] = value
+        super()._load_from_state_dict(state_dict, prefix, *args, **kwargs)
 
     def init_weights(self):
         """Initialize model weights with Kaiming initialization."""
@@ -513,7 +536,7 @@ class RSUNet(ConnectomicsModel):
 @register_architecture("rsunet")
 def build_rsunet(cfg) -> RSUNet:
     """
-    Build RSUNet from Hydra config.
+    Build RSUNet from OmegaConf config.
 
     Config example:
         model:
@@ -574,6 +597,14 @@ def build_rsunet_iso(cfg) -> RSUNet:
     width = list(getattr(cfg.model.rsunet, "width", [16, 32, 64, 128]))
     depth = len(width) - 1
 
+    kernel_2d = (1, 3, 3)
+    if getattr(cfg.model.rsunet, "kernel_2d", None) is not None:
+        kernel_2d = tuple(cfg.model.rsunet.kernel_2d)
+
+    act_kwargs: Dict[str, Any] = {}
+    act_kwargs["negative_slope"] = getattr(cfg.model.rsunet, "act_negative_slope", 0.01)
+    act_kwargs["init"] = getattr(cfg.model.rsunet, "act_init", 0.25)
+
     return RSUNet(
         in_channels=cfg.model.in_channels,
         out_channels=cfg.model.out_channels,
@@ -584,6 +615,9 @@ def build_rsunet_iso(cfg) -> RSUNet:
         activation=getattr(cfg.model.rsunet, "activation", "relu"),
         num_groups=getattr(cfg.model.rsunet, "num_groups", 8),
         deep_supervision=getattr(cfg.model.loss, "deep_supervision", False),
+        depth_2d=getattr(cfg.model.rsunet, "depth_2d", 0),
+        kernel_2d=kernel_2d,
+        **act_kwargs,
     )
 
 

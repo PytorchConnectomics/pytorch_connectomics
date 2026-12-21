@@ -2,7 +2,7 @@
 PyTorch Lightning trainer utilities for PyTorch Connectomics.
 
 This module provides Lightning trainer factory functions with:
-- Hydra/OmegaConf configuration
+- OmegaConf configuration
 - Modern callbacks (checkpointing, early stopping, logging)
 - Distributed training support
 - Mixed precision training
@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import logging
 import os
+import sys
 from pathlib import Path
 from typing import Optional
 
@@ -21,16 +22,18 @@ from pytorch_lightning.callbacks import (
     EarlyStopping,
     ModelCheckpoint,
 )
-from pytorch_lightning.loggers import TensorBoardLogger
+from pytorch_lightning.loggers import CSVLogger, Logger, TensorBoardLogger
 from pytorch_lightning.plugins.environments import LightningEnvironment
 from pytorch_lightning.strategies import DDPStrategy
 
 from ...config import Config
 from ...config.hardware import get_accelerator_device_count, resolve_accelerator_type
-from ...runtime.torch_safe_globals import register_torch_safe_globals
+from ...config.schema.monitor import normalize_progress_bar
+from ...utils.torch_safe_globals import register_torch_safe_globals
 from .callbacks import (
     EMAWeightsCallback,
     OptimizerStepCheckpoint,
+    TrainMetricsConsoleCallback,
     ValidationReseedingCallback,
     VisualizationCallback,
 )
@@ -70,7 +73,7 @@ def create_trainer(
     training batches using the configured gradient accumulation factor.
 
     Args:
-        cfg: Hydra Config object
+        cfg: Config object
         run_dir: Directory for this training run (required for mode='train')
         fast_dev_run: Whether to run quick debug mode
         ckpt_path: Path to checkpoint for resuming (used to extract best_score)
@@ -92,17 +95,26 @@ def create_trainer(
         checkpoint_dir = run_dir / "checkpoints"
         checkpoint_dir.mkdir(parents=True, exist_ok=True)
 
-        # Model checkpoint (in run_dir/checkpoints/)
+        # With top-k disabled, Lightning 2.6 can defer save_last until train end.
+        # For a rolling epoch checkpoint, write one stable file on every epoch.
+        checkpoint = cfg.monitor.checkpoint
+        rolling = (
+            checkpoint.save_top_k == 0
+            and checkpoint.save_last
+            and checkpoint.save_on_train_epoch_end
+            and checkpoint.save_every_n_epochs == 1
+        )
         checkpoint_callback = ModelCheckpoint(
             dirpath=str(checkpoint_dir),
-            filename=cfg.monitor.checkpoint.checkpoint_filename,
-            monitor=cfg.monitor.checkpoint.monitor,
-            mode=cfg.monitor.checkpoint.mode,
-            save_top_k=cfg.monitor.checkpoint.save_top_k,
-            save_last=cfg.monitor.checkpoint.save_last,
-            every_n_epochs=cfg.monitor.checkpoint.save_every_n_epochs,
+            filename="last" if rolling else checkpoint.checkpoint_filename,
+            monitor=None if rolling else checkpoint.monitor,
+            mode=checkpoint.mode,
+            save_top_k=1 if rolling else checkpoint.save_top_k,
+            save_last=False if rolling else checkpoint.save_last,
+            enable_version_counter=not rolling,
+            every_n_epochs=checkpoint.save_every_n_epochs,
             verbose=False,
-            save_on_train_epoch_end=cfg.monitor.checkpoint.save_on_train_epoch_end,
+            save_on_train_epoch_end=checkpoint.save_on_train_epoch_end,
         )
         callbacks.append(checkpoint_callback)
 
@@ -128,43 +140,27 @@ def create_trainer(
 
         # Early stopping (training only)
         if cfg.monitor.early_stopping.enabled:
-            # Import here to avoid circular dependency
-            from .utils import extract_best_score_from_checkpoint
-
-            # Extract best_score from checkpoint filename if resuming
-            best_score = None
-            if ckpt_path:
-                best_score = extract_best_score_from_checkpoint(
-                    ckpt_path, cfg.monitor.early_stopping.monitor
-                )
-                if best_score is not None:
-                    _log.info(
-                        f"  Early stopping: Extracted best_score={best_score:.6f} from checkpoint"
-                    )
-
+            monitor_metric = str(cfg.monitor.early_stopping.monitor)
+            check_on_train_epoch_end = monitor_metric.startswith("train")
             early_stop_callback = EarlyStopping(
-                monitor=cfg.monitor.early_stopping.monitor,
+                monitor=monitor_metric,
                 patience=cfg.monitor.early_stopping.patience,
                 mode=cfg.monitor.early_stopping.mode,
                 min_delta=cfg.monitor.early_stopping.min_delta,
                 verbose=False,
-                check_on_train_epoch_end=True,  # Check at end of train epoch (not validation)
+                check_on_train_epoch_end=check_on_train_epoch_end,
                 check_finite=cfg.monitor.early_stopping.check_finite,  # Stop on NaN/inf
                 stopping_threshold=cfg.monitor.early_stopping.threshold,
                 divergence_threshold=cfg.monitor.early_stopping.divergence_threshold,
                 strict=False,  # Don't crash if metric not available (wait for it)
             )
-
-            # Manually set best_score if extracted from checkpoint
-            if best_score is not None:
-                early_stop_callback.best_score = torch.tensor(best_score)
-
             callbacks.append(early_stop_callback)
 
         # Visualization callback (training only, end-of-epoch only)
         if cfg.monitor.logging.images.enabled:
             vis_callback = VisualizationCallback(
                 cfg=cfg,
+                include_val=cfg.monitor.logging.images.include_val,
                 max_images=cfg.monitor.logging.images.max_images,
                 num_slices=cfg.monitor.logging.images.num_slices,
                 slice_sampling=cfg.monitor.logging.images.slice_sampling,
@@ -193,40 +189,72 @@ def create_trainer(
             )
 
         # [FIX 1 - PROPER IMPLEMENTATION] Validation reseeding callback
-        # This ensures validation datasets are reseeded at the start of EACH validation epoch
-        # Previous fix in val_dataloader() only ran once during setup
+        # Reseeds validation datasets before each validation pass on all ranks.
+        val_check_unit_for_reseed = str(
+            getattr(cfg.optimization, "val_check_interval_unit", "epoch")
+        ).lower()
         validation_reseeding_callback = ValidationReseedingCallback(
             base_seed=cfg.system.seed,
             log_fingerprint=False,
             log_all_ranks=False,
             verbose=False,
+            step_interval=(val_check_unit_for_reseed == "step"),
         )
         callbacks.append(validation_reseeding_callback)
         _log.info(f"  Validation Reseeding: Enabled (base_seed={cfg.system.seed})")
 
+        # Epoch losses in the console log survive even if the run directory is lost.
+        callbacks.append(TrainMetricsConsoleCallback())
+
     # Setup logger.
     # Train: keep TensorBoard logs in run_dir/logs.
     # Test/tune: disable logger so no logs/ folder is created in results output directories.
-    logger = False
+    logger: bool | list[Logger] = False
     if mode == "train":
         if run_dir is None:
             raise ValueError("run_dir is required when mode='train'")
 
-        logger = TensorBoardLogger(
-            save_dir=str(run_dir),
-            name="",  # No name subdirectory
-            version="logs",  # Logs go directly to run_dir/logs/
-        )
-        _log.info(f"  Logger: TensorBoard (logs saved to {run_dir}/logs/)")
+        # TensorBoard stays first: image logging uses trainer.logger.experiment.
+        # logs/csv/metrics.csv is a plain-text copy of every logged scalar.
+        logger = [
+            TensorBoardLogger(
+                save_dir=str(run_dir),
+                name="",  # No name subdirectory
+                version="logs",  # Logs go directly to run_dir/logs/
+            ),
+        ]
+        if cfg.monitor.logging.csv:
+            logger.append(CSVLogger(save_dir=str(run_dir / "logs"), name="", version="csv"))
+        _log.info("Logs saved to %s/logs/", run_dir)
+
+    progress = normalize_progress_bar(cfg.monitor.logging.progress_bar)
+    show_progress = sys.stdout.isatty() if progress == "auto" else progress == "true"
 
     # Create trainer
     system_cfg = cfg.system
 
-    requested_devices = int(system_cfg.num_gpus)
+    configured_device_ids = getattr(system_cfg, "device_ids", None)
+    if configured_device_ids is not None:
+        device_ids = [int(device_id) for device_id in configured_device_ids]
+        if not device_ids:
+            raise ValueError("system.device_ids must be non-empty when specified")
+        requested_devices = len(device_ids)
+    else:
+        device_ids = None
+        requested_devices = int(system_cfg.num_gpus)
+
     if requested_devices > 0:
         accelerator_type = resolve_accelerator_type(getattr(system_cfg, "accelerator", "auto"))
         available_devices = get_accelerator_device_count(accelerator_type)
-        if requested_devices > available_devices:
+        if device_ids is not None:
+            invalid_ids = [d for d in device_ids if d < 0 or d >= available_devices]
+            if invalid_ids:
+                raise RuntimeError(
+                    f"system.device_ids={device_ids} contains out-of-range device ordinal(s) "
+                    f"{invalid_ids} for {accelerator_type} "
+                    f"({available_devices} device(s) available)"
+                )
+        elif requested_devices > available_devices:
             raise RuntimeError(
                 f"system.num_gpus={requested_devices} requested for {accelerator_type}, "
                 f"but only {available_devices} device(s) are available"
@@ -303,7 +331,7 @@ def create_trainer(
 
     if val_check_interval < 1:
         raise ValueError(
-            "optimization.val_check_interval must be >= 1 " f"(got {val_check_interval})."
+            f"optimization.val_check_interval must be >= 1 (got {val_check_interval})."
         )
 
     val_check_unit = str(getattr(cfg.optimization, "val_check_interval_unit", "epoch")).lower()
@@ -312,6 +340,7 @@ def create_trainer(
             "optimization.val_check_interval_unit must be 'epoch' or 'step' "
             f"(got {val_check_unit!r})."
         )
+    trainer_val_check_interval: int | float
     if val_check_unit == "step":
         check_val_every_n_epoch = None
         # Lightning counts training batches here; configured steps count optimizer updates.
@@ -328,17 +357,32 @@ def create_trainer(
 
     # In Slurm jobs launched with ntasks=1, force local process spawning for multi-GPU
     # so Lightning uses world_size=devices instead of treating Slurm as externally launched DDP.
+    # For independent single-device test shards under Slurm, prevent SLURMEnvironment
+    # from validating/enforcing multi-task DDP.
     plugins = None
     slurm_ntasks = os.environ.get("SLURM_NTASKS")
     if accelerator_type == "cuda" and requested_devices > 1 and slurm_ntasks == "1":
         plugins = [LightningEnvironment()]
         _log.info("  Launch mode: local multi-GPU spawn (SLURM_NTASKS=1)")
+    elif device_ids is not None and len(device_ids) == 1 and slurm_ntasks is not None:
+        plugins = [LightningEnvironment()]
+        _log.info(
+            "  Launch mode: independent single-device shard (device_ids=%s, SLURM_NTASKS=%s)",
+            device_ids,
+            slurm_ntasks,
+        )
+
+    trainer_devices: int | list[int] = (
+        device_ids
+        if device_ids is not None
+        else (requested_devices if requested_devices > 0 else 1)
+    )
 
     trainer = pl.Trainer(
         max_epochs=max_epochs,
         max_steps=max_steps,
         accelerator=lightning_accelerator,
-        devices=requested_devices if requested_devices > 0 else 1,
+        devices=trainer_devices,
         strategy=strategy,
         precision=trainer_precision,
         benchmark=cfg.optimization.benchmark,
@@ -353,15 +397,15 @@ def create_trainer(
         logger=logger,
         fast_dev_run=bool(fast_dev_run),
         detect_anomaly=detect_anomaly,
-        enable_progress_bar=True,
+        enable_progress_bar=show_progress,
         plugins=plugins,
         use_distributed_sampler=mode not in ("test", "tune-test"),
     )
 
     _log.info(f"  Training mode: {training_mode}")
     _log.info(
-        "  Devices: %d (%s, %s mode)",
-        requested_devices if requested_devices > 0 else 1,
+        "  Devices: %s (%s, %s mode)",
+        trainer_devices,
         accelerator_type,
         mode,
     )

@@ -3,65 +3,14 @@
 from __future__ import annotations
 
 import logging
-from typing import Any, Iterable, List, Sequence, Tuple
+from typing import Any, List, Sequence, Tuple
 
 import numpy as np
 
-from .base import DecodeStep
+from ..utils.decode_spec import normalize_decode_modes, resolve_decode_modes_from_cfg
 from .registry import DEFAULT_DECODER_REGISTRY, DecoderRegistry, ensure_builtin_decoders_registered
 
 logger = logging.getLogger(__name__)
-
-
-def _coerce_kwargs(kwargs: Any) -> dict:
-    if kwargs is None:
-        return {}
-    if hasattr(kwargs, "items"):
-        return dict(kwargs)
-    raise TypeError(f"Decode kwargs must be a mapping, got {type(kwargs).__name__}")
-
-
-def _resolve_enabled(mode: Any) -> bool:
-    """Extract the ``enabled`` flag from a decode mode entry (default ``True``)."""
-    if isinstance(mode, dict):
-        return bool(mode.get("enabled", True))
-    return bool(getattr(mode, "enabled", True))
-
-
-def normalize_decode_modes(decode_modes: Iterable[Any]) -> List[DecodeStep]:
-    """Normalize decode configuration entries into DecodeStep objects.
-
-    Entries with ``enabled: false`` are silently skipped.
-    """
-    steps: List[DecodeStep] = []
-    for mode in decode_modes:
-        enabled = _resolve_enabled(mode)
-
-        if isinstance(mode, DecodeStep):
-            steps.append(
-                DecodeStep(enabled=enabled, name=mode.name, kwargs=_coerce_kwargs(mode.kwargs))
-            )
-            continue
-
-        if hasattr(mode, "name"):
-            name = mode.name
-            kwargs = _coerce_kwargs(getattr(mode, "kwargs", {}))
-            steps.append(DecodeStep(enabled=enabled, name=name, kwargs=kwargs))
-            continue
-
-        if isinstance(mode, dict):
-            name = mode.get("name")
-            kwargs = _coerce_kwargs(mode.get("kwargs", {}))
-            steps.append(DecodeStep(enabled=enabled, name=name, kwargs=kwargs))
-            continue
-
-        raise TypeError(f"Unsupported decode mode type: {type(mode).__name__}")
-
-    for step in steps:
-        if step.enabled and not step.name:
-            raise ValueError("Decode step is missing required field 'name'.")
-
-    return steps
 
 
 def _invert_axis_permutation(perm: Sequence[int]) -> List[int]:
@@ -140,20 +89,6 @@ def apply_decode_pipeline(
         on_node_complete = _on_node_complete
 
     return run_decode_graph(data, graph, registry, on_node_complete=on_node_complete)
-
-
-def resolve_decode_modes_from_cfg(cfg: Any) -> Sequence[Any] | None:
-    """Resolve decode mode list from config.
-
-    Uses the top-level ``cfg.decoding.steps`` section.
-    """
-    decoding = getattr(cfg, "decoding", None)
-    if not decoding:
-        return None
-    steps = getattr(decoding, "steps", None)
-    if steps:
-        return steps
-    return None
 
 
 def apply_decode_mode(

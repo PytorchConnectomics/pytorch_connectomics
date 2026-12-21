@@ -440,9 +440,6 @@ Checkpointing and Logging
 .. code-block:: yaml
 
     monitor:
-      logging:
-        scalar:
-          loss_every_n_steps: 10
       wandb:
         use_wandb: false
         project: "connectomics"
@@ -525,7 +522,7 @@ Many training configs are reused for inference. Key differences:
 
     inference:
       output_path: "predictions/"
-      sliding_window:
+      window:
         overlap: 0.5
         blend_mode: gaussian
       test_time_augmentation:

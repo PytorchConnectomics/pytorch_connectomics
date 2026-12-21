@@ -9,15 +9,19 @@ import time
 from collections.abc import Sequence
 from dataclasses import replace
 from pathlib import Path
-from typing import Any, Union, cast
+from typing import Any
 
 import numpy as np
 import torch
 
 from ..chunked.chunk_grid import ChunkRef, build_chunk_grid
+from ..chunked.halo import resolve_halo_region
+from ..chunked.run import DoneMarkers, run_blockwise
+from ..utils.provenance import raw_provenance
 from .artifact import (
     build_prediction_artifact_metadata,
     write_prediction_artifact,
+    write_prediction_artifact_attrs,
 )
 from .chunk_grid import (
     resolve_chunk_shape,
@@ -25,7 +29,8 @@ from .chunk_grid import (
     resolve_h5_spatial_chunks,
     validate_chunked_output_format,
 )
-from .lazy import get_lazy_image_reference_shape, lazy_predict_region
+from .lazy import lazy_predict_region
+from .lazy_readers import get_lazy_image_reference_shape
 from .output import apply_prediction_transform, apply_storage_dtype_transform
 
 logger = logging.getLogger(__name__)
@@ -35,7 +40,8 @@ def is_chunked_inference_enabled(cfg: Any) -> bool:
     inference_cfg = getattr(cfg, "inference", None)
     if inference_cfg is None:
         return False
-    strategy = str(getattr(inference_cfg, "strategy", "whole_volume")).lower()
+    execution_cfg = getattr(inference_cfg, "execution", None)
+    strategy = str(getattr(execution_cfg, "strategy", "whole_volume")).lower()
     chunking_cfg = getattr(inference_cfg, "chunking", None)
     return strategy == "chunked" or bool(getattr(chunking_cfg, "enabled", False))
 
@@ -54,15 +60,6 @@ def _per_chunk_dir(output_path: Path) -> Path:
 
 def _chunk_file_path(chunks_dir: Path, chunk: ChunkRef) -> Path:
     return chunks_dir / f"chunk_{chunk.key}.h5"
-
-
-def _precomputed_marker_path(chunks_dir: Path, chunk: ChunkRef) -> Path:
-    """Resume marker for a chunk already written into the precomputed layer.
-
-    The layer itself has no per-chunk file to stat, so completion is tracked here to
-    keep the same "skip finished chunks on re-run" behaviour as the HDF5 path.
-    """
-    return chunks_dir / f"chunk_{chunk.key}.done"
 
 
 def _open_precomputed_layer(
@@ -133,7 +130,9 @@ def _open_precomputed_layer(
 def _to_abiss_affinity_convention(pred: np.ndarray) -> np.ndarray:
     """Convert BANIS/source-stored affinity to the convention ABISS reads.
 
-    Two independent changes are required:
+    Two independent changes, both required (see
+    ``the reference affinity uploader``, which applied them as a
+    post-hoc pass over saved HDF5 chunks):
 
     1. Edge shift ``dst[c, v] = src[c, v-1]`` along spatial axis ``c``. The model
        stores an edge on its *source* voxel (``v -> v+1``); ABISS expects it on the
@@ -154,8 +153,8 @@ def _to_abiss_affinity_convention(pred: np.ndarray) -> np.ndarray:
         )
     shifted = np.zeros_like(pred)
     for c in range(3):
-        dst: list[Union[slice, int]] = [slice(None)] * 4
-        src: list[Union[slice, int]] = [slice(None)] * 4
+        dst: list[int | slice] = [slice(None)] * 4
+        src: list[int | slice] = [slice(None)] * 4
         dst[0] = src[0] = c
         dst[c + 1] = slice(1, None)
         src[c + 1] = slice(0, -1)
@@ -247,7 +246,8 @@ def _filter_chunks_to_roi(chunks, roi, crop_before):
     Chunks entirely outside ``roi`` are dropped. Chunks that *straddle* an ROI
     boundary are cropped to it, so a border chunk's written core never extends past
     the real volume geometry into pure padding. Without the crop a straddling chunk
-    is emitted at the full nominal chunk size, writing padding outside the volume.
+    is emitted at the full nominal chunk size — 126 of the 726 reference chunks
+    straddle, writing 37e9 padding voxels (5.3% of the volume).
 
     ``index``/``key`` come from the pre-crop global grid and are preserved, so chunk
     filenames still match the full-grid naming.
@@ -277,7 +277,7 @@ def _write_chunk_index(
     *,
     output_path: Path,
     chunks_dir: Path,
-    chunks: list[ChunkRef],
+    chunks: Sequence[ChunkRef],
     input_shape: tuple[int, int, int],
     final_shape: tuple[int, int, int],
     crop_pad: tuple[tuple[int, int], ...],
@@ -294,20 +294,24 @@ def _write_chunk_index(
         "crop_pad": [list(pair) for pair in crop_pad],
         "checkpoint_path": str(checkpoint_path) if checkpoint_path is not None else None,
         "world_size": world_size,
-        "chunks": [
-            {
+    }
+    index_path = output_path.with_suffix(output_path.suffix + ".index.json")
+    tmp = index_path.with_name(f"{index_path.name}.tmp.{os.getpid()}")
+    with tmp.open("w", encoding="utf-8") as fh:
+        fh.write(json.dumps(index)[:-1] + ', "chunks": [')
+        for i, chunk in enumerate(chunks):
+            if i:
+                fh.write(",")
+            entry = {
                 "key": chunk.key,
                 "index_zyx": list(chunk.index),
                 "start_zyx": list(chunk.start),
                 "stop_zyx": list(chunk.stop),
                 "path": str(_chunk_file_path(chunks_dir, chunk).relative_to(output_path.parent)),
             }
-            for chunk in chunks
-        ],
-    }
-    index_path = output_path.with_suffix(output_path.suffix + ".index.json")
-    with open(index_path, "w") as fh:
-        json.dump(index, fh, indent=2)
+            fh.write(json.dumps(entry))
+        fh.write("]}")
+    os.replace(tmp, index_path)
     return index_path
 
 
@@ -317,7 +321,7 @@ def _stitch_chunk_prediction_files(
     image_path: str,
     output_path: Path,
     chunks_dir: Path,
-    chunks: list[ChunkRef],
+    chunks: Sequence[ChunkRef],
     input_shape: tuple[int, int, int],
     final_shape: tuple[int, int, int],
     crop_pad: tuple[tuple[int, int], ...],
@@ -345,6 +349,16 @@ def _stitch_chunk_prediction_files(
         output_dtype = first_dset.dtype
 
     transform_cfg = getattr(cfg.inference, "prediction_transform", None)
+    stitch_mode = str(getattr(cfg.inference.chunking, "stitch", "virtual")).lower()
+    if stitch_mode not in {"virtual", "copy"}:
+        raise ValueError(
+            f"inference.chunking.stitch must be 'virtual' or 'copy', got {stitch_mode!r}."
+        )
+    virtual_layout = (
+        h5py.VirtualLayout(shape=(channel_count, *final_shape), dtype=output_dtype)
+        if stitch_mode == "virtual"
+        else None
+    )
 
     def write_chunks(dataset) -> None:
         for chunk_idx, chunk in enumerate(chunks, start=1):
@@ -369,6 +383,16 @@ def _stitch_chunk_prediction_files(
                         f"{tuple(source.shape[-3:])} vs {expected_spatial}"
                     )
 
+                if virtual_layout is not None:
+                    virtual_layout[(slice(None), *chunk.slices)] = h5py.VirtualSource(
+                        str(chunk_path.resolve()),
+                        "main",
+                        shape=tuple(source.shape),
+                        dtype=source.dtype,
+                    )
+                    if qc_streaming_callback is None:
+                        continue
+
                 # Stream by z slabs so stitching never materializes multi-GB chunks.
                 slab_depth = max(1, int(h5_spatial_chunks[0]))
                 for local_z0 in range(0, expected_spatial[0], slab_depth):
@@ -383,44 +407,57 @@ def _stitch_chunk_prediction_files(
                             slice(None),
                         )
                     ]
-                    dataset[
-                        (
-                            slice(None),
-                            slice(global_z0, global_z1),
-                            slice(int(chunk.start[1]), int(chunk.stop[1])),
-                            slice(int(chunk.start[2]), int(chunk.stop[2])),
-                        )
-                    ] = slab
+                    if dataset is not None:
+                        dataset[
+                            (
+                                slice(None),
+                                slice(global_z0, global_z1),
+                                slice(int(chunk.start[1]), int(chunk.stop[1])),
+                                slice(int(chunk.start[2]), int(chunk.stop[2])),
+                            )
+                        ] = slab
                     if qc_streaming_callback is not None:
                         qc_streaming_callback.update(slab, z_offset=global_z0, z_axis=1)
 
+    metadata = build_prediction_artifact_metadata(
+        cfg,
+        image_path=str(image_path),
+        checkpoint_path=str(checkpoint_path) if checkpoint_path is not None else None,
+        output_head=requested_head,
+        input_shape=input_shape,
+        final_shape=final_shape,
+        crop_pad=crop_pad,
+        chunk_shape=chunk_shape,
+        halo=halo,
+        intensity_scale=(
+            float(getattr(transform_cfg, "intensity_scale", -1.0))
+            if transform_cfg is not None and bool(getattr(transform_cfg, "enabled", False))
+            else None
+        ),
+        intensity_dtype=(
+            str(getattr(transform_cfg, "intensity_dtype", output_dtype))
+            if transform_cfg is not None and bool(getattr(transform_cfg, "enabled", False))
+            else str(output_dtype)
+        ),
+        extra={
+            "compression": str(compression),
+            "chunk_stitch_source": str(chunks_dir),
+            "chunk_stitch_mode": stitch_mode,
+            **raw_provenance(cfg, checkpoint_path=checkpoint_path).attrs(),
+        },
+    )
+    if virtual_layout is not None:
+        # No voxel is copied: the canonical file maps each chunk file at its position.
+        write_chunks(None)
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+        with h5py.File(output_path, "w") as handle:
+            dataset = handle.create_virtual_dataset("main", virtual_layout, fillvalue=0)
+            write_prediction_artifact_attrs(dataset, metadata)
+        return output_path
+
     write_prediction_artifact(
         output_path,
-        metadata=build_prediction_artifact_metadata(
-            cfg,
-            image_path=str(image_path),
-            checkpoint_path=str(checkpoint_path) if checkpoint_path is not None else None,
-            output_head=requested_head,
-            input_shape=input_shape,
-            final_shape=final_shape,
-            crop_pad=crop_pad,
-            chunk_shape=chunk_shape,
-            halo=halo,
-            intensity_scale=(
-                float(getattr(transform_cfg, "intensity_scale", -1.0))
-                if transform_cfg is not None and bool(getattr(transform_cfg, "enabled", False))
-                else None
-            ),
-            intensity_dtype=(
-                str(getattr(transform_cfg, "intensity_dtype", output_dtype))
-                if transform_cfg is not None and bool(getattr(transform_cfg, "enabled", False))
-                else str(output_dtype)
-            ),
-            extra={
-                "compression": str(compression),
-                "chunk_stitch_source": str(chunks_dir),
-            },
-        ),
+        metadata=metadata,
         compression=compression,
         shape=(channel_count, *final_shape),
         dtype=output_dtype,
@@ -428,6 +465,43 @@ def _stitch_chunk_prediction_files(
         writer=write_chunks,
     )
     return output_path
+
+
+def predict_chunk_window(
+    cfg: Any,
+    forward_fn,
+    image_path: str,
+    chunk: ChunkRef,
+    *,
+    input_shape: Sequence[int],
+    halo: Sequence[int],
+    crop_before: Sequence[int],
+    mask_path: str | None,
+    mask_align_to_image: bool,
+    device: torch.device | str,
+    requested_head: str | None,
+) -> tuple[np.ndarray, tuple[int, int, int], tuple[int, int, int], tuple[slice, slice, slice]]:
+    """Predict the halo-extended read window of one chunk.
+
+    Returns ``(pred, read_start, read_stop, core_slices)``: ``pred`` is CZYX over
+    ``read_start:read_stop`` in input coordinates, and ``core_slices`` selects the
+    chunk core inside it.
+    """
+    read_start, read_stop, core_slices = resolve_halo_region(
+        chunk, input_shape, halo=halo, crop_before=crop_before
+    )
+    pred_tensor = lazy_predict_region(
+        cfg,
+        forward_fn,
+        image_path,
+        region_start=read_start,
+        region_stop=read_stop,
+        mask_path=mask_path,
+        mask_align_to_image=mask_align_to_image,
+        device=device,
+        requested_head=requested_head,
+    )
+    return pred_tensor.detach().cpu().numpy()[0], read_start, read_stop, core_slices
 
 
 def _run_chunked_prediction_per_rank(
@@ -441,7 +515,7 @@ def _run_chunked_prediction_per_rank(
     mask_align_to_image: bool,
     requested_head: str | None,
     device: torch.device | str,
-    chunks: list[ChunkRef],
+    chunks: Sequence[ChunkRef],
     input_shape: tuple[int, int, int],
     final_shape: tuple[int, int, int],
     crop_pad: tuple[tuple[int, int], ...],
@@ -458,20 +532,18 @@ def _run_chunked_prediction_per_rank(
 ) -> Path:
     """Per-rank chunked raw inference. Each rank writes its own per-chunk h5 files.
 
-    Layout: output_path.chunks/chunk_{key}.h5 per chunk, plus a rank-0 index.json
-    listing chunk metadata (for downstream stitching/decoding).
+    Layout: output_path.chunks/chunk_{key}.h5 per chunk, done markers under
+    output_path.chunks.done/, plus a rank-0 index.json listing chunk metadata (for
+    downstream stitching/decoding).
     """
     chunks_dir = _per_chunk_dir(output_path)
     chunks_dir.mkdir(parents=True, exist_ok=True)
 
-    my_chunks = [(idx, chunk) for idx, chunk in enumerate(chunks) if idx % world_size == rank]
     logger.info(
-        "Per-rank chunked raw prediction: rank=%d/%d, total_chunks=%d, my_chunks=%d, "
-        "chunk_shape=%s, halo=%s",
+        "Per-rank chunked raw prediction: rank=%d/%d, total_chunks=%d, chunk_shape=%s, halo=%s",
         rank,
         world_size,
         len(chunks),
-        len(my_chunks),
         chunk_shape,
         halo,
     )
@@ -481,99 +553,99 @@ def _run_chunked_prediction_per_rank(
     # Optional: stream chunks straight into a CloudVolume precomputed layer instead of
     # per-chunk HDF5 + stitching, so ABISS can read inference output directly.
     chunking_cfg = cfg.inference.chunking
+    if chunking_cfg.store_uri:
+        raise ValueError("inference.chunking.store_uri requires output_mode='decoded'.")
     precomputed_out = bool(getattr(chunking_cfg, "precomputed", False))
     precomputed_cv: Any = None
     precomputed_dir = output_path.with_suffix("")
     precomputed_convention = str(
         getattr(chunking_cfg, "precomputed_affinity_convention", "none")
     ).lower()
-    if precomputed_out:
-        if precomputed_convention not in ("none", "abiss"):
+    if precomputed_convention not in ("none", "abiss"):
+        raise ValueError(
+            "inference.chunking.precomputed_affinity_convention must be "
+            f"'none' or 'abiss', got {precomputed_convention!r}."
+        )
+    if precomputed_convention == "abiss":
+        # The edge shift reads voxel v-1. Without a halo voxel a chunk cannot see it, so
+        # every internal low chunk face would get zero affinity and ABISS would cut each
+        # object at the chunk grid.
+        short_halo = [
+            axis for axis in range(3) if final_shape[axis] > chunk_shape[axis] and halo[axis] < 1
+        ]
+        if short_halo:
             raise ValueError(
-                "inference.chunking.precomputed_affinity_convention must be "
-                f"'none' or 'abiss', got {precomputed_convention!r}."
+                "chunking.precomputed_affinity_convention='abiss' needs "
+                "inference.chunking.halo >= 1 on every axis split into more than one "
+                f"chunk; got halo={halo}, chunk_shape={chunk_shape}, "
+                f"final_shape={final_shape} (axes {short_halo})."
             )
+    pc_resolution_xyz: tuple[int, ...] = ()
+    pc_chunk_xyz: list[int] = [128, 128, 64]
+    if precomputed_out:
         pc_resolution = getattr(chunking_cfg, "precomputed_resolution", None)
         if not pc_resolution:
             raise ValueError(
                 "inference.chunking.precomputed requires "
                 "inference.chunking.precomputed_resolution (XYZ nm)."
             )
+        pc_resolution_xyz = tuple(int(v) for v in pc_resolution)
         pc_chunk_xyz = list(getattr(chunking_cfg, "precomputed_chunk_size", [128, 128, 64]))
         _validate_precomputed_alignment(chunk_shape, pc_chunk_xyz)
 
-    for local_pos, (chunk_idx, chunk) in enumerate(my_chunks, start=1):
-        chunk_path = (
-            _precomputed_marker_path(chunks_dir, chunk)
-            if precomputed_out
-            else _chunk_file_path(chunks_dir, chunk)
-        )
-        if chunk_path.exists():
-            logger.info(
-                "[rank %d] chunk %d/%d %s: already exists, skipping",
-                rank,
-                chunk_idx,
-                len(chunks),
-                chunk.key,
-            )
-            continue
+    roi = getattr(chunking_cfg, "roi", None)
+    provenance = raw_provenance(cfg, checkpoint_path=checkpoint_path)
+    markers = DoneMarkers(
+        chunks_dir.with_suffix(chunks_dir.suffix + ".done"),
+        {
+            "image_path": str(image_path),
+            "checkpoint_path": str(checkpoint_path) if checkpoint_path is not None else None,
+            "output_head": requested_head,
+            "input_shape": input_shape,
+            "final_shape": final_shape,
+            "crop_pad": crop_pad,
+            "chunk_shape": chunk_shape,
+            "halo": halo,
+            "roi": [int(v) for v in roi] if roi is not None else None,
+            "output": f"precomputed:{precomputed_convention}" if precomputed_out else "h5",
+            "raw_provenance": provenance.digest,
+        },
+    )
 
-        pred_core_start = tuple(chunk.start[axis] + crop_before[axis] for axis in range(3))
-        pred_core_stop = tuple(chunk.stop[axis] + crop_before[axis] for axis in range(3))
-        read_start = tuple(max(0, pred_core_start[axis] - halo[axis]) for axis in range(3))
-        read_stop = tuple(
-            min(input_shape[axis], pred_core_stop[axis] + halo[axis]) for axis in range(3)
-        )
-        read_shape = tuple(read_stop[axis] - read_start[axis] for axis in range(3))
-        core_shape = tuple(pred_core_stop[axis] - pred_core_start[axis] for axis in range(3))
-
-        logger.info(
-            "[rank %d] chunk %d/%d (%d/%d local) %s: core_shape=%s read_shape=%s "
-            "core=%s:%s read=%s:%s",
-            rank,
-            chunk_idx,
-            len(chunks),
-            local_pos,
-            len(my_chunks),
-            chunk.key,
-            core_shape,
-            read_shape,
-            pred_core_start,
-            pred_core_stop,
-            read_start,
-            read_stop,
-        )
-
-        pred_tensor = lazy_predict_region(
+    def process(chunk: ChunkRef) -> None:
+        nonlocal precomputed_cv
+        pred, read_start, read_stop, core_slices = predict_chunk_window(
             cfg,
             forward_fn,
             image_path,
-            region_start=read_start,
-            region_stop=read_stop,
+            chunk,
+            input_shape=input_shape,
+            halo=halo,
+            crop_before=crop_before,
             mask_path=mask_path,
             mask_align_to_image=mask_align_to_image,
             device=device,
             requested_head=requested_head,
         )
-        pred = pred_tensor.detach().cpu().numpy()[0]
-        del pred_tensor
+        read_shape = tuple(read_stop[axis] - read_start[axis] for axis in range(3))
+        core_shape = chunk.shape
+        logger.info(
+            "[rank %d] chunk %s: core_shape=%s read=%s:%s",
+            rank,
+            chunk.key,
+            core_shape,
+            read_start,
+            read_stop,
+        )
 
         if precomputed_convention == "abiss":
             # Must run on the haloed array: the edge shift reads voxel v-1, so the
             # halo (not a zero fill) supplies each core face except at the volume edge.
             pred = _to_abiss_affinity_convention(pred)
 
-        local_core_slices = tuple(
-            slice(
-                pred_core_start[axis] - read_start[axis],
-                pred_core_stop[axis] - read_start[axis],
-            )
-            for axis in range(3)
-        )
-        core_pred = pred[(slice(None), *local_core_slices)]
+        core_pred = pred[(slice(None), *core_slices)]
         core_pred = apply_prediction_transform(cfg, core_pred)
         core_pred = apply_storage_dtype_transform(cfg, core_pred)
-
         channel_count = int(core_pred.shape[0])
 
         if precomputed_out:
@@ -583,7 +655,7 @@ def _run_chunked_prediction_per_rank(
                     volume_size_xyz=tuple(reversed(final_shape)),
                     num_channels=channel_count,
                     data_type=str(core_pred.dtype),
-                    resolution_xyz=cast(Sequence[int], pc_resolution),
+                    resolution_xyz=pc_resolution_xyz,
                     chunk_size_xyz=pc_chunk_xyz,
                 )
             # (C, Z, Y, X) -> CloudVolume's (X, Y, Z, C)
@@ -591,37 +663,17 @@ def _run_chunked_prediction_per_rank(
             block = np.transpose(core_pred, (3, 2, 1, 0))
             x1, y1, z1 = (x0 + block.shape[0], y0 + block.shape[1], z0 + block.shape[2])
             precomputed_cv[x0:x1, y0:y1, z0:z1, :] = block
-            chunk_path.write_text(
-                json.dumps(
-                    {
-                        "chunk_key": chunk.key,
-                        "chunk_start_zyx": list(chunk.start),
-                        "chunk_stop_zyx": list(chunk.stop),
-                        "written_xyz": [[x0, y0, z0], [x1, y1, z1]],
-                    }
-                )
-            )
-            logger.info(
-                "[rank %d] chunk %d/%d %s -> precomputed [%d:%d, %d:%d, %d:%d]",
-                rank,
-                chunk_idx,
-                len(chunks),
-                chunk.key,
-                x0,
-                x1,
-                y0,
-                y1,
-                z0,
-                z1,
-            )
-            del pred, core_pred, block
-            continue
+            if qc_streaming_callback is not None and world_size == 1:
+                # One rank sees every chunk, so it can feed streaming QC directly (the
+                # HDF5 path feeds it while stitching; there is no stitch here).
+                qc_streaming_callback.update(core_pred, z_offset=z0, z_axis=1)
+            return
 
         chunk_h5_spatial_chunks = tuple(
             max(1, min(int(h5_spatial_chunks[axis]), int(core_shape[axis]))) for axis in range(3)
         )
         write_prediction_artifact(
-            chunk_path,
+            _chunk_file_path(chunks_dir, chunk),
             core_pred,
             metadata=build_prediction_artifact_metadata(
                 cfg,
@@ -651,13 +703,28 @@ def _run_chunked_prediction_per_rank(
                     "chunk_read_start_zyx": list(read_start),
                     "chunk_read_stop_zyx": list(read_stop),
                     "chunk_read_shape_zyx": list(read_shape),
+                    **provenance.attrs(),
                 },
             ),
             compression=compression,
             chunks=(channel_count, *chunk_h5_spatial_chunks),
         )
 
-        del pred, core_pred
+    summary = run_blockwise(chunks, process, markers, shard=(rank, world_size))
+    logger.info(
+        "[rank %d] chunks: %d owned, %d already done, %d predicted",
+        rank,
+        summary.selected,
+        summary.skipped,
+        summary.processed,
+    )
+    if precomputed_out and qc_streaming_callback is not None and summary.skipped:
+        logger.warning(
+            "[rank %d] %d chunks were resumed from done markers, so streaming affinity QC "
+            "statistics exclude them.",
+            rank,
+            summary.skipped,
+        )
 
     if use_distributed_barrier:
         _distributed_barrier()
@@ -731,17 +798,24 @@ def run_chunked_prediction_inference(
     requested_head: str | None = None,
     qc_streaming_callback: Any = None,
 ) -> Path:
-    """Run chunked lazy inference and stream raw predictions into one HDF5 volume."""
+    """Run chunked lazy inference: per-chunk artifacts, then one stitched HDF5 volume.
+
+    Every chunk is written and marked done on its own, so an interrupted run resumes
+    at the first unfinished chunk. DDP ranks and external shards
+    (``inference.chunking.shard_id/num_shards``) own ``grid_index % num_shards``;
+    external shards skip the stitch.
+    """
     validate_chunked_output_format(cfg)
     chunking_cfg = cfg.inference.chunking
     reference_shape = get_lazy_image_reference_shape(cfg, image_path, mode="test")
-    input_shape = cast(tuple[int, int, int], tuple(int(v) for v in reference_shape[-3:]))
+    input_shape = (int(reference_shape[-3]), int(reference_shape[-2]), int(reference_shape[-1]))
     crop_pad = resolve_global_prediction_crop(cfg)
-    crop_before = cast(tuple[int, int, int], tuple(int(crop_pad[axis][0]) for axis in range(3)))
-    crop_after = tuple(int(crop_pad[axis][1]) for axis in range(3))
-    final_shape = cast(
-        tuple[int, int, int],
-        tuple(input_shape[axis] - crop_before[axis] - crop_after[axis] for axis in range(3)),
+    crop_before = (int(crop_pad[0][0]), int(crop_pad[1][0]), int(crop_pad[2][0]))
+    crop_after = (int(crop_pad[0][1]), int(crop_pad[1][1]), int(crop_pad[2][1]))
+    final_shape = (
+        input_shape[0] - crop_before[0] - crop_after[0],
+        input_shape[1] - crop_before[1] - crop_after[1],
+        input_shape[2] - crop_before[2] - crop_after[2],
     )
     if any(size <= 0 for size in final_shape):
         raise ValueError(
@@ -749,9 +823,8 @@ def run_chunked_prediction_inference(
         )
 
     chunk_shape = resolve_chunk_shape(cfg, final_shape)
-    halo = cast(
-        tuple[int, int, int], tuple(int(v) for v in getattr(chunking_cfg, "halo", [0, 0, 0]))
-    )
+    raw_halo = getattr(chunking_cfg, "halo", [0, 0, 0])
+    halo = (int(raw_halo[0]), int(raw_halo[1]), int(raw_halo[2]))
     chunks = build_chunk_grid(final_shape, chunk_shape)
     roi = _resolve_inference_roi(cfg)
     if roi is not None:
@@ -775,177 +848,38 @@ def run_chunked_prediction_inference(
     h5_spatial_chunks = resolve_h5_spatial_chunks(final_shape)
 
     external_shard = _resolve_external_chunk_shard(cfg)
-    if external_shard is not None:
-        shard_id, num_shards = external_shard
-        return _run_chunked_prediction_per_rank(
-            cfg=cfg,
-            forward_fn=forward_fn,
-            image_path=image_path,
-            output_path=output_path,
-            checkpoint_path=checkpoint_path,
-            mask_path=mask_path,
-            mask_align_to_image=mask_align_to_image,
-            requested_head=requested_head,
-            device=device,
-            chunks=chunks,
-            input_shape=input_shape,
-            final_shape=final_shape,
-            crop_pad=crop_pad,
-            crop_before=crop_before,
-            chunk_shape=chunk_shape,
-            halo=halo,
-            compression=compression,
-            h5_spatial_chunks=h5_spatial_chunks,
-            rank=shard_id,
-            world_size=num_shards,
-            qc_streaming_callback=None,
-            stitch_output=False,
-            use_distributed_barrier=False,
-        )
-
-    rank, world_size = _resolve_distributed_rank()
-    if world_size > 1:
-        return _run_chunked_prediction_per_rank(
-            cfg=cfg,
-            forward_fn=forward_fn,
-            image_path=image_path,
-            output_path=output_path,
-            checkpoint_path=checkpoint_path,
-            mask_path=mask_path,
-            mask_align_to_image=mask_align_to_image,
-            requested_head=requested_head,
-            device=device,
-            chunks=chunks,
-            input_shape=input_shape,
-            final_shape=final_shape,
-            crop_pad=crop_pad,
-            crop_before=crop_before,
-            chunk_shape=chunk_shape,
-            halo=halo,
-            compression=compression,
-            h5_spatial_chunks=h5_spatial_chunks,
-            rank=rank,
-            world_size=world_size,
-            qc_streaming_callback=qc_streaming_callback,
-        )
-
-    logger.info(
-        "Chunked raw prediction inference: input_shape=%s, final_shape=%s, "
-        "chunk_shape=%s, halo=%s, chunks=%d",
-        input_shape,
-        final_shape,
-        chunk_shape,
-        halo,
-        len(chunks),
-    )
-
-    def iter_core_predictions():
-        for chunk_idx, chunk in enumerate(chunks, start=1):
-            pred_core_start = tuple(chunk.start[axis] + crop_before[axis] for axis in range(3))
-            pred_core_stop = tuple(chunk.stop[axis] + crop_before[axis] for axis in range(3))
-            read_start = tuple(max(0, pred_core_start[axis] - halo[axis]) for axis in range(3))
-            read_stop = tuple(
-                min(input_shape[axis], pred_core_stop[axis] + halo[axis]) for axis in range(3)
-            )
-
-            logger.info(
-                "Raw prediction chunk %d/%d %s: core=%s:%s read=%s:%s",
-                chunk_idx,
-                len(chunks),
-                chunk.key,
-                pred_core_start,
-                pred_core_stop,
-                read_start,
-                read_stop,
-            )
-            pred_tensor = lazy_predict_region(
-                cfg,
-                forward_fn,
-                image_path,
-                region_start=read_start,
-                region_stop=read_stop,
-                mask_path=mask_path,
-                mask_align_to_image=mask_align_to_image,
-                device=device,
-                requested_head=requested_head,
-            )
-            pred = pred_tensor.detach().cpu().numpy()[0]
-            del pred_tensor
-
-            local_core_slices = tuple(
-                slice(
-                    pred_core_start[axis] - read_start[axis],
-                    pred_core_stop[axis] - read_start[axis],
-                )
-                for axis in range(3)
-            )
-            core_pred = pred[(slice(None), *local_core_slices)]
-            core_pred = apply_prediction_transform(cfg, core_pred)
-            core_pred = apply_storage_dtype_transform(cfg, core_pred)
-            yield chunk, core_pred
-            del pred, core_pred
-
-    prediction_iter = iter_core_predictions()
-    first_chunk, first_core_pred = next(prediction_iter)
-    channel_count = int(first_core_pred.shape[0])
-    transform_cfg = getattr(cfg.inference, "prediction_transform", None)
-
-    def _stream_qc(chunk_obj, arr) -> None:
-        if qc_streaming_callback is None:
-            return
-        z0 = int(chunk_obj.slices[0].start)
-        qc_streaming_callback.update(arr, z_offset=z0, z_axis=1)
-
-    def write_chunks(
-        dataset,
-        initial_chunk=first_chunk,
-        initial_core_pred=first_core_pred,
-    ) -> None:
-        dataset[(slice(None), *initial_chunk.slices)] = initial_core_pred
-        _stream_qc(initial_chunk, initial_core_pred)
-        for chunk, core_pred in prediction_iter:
-            dataset[(slice(None), *chunk.slices)] = core_pred
-            _stream_qc(chunk, core_pred)
-
-    write_prediction_artifact(
-        output_path,
-        metadata=build_prediction_artifact_metadata(
-            cfg,
-            image_path=str(image_path),
-            checkpoint_path=str(checkpoint_path) if checkpoint_path is not None else None,
-            output_head=requested_head,
-            input_shape=input_shape,
-            final_shape=final_shape,
-            crop_pad=crop_pad,
-            chunk_shape=chunk_shape,
-            halo=halo,
-            intensity_scale=(
-                float(getattr(transform_cfg, "intensity_scale", -1.0))
-                if transform_cfg is not None and bool(getattr(transform_cfg, "enabled", False))
-                else None
-            ),
-            intensity_dtype=(
-                str(getattr(transform_cfg, "intensity_dtype", first_core_pred.dtype))
-                if transform_cfg is not None and bool(getattr(transform_cfg, "enabled", False))
-                else str(first_core_pred.dtype)
-            ),
-            extra={"compression": str(compression)},
-        ),
+    rank, world_size = external_shard or _resolve_distributed_rank()
+    return _run_chunked_prediction_per_rank(
+        cfg=cfg,
+        forward_fn=forward_fn,
+        image_path=image_path,
+        output_path=output_path,
+        checkpoint_path=checkpoint_path,
+        mask_path=mask_path,
+        mask_align_to_image=mask_align_to_image,
+        requested_head=requested_head,
+        device=device,
+        chunks=chunks,
+        input_shape=input_shape,
+        final_shape=final_shape,
+        crop_pad=crop_pad,
+        crop_before=crop_before,
+        chunk_shape=chunk_shape,
+        halo=halo,
         compression=compression,
-        shape=(channel_count, *final_shape),
-        dtype=first_core_pred.dtype,
-        chunks=(channel_count, *h5_spatial_chunks),
-        writer=write_chunks,
+        h5_spatial_chunks=h5_spatial_chunks,
+        rank=rank,
+        world_size=world_size,
+        qc_streaming_callback=None if external_shard else qc_streaming_callback,
+        stitch_output=external_shard is None,
+        use_distributed_barrier=external_shard is None,
     )
-    del first_core_pred
-
-    logger.info("Chunked raw prediction inference wrote %s.", output_path)
-    return output_path
 
 
 __all__ = [
     "ChunkRef",
     "is_external_chunk_sharding_enabled",
     "is_chunked_inference_enabled",
+    "predict_chunk_window",
     "run_chunked_prediction_inference",
 ]

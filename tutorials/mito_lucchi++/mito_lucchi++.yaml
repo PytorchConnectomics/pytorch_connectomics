@@ -65,8 +65,6 @@ train:
 
   monitor:
     logging:
-      scalar:
-        loss_every_n_steps: 50
       images:
         log_every_n_epochs: 10
         max_images: 8

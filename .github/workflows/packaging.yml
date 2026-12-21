@@ -18,19 +18,28 @@ jobs:
           python -m pip install build twine
           python -m build
           python -m twine check dist/*
-      - name: Verify wheel data
+      - name: Verify source and wheel contents
         run: |
           python - <<'PY'
           from pathlib import Path
+          import tarfile
           from zipfile import ZipFile
 
+          sdist, = Path('dist').glob('*.tar.gz')
           wheel, = Path('dist').glob('*.whl')
-          with ZipFile(wheel) as archive:
-              contents = set(archive.namelist())
-              expected = {'connectomics/py.typed', 'connectomics/config/demo/minimal.yaml'}
-              expected.update(str(path) for path in Path('connectomics/config').rglob('*.yaml'))
-              assert expected <= contents, sorted(expected - contents)
-              print('\n'.join(sorted(expected)))
+          sources = {p for p in Path('connectomics').rglob('*')
+                     if p.is_file() and p.suffix in {'.py', '.yaml', '.yml', '.typed'}}
+          assert Path('connectomics/py.typed') in sources
+          assert Path('connectomics/config/minimal_demo.yaml') in sources
+          with tarfile.open(sdist) as tar, ZipFile(wheel) as archive:
+              files = {p.name.partition('/')[2]: p for p in tar if p.isfile()}
+              for name in (*files, *archive.namelist()):
+                  assert '.ccc' not in Path(name).parts, name
+                  assert name != 'connectomics/config/demo/minimal.yaml', name
+              for source in sorted(sources):
+                  name = source.as_posix()
+                  assert source.read_bytes() == tar.extractfile(files[name]).read() == archive.read(name), name
+              print(f"Verified {len(sources)} files in both distributions")
           PY
       - name: Install wheel in an isolated environment
         shell: bash
@@ -43,8 +52,10 @@ jobs:
           cd "$RUNNER_TEMP"
           "$package_venv/bin/python" -c 'import connectomics, sys; assert connectomics.__file__.startswith(sys.prefix), connectomics.__file__; assert connectomics.__version__ == sys.argv[1]; print(connectomics.__version__)' "$expected_version"
           "$package_venv/bin/pytc" --help
+          "$package_venv/bin/pytc-download" --help
           "$package_venv/bin/pytc-download" --list
           "$package_venv/bin/pytc" --demo
+          "$package_venv/bin/pytc-demo" --help
           "$package_venv/bin/python" -m pip check
       - name: Upload verified distributions
         uses: actions/upload-artifact@v4

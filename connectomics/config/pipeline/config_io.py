@@ -1,5 +1,5 @@
 """
-Configuration I/O, validation, and path resolution for Hydra configuration system.
+Configuration I/O, validation, and path resolution for OmegaConf configuration system.
 
 Provides helpers for loading, saving, validating, and manipulating configs.
 """
@@ -8,7 +8,9 @@ from __future__ import annotations
 
 import dataclasses
 import hashlib
+import importlib.resources
 import os
+import posixpath
 import re
 from glob import glob
 from pathlib import Path
@@ -16,8 +18,10 @@ from typing import Any, Dict, List, Optional, Tuple, Union
 
 from omegaconf import DictConfig, ListConfig, OmegaConf
 
-from ...utils.model_outputs import get_inference_model_value
-from ..schema import Config, sync_inference_runtime_aliases
+from ...utils.config_access import cfg_get
+from ..schema import Config
+from ..schema.inference import normalize_autocast_dtype
+from ..schema.monitor import normalize_progress_bar, validate_nan_check_interval
 from ..schema.root import MergeContext
 from .profile_engine import _YAML_PROFILE_ENGINE
 from .stage_resolver import _collect_explicit_paths
@@ -26,9 +30,74 @@ from .stage_resolver import _collect_explicit_paths
 # Config loading helpers
 # ---------------------------------------------------------------------------
 
+_PKG_URI_PREFIX = "pkg://"
 
-def _normalize_base_paths(base_field: Any, config_path: Path) -> List[Path]:
-    """Normalize `_base_` field to an ordered list of absolute paths."""
+
+def _is_pkg_uri(value: Union[str, Path]) -> bool:
+    return isinstance(value, str) and value.startswith(_PKG_URI_PREFIX)
+
+
+def _parse_pkg_uri(uri: str, source_desc: Any) -> Tuple[str, str]:
+    """Parse ``pkg://<package>/<relpath>`` into ``(package_name, normalized_relpath)``."""
+    body = uri[len(_PKG_URI_PREFIX) :]
+    package_name, sep, rel_path = body.partition("/")
+    if not package_name or not sep or not rel_path:
+        raise ValueError(
+            f"Invalid pkg:// URI {uri!r} in {source_desc}: "
+            "expected 'pkg://<package>/<relative_path>'"
+        )
+    norm_rel = posixpath.normpath(rel_path)
+    if norm_rel in ("", ".") or norm_rel == ".." or norm_rel.startswith(("../", "/")):
+        raise ValueError(f"Invalid pkg:// resource path {uri!r} in {source_desc}")
+    return package_name, norm_rel
+
+
+def _resolve_pkg_resource(
+    package_name: str,
+    rel_path: str,
+    raw_entry: str,
+    source_desc: Any,
+) -> Any:
+    """Resolve a package resource traversable and verify that it exists as a file."""
+    try:
+        root = importlib.resources.files(package_name)
+    except (ModuleNotFoundError, TypeError) as exc:
+        raise FileNotFoundError(
+            f"Base config package not found: {raw_entry} "
+            f"(package {package_name!r}) in {source_desc}"
+        ) from exc
+
+    resource = root.joinpath(*rel_path.split("/"))
+    if not resource.is_file():
+        raise FileNotFoundError(
+            f"Base config not found: {raw_entry} "
+            f"(resolved to {_PKG_URI_PREFIX}{package_name}/{rel_path}) in {source_desc}"
+        )
+    return resource
+
+
+def _canonical_config_source(config_source: Union[str, Path]) -> Union[Path, str]:
+    if _is_pkg_uri(config_source):
+        pkg_name, norm_rel = _parse_pkg_uri(str(config_source), config_source)
+        return f"{_PKG_URI_PREFIX}{pkg_name}/{norm_rel}"
+    return Path(config_source).resolve()
+
+
+def _load_yaml_config(config_source: Union[Path, str]) -> Any:
+    if _is_pkg_uri(config_source):
+        pkg_name, norm_rel = _parse_pkg_uri(str(config_source), config_source)
+        resource = _resolve_pkg_resource(pkg_name, norm_rel, str(config_source), config_source)
+        with importlib.resources.as_file(resource) as file_path:
+            return OmegaConf.load(file_path)
+
+    path = Path(config_source)
+    if not path.exists():
+        raise FileNotFoundError(f"Config file not found: {path}")
+    return OmegaConf.load(path)
+
+
+def _normalize_base_paths(base_field: Any, config_path: Union[Path, str]) -> List[Union[Path, str]]:
+    """Normalize `_base_` field to an ordered list of absolute paths or canonical pkg:// URIs."""
     if base_field is None:
         return []
 
@@ -42,36 +111,64 @@ def _normalize_base_paths(base_field: Any, config_path: Path) -> List[Path]:
             f"got {type(base_field)}"
         )
 
-    resolved_paths: List[Path] = []
+    resolved_sources: List[Union[Path, str]] = []
     for base_entry in base_entries:
+        if _is_pkg_uri(base_entry):
+            pkg_name, norm_rel = _parse_pkg_uri(base_entry, config_path)
+            _resolve_pkg_resource(pkg_name, norm_rel, base_entry, config_path)
+            resolved_sources.append(f"{_PKG_URI_PREFIX}{pkg_name}/{norm_rel}")
+            continue
+
+        if _is_pkg_uri(config_path):
+            if os.path.isabs(base_entry):
+                base_path = Path(base_entry).resolve()
+                if not base_path.exists():
+                    raise FileNotFoundError(
+                        f"Base config not found: {base_entry} "
+                        f"(resolved to {base_path}) in {config_path}"
+                    )
+                resolved_sources.append(base_path)
+            else:
+                pkg_name, parent_rel = _parse_pkg_uri(str(config_path), config_path)
+                parent_dir = posixpath.dirname(parent_rel)
+                joined = posixpath.normpath(posixpath.join(parent_dir, base_entry))
+                if joined in ("", ".") or joined == ".." or joined.startswith(("../", "/")):
+                    raise FileNotFoundError(
+                        f"Base config path escapes package {pkg_name!r}: "
+                        f"{base_entry} in {config_path}"
+                    )
+                _resolve_pkg_resource(pkg_name, joined, base_entry, config_path)
+                resolved_sources.append(f"{_PKG_URI_PREFIX}{pkg_name}/{joined}")
+            continue
+
         base_path = Path(base_entry)
         if not base_path.is_absolute():
-            base_path = (config_path.parent / base_path).resolve()
+            base_path = (Path(config_path).parent / base_path).resolve()
         if not base_path.exists():
             raise FileNotFoundError(
                 f"Base config not found: {base_entry} (resolved to {base_path}) in {config_path}"
             )
-        resolved_paths.append(base_path)
+        resolved_sources.append(base_path)
 
-    return resolved_paths
+    return resolved_sources
 
 
-def _load_config_with_bases(config_path: Path, loading_stack: Tuple[Path, ...] = ()) -> DictConfig:
+def _load_config_with_bases(
+    config_path: Union[Path, str],
+    loading_stack: Tuple[Union[Path, str], ...] = (),
+) -> DictConfig:
     """Load YAML config recursively with `_base_` inheritance."""
-    config_path = config_path.resolve()
-    if config_path in loading_stack:
-        cycle = " -> ".join(str(p) for p in (*loading_stack, config_path))
+    canonical_source = _canonical_config_source(config_path)
+    if canonical_source in loading_stack:
+        cycle = " -> ".join(str(p) for p in (*loading_stack, canonical_source))
         raise ValueError(f"Detected cyclic _base_ config inheritance: {cycle}")
 
-    if not config_path.exists():
-        raise FileNotFoundError(f"Config file not found: {config_path}")
-
-    yaml_conf = OmegaConf.load(config_path)
+    yaml_conf = _load_yaml_config(canonical_source)
     if yaml_conf is None:
         yaml_conf = OmegaConf.create({})
     if not isinstance(yaml_conf, DictConfig):
         raise TypeError(
-            f"Config root must be a mapping in {config_path}, got {type(yaml_conf)} instead"
+            f"Config root must be a mapping in {canonical_source}, got {type(yaml_conf)} instead"
         )
 
     base_field = yaml_conf.get("_base_", None)
@@ -79,8 +176,8 @@ def _load_config_with_bases(config_path: Path, loading_stack: Tuple[Path, ...] =
         del yaml_conf["_base_"]
 
     merged_base = OmegaConf.create({})
-    for base_path in _normalize_base_paths(base_field, config_path):
-        base_conf = _load_config_with_bases(base_path, (*loading_stack, config_path))
+    for base_source in _normalize_base_paths(base_field, canonical_source):
+        base_conf = _load_config_with_bases(base_source, (*loading_stack, canonical_source))
         merged_base = OmegaConf.merge(merged_base, base_conf)
 
     return OmegaConf.merge(merged_base, yaml_conf)
@@ -133,6 +230,15 @@ _INFERENCE_RUNTIME_ALIAS_REPLACEMENTS = {
     "tta_result_path": "load_tta_path",
 }
 
+# Deleted fields no stage ever read; the value is the replacement hint.
+_INFERENCE_REMOVED_FIELD_HINTS = {
+    "system": "It was never applied; use the stage-level `system` section (e.g. `test.system`).",
+    "test_time_augmentation.flip_combinations": "It was never read; use `flip_axes`.",
+    "test_time_augmentation.transforms": (
+        "It was never read; use `flip_axes` / `rotation90_axes`."
+    ),
+}
+
 _INFERENCE_CONFIG_ROOTS = ("inference", "default.inference", "test.inference", "tune.inference")
 
 _DECODING_RUNTIME_ALIAS_REPLACEMENTS = {
@@ -153,7 +259,7 @@ _MONITOR_CHECKPOINT_RENAMES = {
         "(sibling of `monitor`, `inference`, `decoding`, `tune`)."
     ),
     "use_timestamp": (
-        "field removed. Train mode is always timestamped; " "test/tune modes are never timestamped."
+        "field removed. Train mode is always timestamped; test/tune modes are never timestamped."
     ),
 }
 _MONITOR_CHECKPOINT_ROOTS = (
@@ -166,12 +272,7 @@ _MONITOR_CHECKPOINT_ROOTS = (
 _TUNE_OUTPUT_FIELD_REPLACEMENTS = {
     "output_dir": "save_path",
     "output_pred": "save_predictions_path",
-    "cache_suffix": "save_cache_suffix",
-    "save_all_trials": "save_all_trials",
-    "save_best_segmentation": "save_best_segmentation",
     "save_study": "save_study",
-    "visualizations": "save_visualizations",
-    "report": "save_report",
 }
 
 
@@ -180,27 +281,30 @@ def _path_is_or_descendant(path: str, prefix: str) -> bool:
 
 
 def _reject_inference_runtime_alias_paths(explicit_field_paths: set[str]) -> None:
-    """Reject YAML use of internal inference runtime aliases and renamed leaves.
+    """Reject YAML use of removed inference runtime aliases and renamed leaves.
 
-    The aliases stay on the dataclass because runtime code still consumes one
-    synced representation after load. User-facing YAML must configure the
-    canonical sections so duplicate old/new paths cannot silently disagree.
+    The alias fields no longer exist on the dataclass; this turns the bare
+    OmegaConf unknown-key error into a hint naming the canonical field.
     """
     for root in _INFERENCE_CONFIG_ROOTS:
         for alias, canonical_tail in _INFERENCE_RUNTIME_ALIAS_REPLACEMENTS.items():
             alias_path = f"{root}.{alias}"
             if any(_path_is_or_descendant(path, alias_path) for path in explicit_field_paths):
                 raise ValueError(
-                    f"`{alias_path}` is an internal runtime alias and cannot be set in YAML. "
+                    f"`{alias_path}` was removed and cannot be set in YAML. "
                     f"Use `{root}.{canonical_tail}` instead."
                 )
+        for removed, hint in _INFERENCE_REMOVED_FIELD_HINTS.items():
+            removed_path = f"{root}.{removed}"
+            if any(_path_is_or_descendant(path, removed_path) for path in explicit_field_paths):
+                raise ValueError(f"`{removed_path}` was removed. {hint}")
 
     for root in _DECODING_CONFIG_ROOTS:
         for alias, canonical_tail in _DECODING_RUNTIME_ALIAS_REPLACEMENTS.items():
             alias_path = f"{root}.{alias}"
             if any(_path_is_or_descendant(path, alias_path) for path in explicit_field_paths):
                 raise ValueError(
-                    f"`{alias_path}` was renamed. " f"Use `{root}.{canonical_tail}` instead."
+                    f"`{alias_path}` was renamed. Use `{root}.{canonical_tail}` instead."
                 )
 
     for root in _MONITOR_CHECKPOINT_ROOTS:
@@ -209,9 +313,7 @@ def _reject_inference_runtime_alias_paths(explicit_field_paths: set[str]) -> Non
             if any(_path_is_or_descendant(path, alias_path) for path in explicit_field_paths):
                 if replacement.startswith("field "):
                     raise ValueError(f"`{alias_path}` {replacement}")
-                raise ValueError(
-                    f"`{alias_path}` was renamed. " f"Use `{root}.{replacement}` instead."
-                )
+                raise ValueError(f"`{alias_path}` was renamed. Use `{root}.{replacement}` instead.")
 
     # tune.output:* sub-block hoisted to tune.save_*
     for tune_root in ("tune", "default.tune"):
@@ -222,8 +324,7 @@ def _reject_inference_runtime_alias_paths(explicit_field_paths: set[str]) -> Non
                 alias_path = f"{block}.{alias}"
                 if any(_path_is_or_descendant(path, alias_path) for path in explicit_field_paths):
                     raise ValueError(
-                        f"`{alias_path}` was hoisted. "
-                        f"Use `{tune_root}.{canonical_tail}` instead."
+                        f"`{alias_path}` was hoisted. Use `{tune_root}.{canonical_tail}` instead."
                     )
             raise ValueError(
                 f"`{block}` block was removed. Hoist its fields to "
@@ -236,23 +337,9 @@ def _reject_inference_runtime_alias_config(conf: DictConfig) -> None:
     _reject_inference_runtime_alias_paths(_collect_explicit_paths(conf))
 
 
-def _delete_plain_path(conf: Any, dotted_path: str) -> None:
-    parent_path, key = dotted_path.rsplit(".", 1)
-    parent: Any = conf
-    for part in parent_path.split("."):
-        if not isinstance(parent, dict):
-            return
-        parent = parent.get(part)
-    if isinstance(parent, dict) and key in parent:
-        del parent[key]
-
-
 def _canonical_config_for_serialization(cfg: Config) -> DictConfig:
-    """Return a YAML-facing config without internal inference runtime aliases."""
+    """Return a YAML-facing plain config (no structured typing attached)."""
     conf = OmegaConf.to_container(OmegaConf.structured(cfg), resolve=False)
-    for root in _INFERENCE_CONFIG_ROOTS:
-        for alias in _INFERENCE_RUNTIME_ALIAS_REPLACEMENTS:
-            _delete_plain_path(conf, f"{root}.{alias}")
     return OmegaConf.create(conf)
 
 
@@ -263,16 +350,16 @@ def _canonical_config_for_serialization(cfg: Config) -> DictConfig:
 
 def load_config(config_path: Union[str, Path]) -> Config:
     """
-    Load configuration from YAML file.
+    Load configuration from YAML file or ``pkg://<package>/<relpath>`` resource.
 
     Args:
-        config_path: Path to YAML configuration file
+        config_path: Path to YAML configuration file or ``pkg://`` URI
 
     Returns:
         Config object with defaults merged
     """
-    config_path = Path(config_path).resolve()
-    yaml_conf = _load_config_with_bases(config_path)
+    canonical_source = _canonical_config_source(config_path)
+    yaml_conf = _load_config_with_bases(canonical_source)
     yaml_conf = _YAML_PROFILE_ENGINE.apply(yaml_conf)
 
     # Tutorial-local parameters are resolved before strict schema validation and
@@ -301,9 +388,8 @@ def load_config(config_path: Union[str, Path]) -> Config:
     merge_context = getattr(cfg, "_merge_context", None)
     if not isinstance(merge_context, MergeContext):
         merge_context = MergeContext()
-        setattr(cfg, "_merge_context", merge_context)
+        cfg._merge_context = merge_context
     merge_context.explicit_field_paths = explicit_field_paths
-    sync_inference_runtime_aliases(cfg)
     return cfg
 
 
@@ -354,9 +440,7 @@ def merge_configs(base_cfg: Config, *override_cfgs: Union[Config, Dict, str, Pat
 
         result = OmegaConf.merge(result, override_omega)
 
-    cfg = OmegaConf.to_object(result)
-    sync_inference_runtime_aliases(cfg)
-    return cfg
+    return OmegaConf.to_object(result)
 
 
 def update_from_cli(cfg: Config, overrides: List[str]) -> Config:
@@ -410,10 +494,9 @@ def update_from_cli(cfg: Config, overrides: List[str]) -> Config:
     merge_context = getattr(cfg, "_merge_context", None)
     if not isinstance(merge_context, MergeContext):
         merge_context = MergeContext()
-        setattr(cfg, "_merge_context", merge_context)
+        cfg._merge_context = merge_context
     merge_context.explicit_field_paths = prior_explicit_paths | cli_explicit_paths
 
-    sync_inference_runtime_aliases(cfg)
     return cfg
 
 
@@ -474,9 +557,7 @@ def from_dict(d: Dict[str, Any]) -> Config:
     dict_conf = OmegaConf.create(d)
     _reject_inference_runtime_alias_config(dict_conf)
     merged = OmegaConf.merge(default_conf, dict_conf)
-    cfg = OmegaConf.to_object(merged)
-    sync_inference_runtime_aliases(cfg)
-    return cfg
+    return OmegaConf.to_object(merged)
 
 
 def print_config(cfg: Config, resolve: bool = True) -> None:
@@ -506,8 +587,9 @@ def validate_config(cfg: Config) -> None:
     Raises:
         ValueError: If configuration is invalid
     """
-    sync_inference_runtime_aliases(cfg)
-
+    normalize_progress_bar(cfg.monitor.logging.progress_bar)
+    validate_nan_check_interval(cfg.monitor.nan_detection.check_every_n_steps)
+    normalize_autocast_dtype(cfg.inference.window.autocast_dtype)
     if cfg.inference.checkpoint_weights not in {"raw", "ema"}:
         raise ValueError("inference.checkpoint_weights must be 'raw' or 'ema'")
 
@@ -517,7 +599,7 @@ def validate_config(cfg: Config) -> None:
     if cfg.model.out_channels <= 0:
         raise ValueError("model.out_channels must be positive")
     model_heads = getattr(cfg.model, "heads", None) or {}
-    inference_head = get_inference_model_value(cfg, "head", None)
+    inference_head = cfg_get(cfg_get(cfg_get(cfg, "inference", None), "model", None), "head", None)
     images_cfg = getattr(getattr(getattr(cfg, "monitor", None), "logging", None), "images", None)
     visualization_head = getattr(images_cfg, "head", None) if images_cfg is not None else None
     if model_heads:
@@ -611,9 +693,9 @@ def validate_config(cfg: Config) -> None:
     if cfg.data.dataloader.batch_size <= 0:
         raise ValueError("data.dataloader.batch_size must be positive")
 
-    strategy = str(getattr(cfg.inference, "strategy", "whole_volume")).lower()
+    strategy = str(cfg.inference.execution.strategy).lower()
     if strategy not in {"whole_volume", "chunked"}:
-        raise ValueError("inference.strategy must be 'whole_volume' or 'chunked'")
+        raise ValueError("inference.execution.strategy must be 'whole_volume' or 'chunked'")
     chunking_cfg = getattr(cfg.inference, "chunking", None)
     chunking_enabled = bool(getattr(chunking_cfg, "enabled", False)) or strategy == "chunked"
     if chunking_enabled:
@@ -625,6 +707,9 @@ def validate_config(cfg: Config) -> None:
         output_mode = str(getattr(chunking_cfg, "output_mode", "decoded")).lower()
         if output_mode not in {"decoded", "raw_prediction"}:
             raise ValueError("inference.chunking.output_mode must be 'decoded' or 'raw_prediction'")
+        stitch = str(getattr(chunking_cfg, "stitch", "virtual")).lower()
+        if stitch not in {"virtual", "copy"}:
+            raise ValueError("inference.chunking.stitch must be 'virtual' or 'copy'")
         chunk_size = getattr(chunking_cfg, "chunk_size", None)
         if not chunk_size or len(chunk_size) != 3:
             raise ValueError("inference.chunking.chunk_size must be a length-3 ZYX list")
@@ -825,7 +910,11 @@ def resolve_data_paths(cfg: Config) -> Config:
 
         # Handle string path
         # Combine with base path if relative
-        if base_path and not os.path.isabs(file_path):
+        if (
+            base_path
+            and not os.path.isabs(file_path)
+            and not file_path.startswith(("gs://", "file://"))
+        ):
             file_path = os.path.join(base_path, file_path)
 
         # Expand glob patterns with optional selector support
@@ -845,7 +934,7 @@ def resolve_data_paths(cfg: Config) -> Config:
             try:
                 # Try numeric index
                 index = int(selector)
-            except ValueError:
+            except ValueError as err:
                 # Not a number, try filename match
                 matching = [
                     f for f in expanded if Path(f).name == selector or Path(f).stem == selector
@@ -859,7 +948,7 @@ def resolve_data_paths(cfg: Config) -> Config:
                     raise ValueError(
                         f"Glob selector '{selector}' did not match any file in pattern "
                         f"'{glob_pattern}' ({len(expanded)} candidates)."
-                    )
+                    ) from err
             if index < -len(expanded) or index >= len(expanded):
                 raise ValueError(
                     f"Glob selector index out of range: '{file_path}' resolved to "

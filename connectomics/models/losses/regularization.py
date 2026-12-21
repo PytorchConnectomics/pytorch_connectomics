@@ -188,11 +188,14 @@ class ForegroundContourConsistency(nn.Module):
 
     def __init__(self, kernel_half_size: int = 1, eps: float = 1e-7):
         super().__init__()
-        self.kernel_size = 2 * kernel_half_size + 1
-        self.eps = eps
+        if kernel_half_size < 0:
+            raise ValueError(f"kernel_half_size must be >= 0, got {kernel_half_size}")
+        self.kernel_half_size = int(kernel_half_size)
+        self.kernel_size = 2 * self.kernel_half_size + 1
+        self.eps = float(eps)
 
         # Sobel filters for edge detection
-        sobel = torch.tensor([1.0, 0.0, -1.0])
+        sobel = torch.tensor([1.0, 0.0, -1.0], dtype=torch.float32)
         self.register_buffer("sobel_x", sobel.view(1, 1, 1, 1, 3))
         self.register_buffer("sobel_y", sobel.view(1, 1, 1, 3, 1))
 
@@ -213,20 +216,27 @@ class ForegroundContourConsistency(nn.Module):
         Returns:
             Consistency loss
         """
-        fg_prob = torch.sigmoid(foreground_logits)
-        contour_prob = torch.sigmoid(contour_logits)
+        # Compute Sobel edges and sqrt magnitude in float32 to prevent fp16
+        # eps underflow (1e-7 -> 0.0) causing NaN gradients on constant patches.
+        fg_prob = torch.sigmoid(foreground_logits.float())
+        contour_prob = torch.sigmoid(contour_logits.float())
+
+        sobel_x = self.sobel_x.to(device=fg_prob.device, dtype=torch.float32)
+        sobel_y = self.sobel_y.to(device=fg_prob.device, dtype=torch.float32)
 
         # Detect edges in foreground using Sobel filters
-        edge_x = F.conv3d(fg_prob, self.sobel_x, padding=(0, 0, 1))
-        edge_y = F.conv3d(fg_prob, self.sobel_y, padding=(0, 1, 0))
+        edge_x = F.conv3d(fg_prob, sobel_x, padding=(0, 0, 1))
+        edge_y = F.conv3d(fg_prob, sobel_y, padding=(0, 1, 0))
 
         # Compute edge magnitude
         edge = torch.sqrt(edge_x**2 + edge_y**2 + self.eps)
         edge = torch.clamp(edge, min=self.eps, max=1.0 - self.eps)
 
         # Max pooling to expand edge regions
-        edge = F.pad(edge, (1, 1, 1, 1, 0, 0))
-        edge = F.max_pool3d(edge, kernel_size=(1, self.kernel_size, self.kernel_size), stride=1)
+        if self.kernel_half_size > 0:
+            k = self.kernel_half_size
+            edge = F.pad(edge, (k, k, k, k, 0, 0))
+            edge = F.max_pool3d(edge, kernel_size=(1, self.kernel_size, self.kernel_size), stride=1)
 
         if edge.shape != contour_prob.shape:
             raise ValueError(
@@ -237,7 +247,7 @@ class ForegroundContourConsistency(nn.Module):
         loss = F.mse_loss(edge, contour_prob, reduction="none")
 
         if mask is not None:
-            loss = loss * mask
+            loss = loss * mask.to(dtype=loss.dtype)
 
         return loss.mean()
 

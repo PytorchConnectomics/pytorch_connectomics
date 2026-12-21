@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=45", "wheel"]
+requires = ["setuptools>=61", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -40,70 +40,87 @@ classifiers = [
 
 dependencies = [
     # Deep learning frameworks
-    "torch>=1.8.0",
-    "torchvision>=0.9.0",
+    "torch>=2.2.0",
+    "torchvision>=0.17.0",
     "numpy>=1.23.0",  # >=1.23 for matplotlib; mahotas 1.4.18+ compatible with numpy 2.x
     # PyTorch Lightning & MONAI (PRIMARY frameworks)
-    "pytorch-lightning>=2.0.0",
-    "monai>=0.9.1",
+    "pytorch-lightning>=2.2.0",
+    "monai>=1.3.0",
     "torchmetrics>=0.11.0",
     # Configuration management
-    "omegaconf>=2.1.0,<2.4",  # 2.4 rejects the schema's tuple defaults
+    "omegaconf>=2.1.0",
+    "PyYAML>=6.0",
     # Scientific computing
-    "scipy>=1.5",
-    "scikit-learn>=0.23.1",
-    "scikit-image>=0.17.2",
+    "scipy>=1.9.0",
+    "scikit-image>=0.19.0",
     # Image processing & I/O
     "opencv-python-headless>=4.3.0",  # headless: no libGL needed on servers
-    "h5py>=2.10.0",
+    "h5py>=3.7.0",
     "zarr>=2.10.0",
+    "numcodecs>=0.11.0",
     "imageio>=2.9.0",
     "nibabel>=3.0.0",
     # Visualization & logging
-    "matplotlib>=3.3.0",
-    "tensorboard>=2.2.2",
+    "matplotlib>=3.5.0",
+    "tensorboard>=2.10.0",
     # Utilities
     "tqdm>=4.58.0",
-    "einops>=0.3.0",
     "psutil>=5.8.0",
-    "filelock>=3.0.0",
+    "filelock>=3.12.0",
     # Post-processing
     "connected-components-3d>=3.0.0",
     "fastremap>=1.10.0",
     "kimimaro>=1.0.0",
     "crackle-codec>=0.1.0",
-    "mahotas>=1.4.0",
+    "mahotas>=1.4.18",
     "fastmorph>=1.0.0",
     # Shared evaluation metrics
     "pytc-bench>=0.1.0",
 ]
 
+# Non-PyPI git extensions (MedNeXt, waterz, em_erl) are installed separately
+# via git URLs or `python install.py` so PyPI wheel metadata remains valid.
 [project.optional-dependencies]
-cloud = ["cloud-volume"]
-viz = ["neuroglancer"]
-tune = ["optuna"]
+fast = [
+    "numba>=0.58.0",
+]
+cloud = [
+    "cloud-volume>=8.0.0",
+    "tensorstore>=0.1.40",
+]
+nerl = [
+    "networkx>=3.0",
+]
+viz = ["neuroglancer>=1.0.0"]
+tune = ["optuna>=3.0.0"]
 full = [
-    "gputil>=1.4.0",
+    "einops>=0.3.0",  # MONAI transformer architectures
+    "cloud-volume>=8.0.0",
+    "tensorstore>=0.1.40",
+    "networkx>=3.0",
+    "numba>=0.58.0",
     "nd2>=0.7.0",
     "tifffile>=2021.11.2",
     "wandb>=0.13.0",
-    "optuna>=2.10.0",
+    "optuna>=3.0.0",
     "neuroglancer>=1.0.0",
 ]
 dev = [
-    "pytest>=6.0.0",
-    "pytest-benchmark>=3.4.0",
-    "pytest-cov>=3.0.0",
-    "ruff",
-    "mypy>=0.950",
+    "einops>=0.3.0",
+    "pytest>=7.0.0",
+    "pytest-benchmark>=4.0.0",
+    "pytest-cov>=4.0.0",
+    "ruff>=0.4.0",
+    "mypy>=1.0.0",
+    "pre-commit>=3.0.0",
 ]
 docs = [
-    "sphinx>=4.0.0",
+    "sphinx>=5.0.0,<6",
+    "docutils>=0.17,<0.20",
+    "jinja2>=3.1.0",
     "pytorch-sphinx-theme>=0.0.19",
-    "sphinxcontrib-katex",
-    "sphinx-rtd-theme>=1.0.0",
+    "sphinxcontrib-katex>=0.9.0",
     "nbsphinx>=0.8.0",
-    "jinja2>=3.0",
 ]
 
 [project.urls]
@@ -114,6 +131,7 @@ Repository = "https://github.com/PytorchConnectomics/pytorch_connectomics"
 
 [project.scripts]
 pytc = "connectomics.cli:main"
+pytc-demo = "connectomics.runtime.cli:main_demo"
 pytc-download = "connectomics.data.download:main"
 
 [tool.setuptools]
@@ -124,11 +142,17 @@ include = ["connectomics*"]
 namespaces = false
 
 [tool.setuptools.package-data]
-connectomics = ["py.typed", "config/*.yaml", "config/**/*.yaml"]
+connectomics = [
+    "py.typed",
+    "config/*.yaml",
+    "config/profiles/*.yaml",
+    "config/templates/*.yaml",
+    "error_correction/*.example.yaml",
+]
 
 [tool.ruff]
 line-length = 100
-target-version = "py39"
+target-version = "py311"
 
 [tool.ruff.lint]
 select = [
@@ -143,7 +167,12 @@ select = [
 ignore = [
     "E501",  # line too long (handled by formatter)
     "B008",  # do not perform function calls in argument defaults
+    "B905",  # zip() without explicit strict=
     "C901",  # too complex
+    "UP006", # keep legacy typing.List/Dict/Tuple in touched files without churn
+    "UP007", # keep legacy typing.Union in touched files without churn
+    "UP035", # keep legacy typing imports in touched files without churn
+    "UP045", # keep legacy typing.Optional in touched files without churn
 ]
 
 [tool.ruff.format]
@@ -153,28 +182,20 @@ indent-style = "space"
 [tool.ruff.lint.isort]
 known-first-party = ["connectomics"]
 
-# OmegaConf 2.1 needs typing.List/Dict when inspecting dataclass fields.
-[tool.ruff.lint.per-file-ignores]
-"connectomics/config/schema/**" = ["UP006", "UP035"]
-
-[tool.ruff.lint.pyupgrade]
-keep-runtime-typing = true
-
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+pythonpath = ["."]
 python_files = ["test_*.py"]
 python_classes = ["Test*"]
 python_functions = ["test_*"]
+markers = [
+    "slow: marks tests as slow (deselect with '-m \"not slow\"')",
+]
 # Keep default invocation lightweight; enable coverage locally via CLI when pytest-cov is installed.
 addopts = "-v"
-markers = [
-    "slow: long-running tests",
-    "gpu: requires a CUDA-capable GPU",
-    "external: requires an explicitly configured external resource",
-]
 
 [tool.mypy]
-python_version = "3.9"
+python_version = "3.11"
 warn_return_any = true
 warn_unused_configs = true
 disallow_untyped_defs = false

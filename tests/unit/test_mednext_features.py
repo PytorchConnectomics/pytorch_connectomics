@@ -1,7 +1,6 @@
 import pytest
 import torch
 
-
 nnunet_mednext = pytest.importorskip("nnunet_mednext")
 from nnunet_mednext import MedNeXt  # noqa: E402
 

@@ -12,7 +12,7 @@ class TestScnpLoss(unittest.TestCase):
     def test_registry_and_metadata(self):
         loss = create_loss("ScnpLoss", neighborhood_size=3)
         self.assertIsInstance(loss, ScnpLoss)
-        meta = getattr(loss, "_connectomics_loss_metadata")
+        meta = loss._connectomics_loss_metadata
         self.assertEqual(meta.name, "ScnpLoss")
         self.assertEqual(meta.call_kind, "pred_target")
         self.assertEqual(meta.spatial_weight_arg, "weight")
@@ -30,9 +30,7 @@ class TestScnpLoss(unittest.TestCase):
 
         scnp = ScnpLoss(neighborhood_size=3, auto_pos_weight=False)
         bce = PerChannelBCEWithLogitsLoss(auto_pos_weight=False)
-        self.assertTrue(
-            torch.allclose(scnp(logits, target), bce(logits, target), atol=1e-5)
-        )
+        self.assertTrue(torch.allclose(scnp(logits, target), bce(logits, target), atol=1e-5))
 
     def test_penalizes_worst_neighbor(self):
         # A single foreground voxel with a high logit surrounded by foreground

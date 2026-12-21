@@ -4,18 +4,18 @@ Execution contract for PyTorch Connectomics (PyTC). `CLAUDE.md` is a quick comma
 
 ## Project & Stack
 
-Public EM 2D/3D segmentation library and public-data workflows (research workflows live in a separate private repo):
+Public EM segmentation library and public workflows.
 - **Lightning** (training, DDP, precision, callbacks, checkpoints), **MONAI** (transforms, models, losses, metrics), **Hydra/OmegaConf** strict dataclass schemas.
-- **CLIs**: `pytc` (`connectomics/cli.py`), `pytc-download` (`connectomics/data/download.py`); `scripts/main.py` is a thin shim; dispatch lives in `connectomics/runtime/`.
+- **CLIs**: `pytc-demo`, `pytc` (`connectomics/cli.py`), `pytc-download` (`connectomics/data/download.py`); `scripts/main.py` is a thin shim; dispatch lives in `connectomics/runtime/`.
 
 ## Refactor Contract
 
-Clean-break v2/v3 (no backward compatibility unless asked):
+Public v6 contracts
 - **One owner**: delete duplicate import paths, facades, and shims.
 - **Strict config**: unknown keys and removed fields raise; no `getattr(cfg.x, "old_field", default)` ghost reads.
 - **Stage separation**: `train -> infer -> decode -> evaluate -> tune` (test mode wraps stage APIs).
 - **Explicit public API**: keep `__all__` intentional; update API snapshot tests on export changes.
-- **No hidden orchestration** in `scripts/main.py` or `connectomics/training/lightning/test_pipeline.py`; put dispatch in `runtime/` or the owning package.
+- **No hidden orchestration** in `scripts/main.py`; put dispatch in `runtime/` or the owning package.
 
 ## Package Ownership & Boundaries
 
@@ -31,6 +31,9 @@ Clean-break v2/v3 (no backward compatibility unless asked):
 - `connectomics/evaluation/`: file-backed metrics, NERL/ERL, reports (no Lightning private methods)
 - `connectomics/runtime/`: CLI setup, preflight, dispatch, checkpoints, naming, sharding, tuning
 - `connectomics/playbooks/`: cube decode playbooks (`cube_decode.py`)
+
+- `connectomics/augment/` handles native augmentation.
+- `connectomics/error_correction/` owns segmentation repair.
 
 Guardrails: `tests/unit/test_v2_boundaries.py`, `tests/unit/test_v3_guardrails.py`, `tests/unit/test_no_lab_references.py`, `tests/unit/test_doc_references.py`, `tests/unit/test_agent_docs.py`.
 

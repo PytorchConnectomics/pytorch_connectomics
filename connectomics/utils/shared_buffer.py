@@ -97,8 +97,20 @@ def process_parallel_available():
     return os.name == "posix" and not mp.current_process().daemon
 
 
-def process_pool_context():
-    return mp.get_context("forkserver" if "forkserver" in mp.get_all_start_methods() else "spawn")
+def process_pool_context(preload=()):
+    """Start the forkserver before submitting work, or spawn when sockets are restricted."""
+    if "forkserver" in mp.get_all_start_methods():
+        from multiprocessing.forkserver import ensure_running
+
+        context = mp.get_context("forkserver")
+        context.set_forkserver_preload(list(preload))
+        try:
+            ensure_running()
+        except PermissionError:
+            # The forkserver requires a local Unix listener. Spawn uses pipes.
+            return mp.get_context("spawn")
+        return context
+    return mp.get_context("spawn")
 
 
 def run_process_tasks(fn, tasks, num_workers, preload=()):
@@ -108,9 +120,7 @@ def run_process_tasks(fn, tasks, num_workers, preload=()):
     list, including any list configured by the application. It only affects a
     server started after this call; an already running server is unchanged.
     """
-    context = process_pool_context()
-    if context.get_start_method() == "forkserver":
-        context.set_forkserver_preload(list(preload))
+    context = process_pool_context(preload)
     executor = ProcessPoolExecutor(max_workers=num_workers, mp_context=context)
     futures = []
     try:

@@ -2,21 +2,33 @@
 
 from __future__ import annotations
 
+import logging
 import os
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
+import numpy as np
 import torch
 
 from ..config import Config
-from .output_naming import (
+from ..inference.lazy_readers import get_lazy_image_reference_shape
+from ..inference.output import resolve_configured_storage_dtype
+from ..training.lightning.prediction_crops import (
+    _resolve_affinity_inference_crop,
+    _resolve_inference_crop_pad,
+)
+from ..utils.output_naming import (
     final_prediction_output_tag,
     intermediate_prediction_cache_suffix,
     intermediate_prediction_cache_suffix_candidates,
     is_raw_cache_suffix,
     resolve_prediction_cache_suffix,
 )
+from ..utils.provenance import CacheVerifier, final_provenance, stamp_volume_artifacts
 from .sharding import is_chunked_raw_inference, resolve_test_image_paths
+
+logger = logging.getLogger(__name__)
 
 
 def resolve_cached_prediction_files(
@@ -25,6 +37,8 @@ def resolve_cached_prediction_files(
     cache_suffix: str,
     fallback_tta_suffixes: list[str] | None = None,
     preferred_decoded_suffix: str | None = None,
+    expected_raw_dtype: np.dtype | None = None,
+    verifier: CacheVerifier | None = None,
 ) -> tuple[bool, str | None, list[Path]]:
     """Resolve cached prediction files, preferring the exact decoded final file.
 
@@ -33,9 +47,20 @@ def resolve_cached_prediction_files(
     decoded file regardless of decoding kwargs (thresholds, etc.) — that
     silently produced eval outputs whose filenames advertised new kwargs while
     the numbers came from a cached decode with old kwargs.
+
+    When ``expected_raw_dtype`` is provided, raw/intermediate prediction caches
+    whose stored HDF5 dtype differs from ``expected_raw_dtype`` are rejected as
+    incompatible cache misses.
+
+    With ``verifier``, a file whose stored provenance differs from the current run is a
+    miss too: a stale final segmentation falls back to the raw cache, a stale raw
+    prediction to no cache at all.
     """
     if not filenames:
         return False, None, []
+
+    def current(pred_file: Path, *, final: bool) -> bool:
+        return verifier is None or verifier.accepts(pred_file, final=final)
 
     # Per-volume layout (v3): files live at <output_dir>/<volume_stem>/<artifact>.h5
 
@@ -44,7 +69,11 @@ def resolve_cached_prediction_files(
         all_exist = True
         for filename in filenames:
             pred_file = output_dir / filename / preferred_decoded_suffix
-            if not os.path.exists(pred_file) or not is_valid_hdf5_prediction_file(pred_file):
+            if (
+                not os.path.exists(pred_file)
+                or not is_valid_hdf5_prediction_file(pred_file)
+                or not current(pred_file, final=True)
+            ):
                 all_exist = False
                 break
             resolved_files.append(pred_file)
@@ -58,11 +87,16 @@ def resolve_cached_prediction_files(
                 suffixes_to_try.append(try_suffix)
 
     for try_suffix in suffixes_to_try:
+        dtype_check = expected_raw_dtype if is_raw_cache_suffix(try_suffix) else None
         candidate_files: list[Path] = []
         all_exist = True
         for filename in filenames:
             pred_file = output_dir / filename / try_suffix
-            if not os.path.exists(pred_file) or not is_valid_hdf5_prediction_file(pred_file):
+            if (
+                not os.path.exists(pred_file)
+                or not is_valid_hdf5_prediction_file(pred_file, expected_dtype=dtype_check)
+                or not current(pred_file, final=not is_raw_cache_suffix(try_suffix))
+            ):
                 all_exist = False
                 break
             candidate_files.append(pred_file)
@@ -72,8 +106,12 @@ def resolve_cached_prediction_files(
     return False, None, []
 
 
-def is_valid_hdf5_prediction_file(path: Path, dataset: str = "main") -> bool:
-    """Return True when a cached prediction file is readable and contains the dataset."""
+def is_valid_hdf5_prediction_file(
+    path: Path,
+    dataset: str = "main",
+    expected_dtype: np.dtype | None = None,
+) -> bool:
+    """Return True when a cached prediction file is readable and matches expected storage dtype."""
     import h5py
 
     try:
@@ -84,7 +122,20 @@ def is_valid_hdf5_prediction_file(path: Path, dataset: str = "main") -> bool:
                     "Ignoring cache entry."
                 )
                 return False
-            _ = handle[dataset].shape
+            ds = handle[dataset]
+            _ = ds.shape
+            if expected_dtype is not None:
+                actual_dtype = np.dtype(ds.dtype)
+                target_dtype = np.dtype(expected_dtype)
+                if actual_dtype != target_dtype:
+                    logger.warning(
+                        "Cached intermediate prediction %s has stored dtype %s, "
+                        "incompatible with configured storage dtype %s; ignoring cache entry.",
+                        path,
+                        actual_dtype,
+                        target_dtype,
+                    )
+                    return False
         return True
     except Exception as exc:
         print(
@@ -114,16 +165,41 @@ def has_tta_prediction_file(cfg: Config) -> bool:
 
 
 def create_decode_only_datamodule(cfg: Config, input_prediction_path: str):
-    """Create a minimal datamodule for decode-only mode."""
+    """Create a minimal datamodule for decode-only mode.
+
+    The label travels as a path: the test step loads it like any lazily loaded label,
+    through the configured transpose and resize.
+
+    The image is a placeholder. With a prediction crop (``inference.model.crop_pad`` or a
+    deepem affinity crop) it takes the padded
+    shape of the test image (no voxel is read or allocated): that shape is what tells a
+    prediction that still carries the context border from one already cropped.
+    """
     import pytorch_lightning as pl
     from torch.utils.data import DataLoader, Dataset
 
     pred_stem = Path(input_prediction_path).stem
+    image = torch.zeros(1, 1, 1, 1)
+    crop_owner = SimpleNamespace(cfg=cfg)
+    if (
+        _resolve_inference_crop_pad(crop_owner) is not None
+        or _resolve_affinity_inference_crop(crop_owner) is not None
+    ):
+        image_paths = resolve_test_image_paths(cfg)
+        if len(image_paths) != 1:
+            raise ValueError(
+                "Decode-only execution with a prediction crop (inference.model.crop_pad or "
+                "a deepem affinity crop) needs exactly one "
+                f"data.test.image, got {len(image_paths)}: the image's padded shape decides "
+                f"whether {input_prediction_path} still carries the border to crop. Set "
+                "data.test.image."
+            )
+        image = image.expand(get_lazy_image_reference_shape(cfg, image_paths[0])[1:])
     test_cfg = getattr(getattr(cfg, "data", None), "test", None)
     label_value = getattr(test_cfg, "label", None)
     label_path = None
     if label_value:
-        from connectomics.training.lightning.path_utils import expand_file_paths
+        from connectomics.utils.path_utils import expand_file_paths
 
         label_paths = expand_file_paths(label_value)
         if len(label_paths) != 1:
@@ -139,13 +215,11 @@ def create_decode_only_datamodule(cfg: Config, input_prediction_path: str):
 
         def __getitem__(self, idx):
             sample = {
-                "image": torch.zeros(1, 1, 1, 1),
+                "image": image,
                 "filename": pred_stem,
             }
             if label_path is not None:
-                from connectomics.data.io import read_volume
-
-                sample["label"] = torch.from_numpy(read_volume(label_path, dataset="main"))
+                sample["label"] = label_path
             return sample
 
     class _DummyDataModule(pl.LightningDataModule):
@@ -157,7 +231,7 @@ def create_decode_only_datamodule(cfg: Config, input_prediction_path: str):
                     "filename": [sample["filename"]],
                 }
                 if "label" in sample:
-                    batch["label"] = sample["label"].unsqueeze(0)
+                    batch["label"] = sample["label"]
                 return batch
 
             return DataLoader(
@@ -176,7 +250,7 @@ def _resolve_dataset_image_paths(cfg: Config, mode: str) -> list[str]:
     ``cfg.data.val.image`` (Optuna evaluates against the validation/tune set).
     """
     if mode == "tune":
-        from connectomics.training.lightning.path_utils import expand_file_paths
+        from connectomics.utils.path_utils import expand_file_paths
 
         val_image = getattr(getattr(cfg.data, "val", None), "image", None)
         if not val_image:
@@ -189,11 +263,58 @@ def _resolve_dataset_image_paths(cfg: Config, mode: str) -> list[str]:
     return resolve_test_image_paths(cfg)
 
 
+def _resolve_dataset_volume_stems(cfg: Config, mode: str) -> list[str]:
+    """Per-volume output directory names of the dataset used by ``mode``."""
+    from ..utils.output_naming import _stem_from_image_path, resolve_dataset_volume_stems
+
+    volume_stems = resolve_dataset_volume_stems(cfg, mode)
+    if volume_stems:
+        return volume_stems
+    # Fall back to image-path-derived stems when the dataset config has no
+    # explicit `name` and the resolver returned empty (e.g. unit-test
+    # configs that point only `data.test.image` to a single file).
+    return [_stem_from_image_path(p) for p in _resolve_dataset_image_paths(cfg, mode)]
+
+
+def _uses_bucket(cfg: Config) -> bool:
+    return bool(getattr(getattr(cfg.inference, "chunking", None), "store_uri", ""))
+
+
+def has_cached_final_predictions(cfg: Config, checkpoint_path: str | None = None) -> bool:
+    """Return True if every test volume's final segmentation is cached and current."""
+    if _uses_bucket(cfg):
+        return False
+    output_dir = getattr(cfg.inference, "save_path", None)
+    if not output_dir:
+        return False
+    volume_stems = _resolve_dataset_volume_stems(cfg, "test")
+    if not volume_stems:
+        return False
+    suffix = final_prediction_output_tag(cfg, checkpoint_path=checkpoint_path)
+    verifier = CacheVerifier(cfg, checkpoint_path=checkpoint_path)
+    for stem in volume_stems:
+        pred_file = Path(output_dir) / stem / suffix
+        if (
+            not os.path.exists(pred_file)
+            or not is_valid_hdf5_prediction_file(pred_file)
+            or not verifier.accepts(pred_file, final=True)
+        ):
+            return False
+    return True
+
+
 def has_cached_predictions_in_output_dir(
     cfg: Config, mode: str, checkpoint_path: str | None = None
 ) -> bool:
-    """Return True if all expected TTA prediction files exist in the output directory."""
+    """Return True if all expected TTA prediction files exist in the output directory.
+
+    A file computed under a different config does not count. When that leaves no usable
+    cache and the run names no weights file, raise instead of letting a model with
+    random weights recompute it.
+    """
     output_dir = getattr(cfg.inference, "save_path", None)
+    if _uses_bucket(cfg):
+        return False
     output_dirs = [output_dir] if output_dir else []
     if mode == "tune":
         tune_output_dir = getattr(getattr(cfg, "tune", None), "save_predictions_path", None)
@@ -207,21 +328,13 @@ def has_cached_predictions_in_output_dir(
     if not output_dirs:
         return False
 
-    from .output_naming import resolve_dataset_volume_stems
-
-    volume_stems = resolve_dataset_volume_stems(cfg, mode)
+    volume_stems = _resolve_dataset_volume_stems(cfg, mode)
     if not volume_stems:
-        # Fall back to image-path-derived stems when the dataset config has no
-        # explicit `name` and the resolver returned empty (e.g. unit-test
-        # configs that point only `data.test.image` to a single file).
-        image_paths = _resolve_dataset_image_paths(cfg, mode)
-        if not image_paths:
-            return False
-        from .output_naming import _stem_from_image_path
-
-        volume_stems = [_stem_from_image_path(p) for p in image_paths]
+        return False
 
     suffix = intermediate_prediction_cache_suffix(cfg, checkpoint_path=checkpoint_path)
+    expected_raw_dtype = resolve_configured_storage_dtype(cfg)
+    verifier = CacheVerifier(cfg, checkpoint_path=checkpoint_path, mode=mode)
     seen_dirs: set[str] = set()
     for output_dir_value in output_dirs:
         output_dir_str = str(output_dir_value)
@@ -232,11 +345,17 @@ def has_cached_predictions_in_output_dir(
         all_found = True
         for stem in volume_stems:
             pred_file = output_path / stem / suffix
-            if not os.path.exists(pred_file) or not is_valid_hdf5_prediction_file(pred_file):
+            if (
+                not os.path.exists(pred_file)
+                or not is_valid_hdf5_prediction_file(pred_file, expected_dtype=expected_raw_dtype)
+                or not verifier.accepts(pred_file, final=False)
+            ):
                 all_found = False
                 break
         if all_found:
             return True
+    if not verifier.has_weights:
+        verifier.raise_if_stale()
     return False
 
 
@@ -244,6 +363,8 @@ def preflight_test_cache_hit(
     cfg: Config, datamodule: Any, checkpoint_path: str | None = None
 ) -> tuple[bool, str | None, int]:
     """Check if test outputs already exist so inference and ckpt restore can be skipped."""
+    if _uses_bucket(cfg):
+        return False, None, 0
     explicit_prediction = resolve_tta_result_path_override(cfg)
     if isinstance(explicit_prediction, str) and explicit_prediction.strip():
         pred_file = Path(explicit_prediction).expanduser()
@@ -271,7 +392,7 @@ def preflight_test_cache_hit(
     if not test_data_dicts:
         return False, None, 0
 
-    from .output_naming import _stem_from_image_path
+    from ..utils.output_naming import _stem_from_image_path
 
     filenames = []
     for data_dict in test_data_dicts:
@@ -283,6 +404,7 @@ def preflight_test_cache_hit(
         # Use the canonical per-volume stem so preflight matches the writers.
         filenames.append(_stem_from_image_path(str(image_path)))
 
+    verifier = CacheVerifier(cfg, checkpoint_path=checkpoint_path)
     cache_hit, loaded_suffix, _resolved_files = resolve_cached_prediction_files(
         Path(output_dir_value),
         filenames,
@@ -291,8 +413,12 @@ def preflight_test_cache_hit(
             cfg, checkpoint_path=checkpoint_path
         ),
         preferred_decoded_suffix=final_prediction_output_tag(cfg, checkpoint_path=checkpoint_path),
+        expected_raw_dtype=resolve_configured_storage_dtype(cfg),
+        verifier=verifier,
     )
     if not cache_hit:
+        if not verifier.has_weights:
+            verifier.raise_if_stale()
         return False, None, len(filenames)
     return True, loaded_suffix, len(filenames)
 
@@ -314,7 +440,12 @@ def try_cache_only_test_execution(
     num_shards: int | None = None,
     checkpoint_path: str | None = None,
 ) -> bool:
-    """Run cache-only test path before model/trainer/datamodule creation when possible."""
+    """Return True when the test run is already complete on disk.
+
+    That is the case when every volume's final segmentation is cached and current and
+    evaluation is off; no file is read. Every other cache state returns False and is
+    replayed through the test step.
+    """
     if mode != "test":
         return False
     # Chunked raw-prediction inference caches per chunk (skip-on-exists lives
@@ -322,7 +453,13 @@ def try_cache_only_test_execution(
     # The whole-volume cache-only path here does not model per-chunk artifacts,
     # and under --shard-id/--num-shards its volume sharding would strand every
     # shard but shard 0 for a single-volume input. Let the chunked path own it.
-    if is_chunked_raw_inference(cfg):
+    if is_chunked_raw_inference(cfg) or _uses_bucket(cfg):
+        return False
+    saved_prediction_path = getattr(getattr(cfg, "decoding", None), "load_prediction_path", "")
+    if isinstance(saved_prediction_path, str) and saved_prediction_path.strip():
+        return False
+    explicit_tta_path = resolve_tta_result_path_override(cfg)
+    if isinstance(explicit_tta_path, str) and explicit_tta_path.strip():
         return False
     data_cfg = getattr(cfg, "data", None)
     if data_cfg is None:
@@ -332,9 +469,7 @@ def try_cache_only_test_execution(
     if not output_dir_value or not test_image:
         return False
 
-    from connectomics.data.io import read_volume
-    from connectomics.decoding import run_decoding_stage, write_decoded_outputs
-    from connectomics.training.lightning.path_utils import expand_file_paths
+    from connectomics.utils.path_utils import expand_file_paths
 
     try:
         test_image_paths = expand_file_paths(test_image)
@@ -353,11 +488,12 @@ def try_cache_only_test_execution(
 
     output_dir = Path(output_dir_value)
     cache_suffix = resolve_prediction_cache_suffix(cfg, mode, checkpoint_path=checkpoint_path)
-    from .output_naming import _stem_from_image_path
+    from ..utils.output_naming import _stem_from_image_path
 
     filenames = [_stem_from_image_path(str(p)) for p in test_image_paths]
 
-    cache_hit, loaded_suffix, resolved_files = resolve_cached_prediction_files(
+    verifier = CacheVerifier(cfg, checkpoint_path=checkpoint_path)
+    cache_hit, loaded_suffix, _resolved_files = resolve_cached_prediction_files(
         output_dir,
         filenames,
         cache_suffix,
@@ -365,203 +501,42 @@ def try_cache_only_test_execution(
             cfg, checkpoint_path=checkpoint_path
         ),
         preferred_decoded_suffix=final_prediction_output_tag(cfg, checkpoint_path=checkpoint_path),
+        expected_raw_dtype=resolve_configured_storage_dtype(cfg),
+        verifier=verifier,
     )
     if not cache_hit:
+        if not verifier.has_weights:
+            verifier.raise_if_stale()
         return False
 
-    # Defer the (potentially multi-GB) read until we know the data will be
-    # consumed here. trainer.test() reloads the cache itself when evaluation
-    # is enabled, so reading here would just waste time and memory.
-    is_intermediate = is_raw_cache_suffix(loaded_suffix)
-    evaluation_enabled = is_test_evaluation_enabled(cfg)
-    if evaluation_enabled and is_intermediate:
-        # Direct decode+eval path that bypasses Lightning when GT labels are
-        # locally accessible. Falls back silently if the path can't be taken.
-        if _try_cache_only_intermediate_eval(
-            cfg, resolved_files, filenames, checkpoint_path=checkpoint_path
-        ):
-            return True
-        return False
-    if evaluation_enabled and not is_intermediate:
-        # Final-prediction cache + eval still routes through trainer.test();
-        # test_pipeline logs cache-hit status itself, so skip the duplicate.
+    # Only a finished run needs nothing more: every final segmentation is current and
+    # no score is asked for. Anything left to decode or evaluate is replayed by
+    # ``run_prediction_replay`` through the test step, which loads the files itself.
+    if is_raw_cache_suffix(loaded_suffix) or is_test_evaluation_enabled(cfg):
         return False
 
-    cached_arrays = []
-    for pred_file in resolved_files:
-        try:
-            cached_arrays.append(read_volume(str(pred_file), dataset="main"))
-        except Exception as exc:
-            print(
-                f"  WARNING: Cache-only preflight skipped: failed to read {pred_file.name}: {exc}"
-            )
-            return False
-
-    if not is_intermediate:
-        print(
-            "  [OK]Loaded final predictions from disk, skipping inference/decoding/postprocessing"
-        )
-        print(
-            f"  INFO:Cache preflight hit for {len(filenames)} volume(s); skipping trainer.test()."
-        )
-        print("[OK]Test completed successfully (cache-only preflight).")
-        return True
-
-    print("  [OK]Loaded intermediate predictions from disk, skipping inference")
-    print(f"  INFO:Cache preflight hit for {len(filenames)} volume(s).")
-
-    import numpy as np
-
-    if len(cached_arrays) == 1:
-        predictions_np = cached_arrays[0]
-        if predictions_np.ndim < 4:
-            predictions_np = predictions_np[np.newaxis, ...]
-    else:
-        predictions_np = np.stack(
-            [arr[np.newaxis, ...] if arr.ndim < 4 else arr for arr in cached_arrays], axis=0
-        )
-
-    print("Cache-only decode/postprocess/save path (evaluation disabled)")
-    decoding_cfg = getattr(cfg, "decoding", None)
-    save_results = bool(getattr(decoding_cfg, "save_results", True))
-    decoding_result = run_decoding_stage(cfg, predictions_np)
-    if decoding_result.has_decoding_config:
-        if save_results:
-            write_decoded_outputs(
-                cfg,
-                decoding_result.postprocessed,
-                filenames,
-                suffix=final_prediction_output_tag(cfg, checkpoint_path=checkpoint_path),
-            )
-    else:
-        print("Skipping postprocessing (no decoding configuration)")
-        print("Skipping final prediction save (no decoding configuration)")
-    print("[OK]Test completed successfully (cache-only decode/postprocess).")
+    print(f"  [OK]Final predictions on disk for {len(filenames)} volume(s); nothing to run.")
+    print("[OK]Test completed successfully (cache-only preflight).")
     return True
 
 
-def _try_cache_only_intermediate_eval(
+def stamp_final_outputs(
     cfg: Config,
-    resolved_files: list[Path],
     filenames: list[str],
+    final_suffix: str,
     *,
     checkpoint_path: str | None,
-) -> bool:
-    """Decode + evaluate cached intermediate predictions without spinning up Lightning.
+    mode: str = "test",
+) -> None:
+    """Store the final provenance record on the decoded artifacts of ``filenames``."""
+    from connectomics.decoding.output import _resolve_decoded_output_dir
 
-    Returns ``True`` on success. Returns ``False`` (silently) when the path
-    can't be taken — e.g. label files unavailable or counts mismatched —
-    so the caller can fall back to ``trainer.test()``.
-    """
-    import numpy as np
-
-    from connectomics.data.io import read_volume
-    from connectomics.decoding import run_decoding_stage, write_decoded_outputs
-    from connectomics.evaluation import (
-        EvaluationContext,
-        run_evaluation_stage,
+    stamp_volume_artifacts(
+        _resolve_decoded_output_dir(cfg),
+        filenames,
+        final_suffix,
+        final_provenance(cfg, checkpoint_path=checkpoint_path, mode=mode),
     )
-    from connectomics.inference.output import apply_prediction_transform
-    from connectomics.training.lightning.path_utils import expand_file_paths
-
-    test_cfg = getattr(getattr(cfg, "data", None), "test", None)
-    label_value = getattr(test_cfg, "label", None)
-    gt_free_only = label_value is None and any(
-        _evaluation_metric_requested(cfg, metric_name)
-        for metric_name in ("nerl", "tube", "morphology")
-    )
-    if label_value is None and not gt_free_only:
-        return False
-
-    label_paths: list[str] | None = None
-    if label_value is not None:
-        try:
-            label_paths = expand_file_paths(label_value)
-        except Exception:
-            return False
-        if len(label_paths) != len(resolved_files):
-            return False
-
-    print(
-        f"  [OK]Found intermediate prediction cache for {len(filenames)} volume(s); "
-        "skipping inference and running decode + eval directly."
-    )
-
-    final_suffix = final_prediction_output_tag(cfg, checkpoint_path=checkpoint_path)
-    inference_cfg = getattr(cfg, "inference", None)
-    evaluation_cfg = getattr(cfg, "evaluation", None)
-    decoding_cfg = getattr(cfg, "decoding", None)
-    save_results = bool(getattr(decoding_cfg, "save_results", True))
-
-    for idx, pred_file in enumerate(resolved_files):
-        volume_name = filenames[idx]
-        print(f"  Loading {pred_file.name} ...")
-        try:
-            predictions_np = read_volume(str(pred_file), dataset="main")
-        except Exception as exc:
-            print(
-                f"  WARNING: failed to read {pred_file.name}: {exc}; "
-                "falling back to trainer.test()."
-            )
-            return False
-
-        if predictions_np.ndim < 4:
-            predictions_np = predictions_np[np.newaxis, ...]
-        predictions_np = apply_prediction_transform(cfg, predictions_np)
-
-        decoding_result = run_decoding_stage(cfg, predictions_np)
-        if decoding_result.has_decoding_config:
-            if save_results:
-                write_decoded_outputs(
-                    cfg,
-                    decoding_result.postprocessed,
-                    [volume_name],
-                    suffix=final_suffix,
-                )
-        else:
-            print("  Skipping postprocessing (no decoding configuration)")
-
-        labels_tensor = None
-        if label_paths is not None:
-            try:
-                label_np = read_volume(label_paths[idx], dataset="main")
-            except Exception as exc:
-                print(f"  WARNING: failed to read label {label_paths[idx]}: {exc}")
-                return False
-            labels_tensor = torch.from_numpy(label_np[np.newaxis, ...])
-
-        context = EvaluationContext(
-            cfg=cfg,
-            evaluation_cfg=evaluation_cfg,
-            inference_cfg=inference_cfg,
-            checkpoint_path=checkpoint_path,
-        )
-        run_evaluation_stage(
-            context,
-            decoding_result.decoded,
-            labels_tensor,
-            filenames=[volume_name],
-            batch_idx=idx,
-        )
-
-        del predictions_np
-        if labels_tensor is not None:
-            del labels_tensor
-
-    print("[OK]Test completed successfully (cache-only decode + eval).")
-    return True
-
-
-def _evaluation_metric_requested(cfg: Config, metric_name: str) -> bool:
-    evaluation_cfg = getattr(cfg, "evaluation", None)
-    if evaluation_cfg is None:
-        return False
-    metrics = getattr(evaluation_cfg, "metrics", None)
-    if metrics is None:
-        return False
-    if isinstance(metrics, str):
-        return metrics.lower() == metric_name.lower()
-    return any(str(m).lower() == metric_name.lower() for m in metrics)
 
 
 def handle_test_cache_hit(
@@ -576,8 +551,7 @@ def handle_test_cache_hit(
         print("  [OK]Loaded intermediate predictions from disk, skipping inference")
     else:
         print(
-            "  [OK]Loaded final predictions from disk, skipping "
-            "inference/decoding/postprocessing"
+            "  [OK]Loaded final predictions from disk, skipping inference/decoding/postprocessing"
         )
 
     if ckpt_path:
@@ -592,7 +566,7 @@ def handle_test_cache_hit(
         and not is_test_evaluation_enabled(cfg)
     )
     if should_skip_test_loop:
-        print("Skipping trainer.test() entirely (cache preflight hit).")
+        print("Skipping the test loop entirely (cache preflight hit).")
         print("[OK]Test completed successfully (cache-only preflight).")
 
     return should_skip_test_loop, None
@@ -601,6 +575,7 @@ def handle_test_cache_hit(
 __all__ = [
     "create_decode_only_datamodule",
     "handle_test_cache_hit",
+    "has_cached_final_predictions",
     "has_cached_predictions_in_output_dir",
     "has_tta_prediction_file",
     "is_test_evaluation_enabled",
@@ -608,5 +583,6 @@ __all__ = [
     "preflight_test_cache_hit",
     "resolve_cached_prediction_files",
     "resolve_tta_result_path_override",
+    "stamp_final_outputs",
     "try_cache_only_test_execution",
 ]

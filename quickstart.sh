@@ -9,7 +9,7 @@
 #   cd pytorch_connectomics  (only if the script just cloned the repo)
 #   conda activate <env_name>
 #   python scripts/check_install.py
-#   python scripts/main.py --demo
+#   pytc --demo
 #
 # Set CONDA_PREFIX_DIR to install Miniforge somewhere other than ~/miniforge3
 # (useful on clusters with a small $HOME quota).
@@ -48,4 +48,4 @@ echo
 echo "Done. Next steps:"
 echo "  cd $(basename "$PWD")    # only if you ran this from outside the repo"
 echo "  conda activate $ENV_NAME"
-echo "  python scripts/main.py --demo      # use srun/sbatch on a shared GPU cluster"
+echo "  pytc --demo                       # one CPU training step on synthetic data"

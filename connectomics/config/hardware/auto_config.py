@@ -381,8 +381,9 @@ class AutoConfigPlanner:
             num_pool_stages = int(np.log2(min(patch_size) / 4))
 
             # Suggest batch size
+            patch_size_3d = (int(patch_size[0]), int(patch_size[1]), int(patch_size[2]))
             batch_size = suggest_batch_size(
-                patch_size=tuple(patch_size),
+                patch_size=patch_size_3d,
                 in_channels=in_channels,
                 out_channels=out_channels,
                 available_gpu_memory_gb=gpu_memory_gb,
@@ -395,7 +396,7 @@ class AutoConfigPlanner:
 
             # Estimate actual memory usage
             result.estimated_gpu_memory_gb = estimate_gpu_memory_required(
-                patch_size=tuple(patch_size),
+                patch_size=patch_size_3d,
                 batch_size=batch_size,
                 in_channels=in_channels,
                 out_channels=out_channels,
@@ -456,13 +457,14 @@ class AutoConfigPlanner:
         patch_size = np.array(self.median_shape, dtype=np.int32)
 
         # If anisotropic spacing, adjust patch size to be more isotropic
-        spacing_ratio = np.max(self.target_spacing) / np.min(self.target_spacing)
+        spacing_ratio: float = float(np.max(self.target_spacing) / np.min(self.target_spacing))
         if spacing_ratio > 3:
             # Anisotropic data (e.g., medical CT with thick slices)
             # Reduce patch size in high-resolution dimensions
             warnings.warn(
                 f"Anisotropic spacing detected (ratio={spacing_ratio:.1f}). "
-                f"Adjusting patch size for balanced receptive field."
+                f"Adjusting patch size for balanced receptive field.",
+                stacklevel=2,
             )
 
             # Normalize spacing

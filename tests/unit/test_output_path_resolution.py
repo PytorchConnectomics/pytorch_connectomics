@@ -10,7 +10,7 @@ import pytest
 from connectomics.config import Config
 from connectomics.config.schema.stages import TuneConfig
 from connectomics.runtime.checkpoint_dispatch import configure_checkpoint_output_paths
-from connectomics.runtime.output_naming import (
+from connectomics.utils.output_naming import (
     final_prediction_output_tag,
     intermediate_decode_step_output_tag,
     intermediate_prediction_cache_suffix,
@@ -56,14 +56,10 @@ def test_tune_mode_save_paths_derive_from_checkpoint(tmp_path):
     configure_checkpoint_output_paths(args, cfg)
 
     assert cfg.tune.save_path == str(run_dir / "tune_step=00050000")
-    assert cfg.tune.save_predictions_path == str(
-        run_dir / "tune_step=00050000" / "predictions"
-    )
+    assert cfg.tune.save_predictions_path == str(run_dir / "tune_step=00050000" / "predictions")
     # In pure tune mode, cached intermediate predictions live under the
     # tune dir (no separate top-level test artifact dir).
-    assert cfg.inference.save_path == str(
-        run_dir / "tune_step=00050000" / "predictions"
-    )
+    assert cfg.inference.save_path == str(run_dir / "tune_step=00050000" / "predictions")
 
 
 def test_tune_test_mode_writes_both_dirs(tmp_path):
@@ -164,7 +160,7 @@ def test_resolve_dataset_volume_stems_with_path_equal_to_volume_dir(tmp_path):
 
 def test_resolve_dataset_volume_stems_skips_zarr_container_parent(tmp_path):
     """``data.zarr/img`` paths must resolve to the seed dir, not ``data.zarr``."""
-    from connectomics.runtime.output_naming import _stem_from_image_path
+    from connectomics.utils.output_naming import _stem_from_image_path
 
     # Direct helper test (regression for review_v1 finding 2).
     assert _stem_from_image_path("/data/seed101/data.zarr/img") == "seed101"
@@ -193,9 +189,7 @@ def test_resolve_dataset_volume_stems_skips_zarr_container_parent(tmp_path):
 def test_resolve_dataset_volume_stems_decode_only_uses_load_path_parent():
     """In decode-only flow, volume stem comes from the load_prediction_path's parent."""
     cfg = Config()
-    cfg.decoding.load_prediction_path = (
-        "/scratch/results_step=00200000/seed101/raw_x1.h5"
-    )
+    cfg.decoding.load_prediction_path = "/scratch/results_step=00200000/seed101/raw_x1.h5"
 
     stems = resolve_dataset_volume_stems(cfg, mode="test")
     assert stems == ["seed101"]
@@ -241,7 +235,7 @@ def test_raw_cache_suffix_with_channel_selector():
 def test_intermediate_prediction_cache_suffix_chunked():
     """Chunked-raw mode appends a token but keeps the raw_ prefix."""
     cfg = Config()
-    cfg.inference.strategy = "chunked"
+    cfg.inference.execution.strategy = "chunked"
     cfg.inference.chunking.enabled = True
     cfg.inference.chunking.output_mode = "raw_prediction"
     cfg.inference.chunking.chunk_size = [1000, 1000, 1350]
@@ -254,7 +248,12 @@ def test_intermediate_prediction_cache_suffix_chunked():
 def test_final_prediction_output_tag_drops_ckpt_and_stem():
     """Per-volume layout: filename has no ``_ckpt-`` and no leading volume stem."""
     cfg = Config()
-    cfg.decoding.steps = [{"name": "decode_affinity_cc", "kwargs": {"threshold": 0.75, "backend": "numba", "edge_offset": 0}}]
+    cfg.decoding.steps = [
+        {
+            "name": "decode_affinity_cc",
+            "kwargs": {"threshold": 0.75, "backend": "numba", "edge_offset": 0},
+        }
+    ]
     tag = final_prediction_output_tag(cfg, checkpoint_path="/x/step=00050000.ckpt")
     assert tag.startswith("decoded_x1")
     assert "ckpt" not in tag

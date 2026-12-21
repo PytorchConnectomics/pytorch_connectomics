@@ -4,25 +4,46 @@ PyTorch Connectomics (PyTC) installs into its own conda environment
 (default name `pytc`, Python 3.11). A typical install takes 2–5 minutes
 and about 6 GB of disk, most of it the PyTorch CUDA wheel.
 
-PyTC requires `pytc-bench` for Adapted Rand and NERL evaluation. Until
-`pytc-bench` is on PyPI, install the pinned revision below in the target
-environment before installing PyTC. Skip the `conda create` step if the
-environment already exists. Maintainers must publish `pytc-bench` to PyPI
-before PyTC's first PyPI release.
-
 ```bash
 git clone https://github.com/PytorchConnectomics/pytorch_connectomics.git
 cd pytorch_connectomics
-conda create -n pytc -c conda-forge python=3.11 -y
+python install.py                    # creates env "pytc", picks the right PyTorch
 conda activate pytc
-python -m pip install "pytc-bench @ git+https://github.com/PytorchConnectomics/pytc-bench@135be7d4eed1aa3dc720098ea5e8b96d4ea71441"
-python install.py                    # reuses env "pytc", picks the right PyTorch
 python scripts/check_install.py      # must end with "PASS"
-python scripts/main.py --demo        # ~30 s; ends with "DEMO COMPLETED SUCCESSFULLY"
+pytc --demo                         # one training step on the CPU
 ```
 
-If both checks pass, you are done. The rest of this page covers choices,
-other install paths, and fixes.
+## GPU training and raw inference
+
+For a worker running from this checkout, create a dedicated environment.
+The installer selects a PyTorch wheel, installs the training and inference
+packages with pinned MedNeXt, and runs the GPU profile checks.
+
+```bash
+python install.py --install-type gpu --env-name pytc-gpu
+conda activate pytc-gpu
+python scripts/check_install.py --gpu
+python scripts/main.py --config tutorials/neuron_snemi/neuron_snemi.yaml --mode train
+```
+
+On an existing Python 3.11 or 3.12 PyTorch image, use
+`python scripts/install_gpu.py` followed by `python scripts/check_install.py --gpu`.
+Keep the source checkout available and run commands from its root. This profile
+skips the editable PyTC install, command runner, skeleton tools, Neuroglancer,
+WaterZ and ABISS. Use the basic profile for skeleton targets. Reusing an
+environment leaves its existing packages in place.
+
+For SNEMI raw prediction, set `CHECKPOINT` to the verified Lightning checkpoint
+and stage only the image. The following command disables decoding and evaluation.
+
+```bash
+python scripts/main.py --config tutorials/neuron_snemi/neuron_snemi.yaml \
+  --mode test --checkpoint "$CHECKPOINT" system.accelerator=cuda system.num_gpus=1 \
+  test.data.test.label=null 'decoding.steps=[]' evaluation.enabled=false
+```
+
+See the [GPU and CPU images](docker/README.md#separate-gpu-and-cpu-workers)
+for a reusable GPU environment and a separate CPU-only ABISS decoder.
 
 ---
 
@@ -65,7 +86,7 @@ python install.py [options]
 |---|---|---|
 | `--env-name NAME` | `pytc` | Conda env to create or reuse |
 | `--python VER` | `3.11` | Python version (3.11–3.12) |
-| `--install-type` | `basic` | `basic`, `dev` (adds pytest, linters), or `full` (adds wandb, optuna, tifffile, neuroglancer, nd2) |
+| `--install-type` | `basic` | `basic`, `gpu` (training and raw inference from source), `dev` (adds pytest, linters), or `full` (adds wandb, optuna, tifffile, neuroglancer, nd2) |
 | `--cuda X.Y` | auto | Pretend the driver supports CUDA `X.Y` (see below) |
 | `--torch-index-url URL` | — | Install PyTorch from exactly this index and skip detection, e.g. `https://download.pytorch.org/whl/cu130` |
 | `--cpu-only` | off | CPU PyTorch (small download, no GPU) |
@@ -73,7 +94,7 @@ python install.py [options]
 | `--interactive` | off | Ask before each step |
 | `--pip-options STR` | `""` | Extra args for `pip install -e .` |
 
-What it does, in order: create or reuse the env → install
+The basic, dev, and full profiles create or reuse the env → install
 `numpy h5py cython connected-components-3d` from conda-forge (avoids
 compiling on old toolchains) → install PyTorch → `pip install -e .` →
 repair known ABI and OpenCV issues → install `just` → run
@@ -123,18 +144,20 @@ python scripts/main.py --demo
 This trains a small model on synthetic data for about 30 seconds and
 prints `DEMO COMPLETED SUCCESSFULLY`.
 
-**For training on shared GPU machines**, request an allocated GPU:
+**On shared GPU machines** (Slurm clusters, lab workstations), run
+the demo on an allocated GPU, not a login node or a GPU someone else
+is using:
 
 ```bash
-srun --gres=gpu:1 python scripts/main.py --config tutorials/mito_lucchi++/mito_lucchi++.yaml
+srun --gres=gpu:1 --time=00:10:00 python scripts/main.py --demo
 # or, on a workstation, pick an idle GPU first:
-nvidia-smi
-CUDA_VISIBLE_DEVICES=0 python scripts/main.py --config tutorials/mito_lucchi++/mito_lucchi++.yaml
+nvidia-smi && CUDA_VISIBLE_DEVICES=0 python scripts/main.py --demo
 ```
 
 `python -m pytest tests/unit -q` is a developer check (needs
-`--install-type dev`). Tests needing optional packages, a GPU, or explicitly configured external
-resources skip with a reason in a fresh clone.
+`--install-type dev`). Some tests need data or scripts that are not
+in a fresh clone, so failures there don't necessarily mean the install
+is broken.
 
 ---
 
@@ -150,7 +173,8 @@ conda install -c conda-forge numpy h5py cython connected-components-3d just -y
 # PyTorch: pick the index from the table above (cu130, cu128, cu126, cu118, cpu).
 pip install torch torchvision --index-url https://download.pytorch.org/whl/cu130
 
-python -m pip install "pytc-bench @ git+https://github.com/PytorchConnectomics/pytc-bench@135be7d4eed1aa3dc720098ea5e8b96d4ea71441"
+# Use the same benchmark release as CI when installing directly from source.
+pip install "pytc-bench @ git+https://github.com/PytorchConnectomics/pytc-bench@135be7d4eed1aa3dc720098ea5e8b96d4ea71441"
 pip install -e .            # or: pip install -e ".[full,dev]"
 python scripts/check_install.py
 ```
@@ -158,26 +182,22 @@ python scripts/check_install.py
 ## Optional extras
 
 ```bash
-pip install -e ".[full]"   # wandb, optuna, tifffile, neuroglancer, nd2, gputil
-pip install -e ".[dev]"    # pytest, pytest-cov, pytest-benchmark, ruff, mypy
+pip install -e ".[fast]"   # Numba for slab affinity decoding and fast resampling
+pip install -e ".[cloud]"  # CloudVolume and TensorStore
+pip install -e ".[viz]"    # Neuroglancer
+pip install -e ".[tune]"   # Optuna
+pip install -e ".[full]"   # Includes the above, einops, nd2, tifffile and wandb
+pip install -e ".[dev]"    # pytest, Ruff, mypy and the transformer test dependency
+pip install -e ".[docs]"   # Sphinx and documentation extensions
 pip install git+https://github.com/PytorchConnectomics/MedNeXt.git
 ```
 
-`wandb` is part of `[full]`; there is no separate `[wandb]` extra.
-Focused extras: `[cloud]` installs cloud-volume, `[viz]` installs neuroglancer,
-and `[tune]` installs optuna.
+For UNETR or Swin UNETR, install `einops` or use the `full` extra. For
+skeleton-based NERL scoring, install NetworkX and the external ERL implementation.
 
-### Optional external packages
-
-Install these separately only for workflows that use them.
-
-| Package | Source / configuration |
-|---|---|
-| waterz | Install from `https://github.com/funkey/waterz`; imported as `waterz`. |
-| affogato | Install from `https://github.com/constantinpape/affogato`; imported as `affogato`. |
-| em_erl | Install with `pip install 'pytc-bench[erl]'` (pins em_erl) or install an `em_erl` distribution directly. |
-| MedNeXt | `pip install git+https://github.com/PytorchConnectomics/MedNeXt.git` |
-| ABISS | Build the PytorchConnectomics fork `https://github.com/PytorchConnectomics/abiss`; set decoder `abiss_home` or `PYTC_ABISS_HOME` to the checkout containing `build/ws`. The packaged `connectomics.decoding.abiss_runner` module runs it. |
+```bash
+pip install -e ".[nerl]" "pytc-bench[erl] @ git+https://github.com/PytorchConnectomics/pytc-bench@135be7d4eed1aa3dc720098ea5e8b96d4ea71441"
+```
 
 ---
 
@@ -198,6 +218,16 @@ just install-codex      # or: codex "$(cat prompts/INSTALL.md)"
 You approve each shell command. Expect prompts for the conda env,
 the PyTorch download, `pip install -e .`, and the checks.
 
+**Unattended (trusted, isolated machines only).** These flags give the
+agent unrestricted shell access. Use them only on throwaway VMs,
+containers, or a dedicated account, never on a shared workstation or
+a machine with private data.
+
+```bash
+claude -p --permission-mode bypassPermissions --allowedTools "Bash(*)" \
+       "$(cat prompts/INSTALL.md)"
+codex exec --dangerously-bypass-approvals-and-sandbox - < prompts/INSTALL.md
+```
 
 ---
 
@@ -304,17 +334,8 @@ solver hangs, make sure you are using a recent conda or Miniforge.
 
 ---
 
-## Remote visualization
+## Docker
 
-The Neuroglancer viewer binds to `127.0.0.1` by default. Forward its port over SSH:
-
-```bash
-ssh -L 9999:127.0.0.1:9999 user@server
-# On the server, in the active environment:
-python scripts/visualize_neuroglancer.py --port 9999 --image /path/to/image.h5
-```
-
-Open the printed viewer URL locally. Explicit `--bind-address 0.0.0.0` exposes
-an unauthenticated viewer to the network and prints a warning.
-
-For Docker, see [`docker/README.md`](docker/README.md).
+For Docker, see [`docker/README.md`](docker/README.md). The image pins
+an official CUDA-enabled PyTorch base and runs as a non-root user whose
+UID/GID can match the host.

@@ -1,0 +1,38 @@
+# Supply a segmentation, its aligned affinities and a fresh output directory.
+segmentation: /path/to/seg.h5
+segmentation_key: mt0800
+affinities: /path/to/aff_r1.zarr
+affinity_key: ''
+output_dir: /path/to/split_results
+targets: ['3463', '5891']
+voxel_nm_zyx: [28.571428571428573, 17.410714285714285, 17.410714285714285]
+fragments:
+  mode: tubes
+  axis: 0
+  seed_threshold: 0.9
+  min_seed_voxels: 50
+  min_overlap_voxels: 100
+  min_overlap_fraction: 0.2
+premerge_threshold: 0.9
+merge_threshold: 0.85
+enclosure:
+  # Experimental geometric link, not a nucleus classifier or proven soma repair.
+  enabled: true
+  boundary_mode: observed
+  min_observed_surface_fraction: 0.5
+  shell_nm: 120.0
+  min_volume_um3: 15.0
+  min_radius_nm: 900.0
+  max_elongation: 1.5
+  min_host_fraction: 0.8
+  max_other_fraction: 0.05
+  min_occupied_fraction: 0.1
+  min_host_surface_fraction: 0.8
+constraints: []
+control_min_largest_share:
+  '5891': 0.95
+max_roi_voxels: 300000000
+io_block_depth: 16
+save_intermediates: true
+# Reporting abstention only: keep local proposals and explicit unknown ownership.
+min_resolved_voxels: 1000

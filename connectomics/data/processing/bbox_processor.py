@@ -12,6 +12,7 @@ This pattern provides 5-10x speedup by avoiding full-volume operations.
 
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass
 from typing import Callable, Dict, Optional, Tuple
 
@@ -20,6 +21,8 @@ from skimage.measure import label as label_cc
 
 from .bbox import bbox_relax, compute_bbox_all
 from .misc import array_unpad, get_padsize
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass
@@ -104,7 +107,7 @@ class BBoxInstanceProcessor:
         label, label_shape, was_padded = self._preprocess(label)
 
         # 2. Initialize output
-        distance = np.zeros(label_shape, dtype=self.config.output_dtype)
+        distance: np.ndarray = np.zeros(label_shape, dtype=self.config.output_dtype)
 
         # 3. Early exit if empty
         if label.max() == 0:
@@ -135,7 +138,14 @@ class BBoxInstanceProcessor:
                 label_crop, instance_id, bbox = item
                 try:
                     return bbox, instance_fn(label_crop, instance_id, bbox, kwargs)
-                except Exception:
+                except Exception as exc:
+                    logger.warning(
+                        "BBoxInstanceProcessor skipped instance_id=%s at bbox=%s: %s",
+                        instance_id,
+                        bbox,
+                        exc,
+                        exc_info=True,
+                    )
                     return bbox, None
 
             with ThreadPoolExecutor(max_workers=num_workers) as pool:
@@ -146,7 +156,14 @@ class BBoxInstanceProcessor:
             for label_crop, instance_id, bbox in work_items:
                 try:
                     result_crop = instance_fn(label_crop, instance_id, bbox, kwargs)
-                except Exception:
+                except Exception as exc:
+                    logger.warning(
+                        "BBoxInstanceProcessor skipped instance_id=%s at bbox=%s: %s",
+                        instance_id,
+                        bbox,
+                        exc,
+                        exc_info=True,
+                    )
                     continue
                 if result_crop is not None and np.any(result_crop):
                     self._aggregate_result(distance, bbox, result_crop)

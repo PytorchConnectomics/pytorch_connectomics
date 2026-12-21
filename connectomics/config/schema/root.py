@@ -3,7 +3,6 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Optional, Set
 
-from ...runtime.torch_safe_globals import register_torch_safe_globals
 from .data import DataConfig
 from .decoding import DecodingConfig
 from .evaluation import EvaluationConfig
@@ -95,6 +94,3 @@ class Config:
         compare=False,
         metadata={"omegaconf_ignore": True},
     )
-
-
-register_torch_safe_globals()

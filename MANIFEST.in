@@ -1,9 +1,15 @@
 # Include documentation files
 include README.md
+include RELEASE_NOTES.md
 include QUICKSTART.md
 include TROUBLESHOOTING.md
 include INSTALLATION.md
 include LICENSE
+
+# Include packaged type marker and config YAML assets
+include connectomics/py.typed
+include connectomics/error_correction/false_merge_split.example.yaml
+recursive-include connectomics/config *.yaml *.yml
 
 # Include configuration examples
 recursive-include tutorials *.yaml *.yml

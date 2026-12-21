@@ -3,11 +3,11 @@ import unittest
 import numpy as np
 import torch
 
-from connectomics.data.augmentation.transforms import RandCopyPasted, RandMixupd
+from connectomics.data.augmentation.intensity import RandMixupd
+from connectomics.data.augmentation.spatial import RandCopyPasted
 
 
 class TestModelBlock(unittest.TestCase):
-
     def test_mixup(self):
         """Test mixup for numpy.ndarray and torch.Tensor."""
         mixup_augmentor = RandMixupd(keys=["image"], prob=1.0, alpha_range=(0.3, 0.7))

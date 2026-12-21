@@ -121,7 +121,7 @@ params:
   error_correction:
     slurm_partition: ""
     cpus: 16
-    memory: 256G
+    memory: 128G
     time: "24:00:00"
 
   # --------------------------------------------------------------- derived

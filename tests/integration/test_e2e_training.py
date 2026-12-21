@@ -189,33 +189,103 @@ class TestBasicTraining:
 class TestE2ETraining:
     """End-to-end training tests."""
 
-    def test_full_training_loop(self, minimal_config, synthetic_data, temp_dir):
-        """Test complete training loop (fit)."""
-        # Update config with data paths
+    def test_full_training_loop(self, minimal_config, temp_dir):
+        """Test real 2-step synthetic trainer.fit() + infer -> decode -> evaluate pipeline."""
+        from torch.utils.data import DataLoader, Dataset
+
+        from connectomics.decoding.stage import run_decoding_stage
+        from connectomics.evaluation import EvaluationContext, run_evaluation_stage
+        from connectomics.inference import InferenceManager, run_prediction_inference
+
+        class _SyntheticPatchDataset(Dataset):
+            def __init__(self, count: int, seed: int):
+                rng = np.random.default_rng(seed)
+                self.images = [
+                    torch.from_numpy(rng.standard_normal((1, 16, 16, 16)).astype(np.float32))
+                    for _ in range(count)
+                ]
+                self.labels = [
+                    torch.from_numpy((img.numpy() > 0.0).astype(np.float32)) for img in self.images
+                ]
+
+            def __len__(self) -> int:
+                return len(self.images)
+
+            def __getitem__(self, idx: int) -> dict[str, torch.Tensor]:
+                return {"image": self.images[idx], "label": self.labels[idx]}
+
         cfg = minimal_config
-        cfg.data.train.image = synthetic_data["image"]
-        cfg.data.train.label = synthetic_data["label"]
-        cfg.data.val.image = synthetic_data["image"]  # Use same for val
-        cfg.data.val.label = synthetic_data["label"]
-        cfg.data.dataloader.patch_size = [8, 8, 8]
+        cfg.data.dataloader.patch_size = [16, 16, 16]
         cfg.data.dataloader.batch_size = 1
         cfg.system.num_workers = 0
-
-        cfg.optimization.max_epochs = 1  # Just 1 epoch
+        cfg.optimization.max_epochs = 1
+        cfg.optimization.max_steps = 2
+        cfg.optimization.num_sanity_val_steps = 0
+        cfg.monitor.checkpoint.save_top_k = 0
+        cfg.monitor.checkpoint.save_last = False
         cfg.save_path = str(temp_dir)
+        cfg.inference.window.window_size = [16, 16, 16]
+        cfg.inference.window.overlap = 0.0
+        cfg.inference.test_time_augmentation.enabled = False
+        cfg.decoding.enabled = True
+        cfg.decoding.steps = [{"name": "select_channels", "kwargs": {"channels": [0]}}]
+        cfg.decoding.postprocessing.enabled = True
+        cfg.decoding.postprocessing.binary = {"enabled": True}
+        cfg.evaluation.enabled = True
+        cfg.evaluation.metrics = ["dice"]
 
-        # Create module
+        train_loader = DataLoader(_SyntheticPatchDataset(count=2, seed=11), batch_size=1)
+        val_loader = DataLoader(_SyntheticPatchDataset(count=1, seed=19), batch_size=1)
+
         module = ConnectomicsModule(cfg)
+        initial_weights = [p.detach().clone() for p in module.parameters() if p.requires_grad]
 
-        # Create trainer
         trainer = create_trainer(cfg, run_dir=temp_dir)
+        trainer.fit(module, train_dataloaders=train_loader, val_dataloaders=val_loader)
 
-        # Note: Cannot actually run trainer.fit() without a proper DataModule
-        # This would require creating full dataset infrastructure
-        # For now, we verify the setup is correct
-        assert trainer is not None
-        assert trainer.max_epochs == 1
-        assert module is not None
+        assert trainer.global_step == 2
+        assert any(
+            not torch.equal(before, after.detach())
+            for before, after in zip(
+                initial_weights, [p for p in module.parameters() if p.requires_grad]
+            )
+        ), "Expected optimizer steps to update model weights during trainer.fit()"
+
+        # Canonical infer -> decode -> evaluate stages on synthetic test volume
+        sample = next(iter(val_loader))
+        pred_path = temp_dir / "e2e_pred.h5"
+        manager = InferenceManager(cfg=cfg, model=module.model.eval(), forward_fn=module.forward)
+        with torch.no_grad():
+            preds = run_prediction_inference(
+                manager,
+                sample["image"],
+                output_path=pred_path,
+            )
+        assert pred_path.exists()
+        assert tuple(preds.shape) == (1, 1, 16, 16, 16)
+
+        probs = torch.sigmoid(preds).detach().cpu().numpy()
+        decode_result = run_decoding_stage(cfg, probs)
+        assert decode_result.postprocessed.shape[-3:] == (16, 16, 16)
+
+        captured: dict = {}
+        eval_ctx = EvaluationContext(
+            cfg=cfg,
+            evaluation_cfg=cfg.evaluation,
+            inference_cfg=cfg.inference,
+            output_path=str(temp_dir),
+            metrics_sink=captured.update,
+        )
+        eval_result = run_evaluation_stage(
+            eval_ctx,
+            decode_result.postprocessed,
+            sample["label"],
+            filenames=["synthetic_vol_0"],
+            batch_idx=0,
+        )
+        assert eval_result.computed is True
+        dice = [v for k, v in captured.items() if "dice" in k.lower()]
+        assert dice and all(np.isfinite(v) for v in dice), captured
 
     def test_optimizer_configuration(self, minimal_config, temp_dir):
         """Test optimizer is configured correctly."""

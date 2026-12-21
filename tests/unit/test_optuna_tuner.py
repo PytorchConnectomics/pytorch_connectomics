@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import logging
+import multiprocessing as mp
+import os
 from pathlib import Path
 
 import numpy as np
@@ -8,12 +10,15 @@ import pytest
 from omegaconf import OmegaConf
 
 from connectomics.config import Config
+from connectomics.config.schema.decoding import TuningParameterConfig
 from connectomics.config.schema.stages import TuneConfig
-from connectomics.decoding.tuning.optuna_tuner import (
-    OptunaDecodingTuner,
-    TrialEvaluationTimeoutError,
+from connectomics.decoding.tuning.optuna_tuner import OptunaDecodingTuner
+from connectomics.decoding.tuning.trial_eval import (
     _evaluate_batch_trial_payload,
     _evaluate_standard_trial_payload,
+)
+from connectomics.decoding.tuning.worker_ipc import (
+    TrialEvaluationTimeoutError,
     _get_trial_process_context,
     _run_trial_payload_with_timeout,
 )
@@ -684,7 +689,7 @@ def test_spawned_trial_payload_resolves_decoder_by_registry_name(monkeypatch):
         "nerl_context": None,
     }
     monkeypatch.setattr(
-        "connectomics.decoding.tuning.optuna_tuner._get_trial_process_context",
+        "connectomics.decoding.tuning.worker_ipc._get_trial_process_context",
         lambda: mp.get_context("spawn"),
     )
 
@@ -693,11 +698,43 @@ def test_spawned_trial_payload_resolves_decoder_by_registry_name(monkeypatch):
     assert np.isfinite(result["avg_metric"])
 
 
+def test_trial_result_larger_than_pipe_buffer_is_not_a_timeout(monkeypatch):
+    # The child blocks in send() until the parent reads, so the parent must read
+    # before it joins.
+    monkeypatch.setattr(
+        "connectomics.decoding.tuning.worker_ipc._get_trial_process_context",
+        lambda: mp.get_context("fork"),
+    )
+    monkeypatch.setattr(
+        "connectomics.decoding.tuning.worker_ipc._execute_trial_payload",
+        lambda _kind, _payload: {"blob": "x" * 2_000_000},
+    )
+
+    result = _run_trial_payload_with_timeout("standard", {}, timeout_sec=10)
+
+    assert len(result["blob"]) == 2_000_000
+
+
+def test_trial_worker_that_dies_without_result_is_reported(monkeypatch):
+    monkeypatch.setattr(
+        "connectomics.decoding.tuning.worker_ipc._get_trial_process_context",
+        lambda: mp.get_context("fork"),
+    )
+    monkeypatch.setattr(
+        "connectomics.decoding.tuning.worker_ipc._execute_trial_payload",
+        lambda _kind, _payload: os._exit(3),
+    )
+
+    with pytest.raises(RuntimeError, match="without returning a result"):
+        _run_trial_payload_with_timeout("standard", {}, timeout_sec=10)
+
+
 def test_objective_returns_bad_value_when_standard_trial_times_out(monkeypatch):
     pytest.importorskip("optuna")
     cfg = Config()
     cfg.tune = TuneConfig()
     cfg.tune.trial_timeout = 12
+    assert cfg.tune is not None
     cfg.tune.parameter_space.decoding.function_name = "decode_instance_binary_contour_distance"
 
     tuner = OptunaDecodingTuner(
@@ -732,11 +769,7 @@ def test_objective_returns_bad_value_when_waterz_batch_trial_times_out(monkeypat
         "aff_threshold": [0.001, 0.999],
     }
     cfg.tune.parameter_space.decoding.parameters = {
-        "thresholds": {
-            "type": "float",
-            "range": [0.1, 0.2],
-            "step": 0.1,
-        }
+        "thresholds": TuningParameterConfig(type="float", range=[0.1, 0.2], step=0.1)
     }
 
     tuner = OptunaDecodingTuner(
@@ -773,11 +806,7 @@ def test_save_results_persists_best_waterz_batch_threshold(tmp_path):
         "aff_threshold": [0.1, 1.0],
     }
     cfg.tune.parameter_space.decoding.parameters = {
-        "thresholds": {
-            "type": "float",
-            "range": [0.1, 0.9],
-            "step": 0.1,
-        }
+        "thresholds": TuningParameterConfig(type="float", range=[0.1, 0.9], step=0.1)
     }
 
     tuner = OptunaDecodingTuner(
@@ -819,16 +848,14 @@ def test_get_trial_process_context_prefers_spawn_after_cuda_init(monkeypatch):
         raise ValueError(f"unsupported: {method}")
 
     monkeypatch.setattr(
-        "connectomics.decoding.tuning.optuna_tuner.torch.cuda.is_available",
+        "torch.cuda.is_available",
         lambda: True,
     )
     monkeypatch.setattr(
-        "connectomics.decoding.tuning.optuna_tuner.torch.cuda.is_initialized",
+        "torch.cuda.is_initialized",
         lambda: True,
     )
-    monkeypatch.setattr(
-        "connectomics.decoding.tuning.optuna_tuner.mp.get_context", _fake_get_context
-    )
+    monkeypatch.setattr("connectomics.decoding.tuning.worker_ipc.mp.get_context", _fake_get_context)
 
     ctx = _get_trial_process_context()
 
@@ -849,20 +876,15 @@ def test_get_trial_process_context_prefers_fork_without_cuda_init(monkeypatch):
         raise ValueError(f"unsupported: {method}")
 
     monkeypatch.setattr(
-        "connectomics.decoding.tuning.optuna_tuner.torch.cuda.is_available",
+        "torch.cuda.is_available",
         lambda: False,
     )
     monkeypatch.setattr(
-        "connectomics.decoding.tuning.optuna_tuner.torch.cuda.is_initialized",
+        "torch.cuda.is_initialized",
         lambda: False,
     )
-    monkeypatch.setattr(
-        "connectomics.decoding.tuning.optuna_tuner.is_mps_available",
-        lambda: False,
-    )
-    monkeypatch.setattr(
-        "connectomics.decoding.tuning.optuna_tuner.mp.get_context", _fake_get_context
-    )
+    monkeypatch.setattr("torch.backends.mps.is_available", lambda: False)
+    monkeypatch.setattr("connectomics.decoding.tuning.worker_ipc.mp.get_context", _fake_get_context)
 
     ctx = _get_trial_process_context()
 
@@ -883,18 +905,219 @@ def test_get_trial_process_context_prefers_spawn_with_mps(monkeypatch):
         raise ValueError(f"unsupported: {method}")
 
     monkeypatch.setattr(
-        "connectomics.decoding.tuning.optuna_tuner.torch.cuda.is_available",
+        "torch.cuda.is_available",
         lambda: False,
     )
-    monkeypatch.setattr(
-        "connectomics.decoding.tuning.optuna_tuner.is_mps_available",
-        lambda: True,
-    )
-    monkeypatch.setattr(
-        "connectomics.decoding.tuning.optuna_tuner.mp.get_context", _fake_get_context
-    )
+    monkeypatch.setattr("torch.backends.mps.is_available", lambda: True)
+    monkeypatch.setattr("connectomics.decoding.tuning.worker_ipc.mp.get_context", _fake_get_context)
 
     ctx = _get_trial_process_context()
 
     assert isinstance(ctx, _DummyContext)
     assert observed == ["spawn"]
+
+
+def _load_tune_config(tmp_path, tune_yaml: str) -> Config:
+    """Load a tune section through ``load_config``, the path a user's YAML takes."""
+    from connectomics.config import load_config
+
+    config_yaml = tmp_path / "tune.yaml"
+    body = "\n".join(f"  {line}" for line in tune_yaml.strip().splitlines())
+    config_yaml.write_text("tune:\n" + body + "\n")
+    cfg = load_config(config_yaml)
+    assert cfg.tune is not None
+    cfg.tune.parameter_space.decoding.function_name = "decode_instance_binary_contour_distance"
+    return cfg
+
+
+def _make_tuner(cfg: Config) -> OptunaDecodingTuner:
+    return OptunaDecodingTuner(
+        cfg=cfg,
+        predictions=np.zeros((3, 4, 4, 4), dtype=np.float32),
+        ground_truth=np.zeros((4, 4, 4), dtype=np.uint16),
+    )
+
+
+class _RecordingStudy:
+    best_value = 0.1
+
+    def __init__(self):
+        self.optimize_kwargs = None
+
+    def get_trials(self, **_kwargs):
+        return []
+
+    def enqueue_trial(self, _params):
+        pass
+
+    def optimize(self, _objective, **kwargs):
+        self.optimize_kwargs = kwargs
+
+
+def test_pruner_enabled_in_yaml_creates_the_configured_pruner(tmp_path):
+    optuna = pytest.importorskip("optuna")
+    cfg = _load_tune_config(
+        tmp_path,
+        """
+pruner:
+  enabled: true
+  name: Median
+  kwargs:
+    n_startup_trials: 3
+""",
+    )
+    pruner = _make_tuner(cfg)._create_pruner()
+
+    assert isinstance(pruner, optuna.pruners.MedianPruner)
+    assert pruner._n_startup_trials == 3
+
+
+def test_pruner_defaults_to_none(tmp_path):
+    pytest.importorskip("optuna")
+    cfg = _load_tune_config(tmp_path, "n_trials: 1")
+
+    assert _make_tuner(cfg)._create_pruner() is None
+
+
+@pytest.mark.parametrize("verbose", [True, False])
+def test_logging_verbose_in_yaml_controls_per_trial_log(monkeypatch, tmp_path, verbose):
+    pytest.importorskip("optuna")
+    from connectomics.decoding.tuning import optuna_tuner
+
+    cfg = _load_tune_config(tmp_path, f"logging:\n  verbose: {str(verbose).lower()}")
+    tuner = _make_tuner(cfg)
+    monkeypatch.setattr(
+        tuner,
+        "_execute_evaluation",
+        lambda _kind, _payload: {
+            "avg_metric": 0.2,
+            "avg_precision": 0.9,
+            "avg_recall": 0.8,
+            "per_vol_are": [0.2],
+            "per_vol_precision": [0.9],
+            "per_vol_recall": [0.8],
+        },
+    )
+    messages = []
+    monkeypatch.setattr(optuna_tuner.logger, "info", lambda msg, *_args: messages.append(msg))
+
+    assert tuner._objective(_DummyTrial()) == 0.2
+    assert any(msg.startswith("Trial") for msg in messages) is verbose
+
+
+@pytest.mark.parametrize("show_progress_bar", [True, False])
+def test_logging_show_progress_bar_in_yaml_reaches_study(monkeypatch, tmp_path, show_progress_bar):
+    pytest.importorskip("optuna")
+    cfg = _load_tune_config(
+        tmp_path, f"logging:\n  show_progress_bar: {str(show_progress_bar).lower()}"
+    )
+    tuner = _make_tuner(cfg)
+    tuner.best_params_path = tmp_path / "best_params.yaml"
+    study = _RecordingStudy()
+    monkeypatch.setattr("optuna.create_study", lambda **_kwargs: study)
+    monkeypatch.setattr(tuner, "_print_results", lambda _study: None)
+    monkeypatch.setattr(tuner, "_save_results", lambda _study: None)
+
+    tuner.optimize()
+
+    assert study.optimize_kwargs["show_progress_bar"] is show_progress_bar
+
+
+def test_optimize_without_output_location_fails_before_running_trials(monkeypatch, tmp_path):
+    pytest.importorskip("optuna")
+    cfg = _load_tune_config(tmp_path, "n_trials: 1")
+    tuner = _make_tuner(cfg)
+    assert cfg.tune.save_path is None and tuner.best_params_path is None
+
+    def _no_study(**_kwargs):
+        raise AssertionError("study must not start without a place to save its result")
+
+    monkeypatch.setattr("optuna.create_study", _no_study)
+
+    with pytest.raises(ValueError, match="tune.save_path"):
+        tuner.optimize()
+
+
+def test_save_results_uses_runner_best_params_path_without_save_path(tmp_path):
+    pytest.importorskip("optuna")
+    cfg = _load_tune_config(tmp_path, "save_study: false")
+    tuner = _make_tuner(cfg)
+    tuner.best_params_path = tmp_path / "nested" / "best.yaml"
+
+    class _BestTrial:
+        number = 0
+        user_attrs = {}
+
+    class _Study:
+        best_trial = _BestTrial()
+        best_value = 0.05
+        best_params = {}
+
+    tuner._save_results(_Study())
+
+    assert OmegaConf.load(tuner.best_params_path).best_value == 0.05
+
+
+def test_parameter_spec_fields_drive_sampling_and_reconstruction(tmp_path):
+    pytest.importorskip("optuna")
+    cfg = _load_tune_config(
+        tmp_path,
+        """
+parameter_space:
+  decoding:
+    defaults:
+      cli_args:
+        ws_high_threshold: 0.8
+      binary_threshold: [0.9, 0.85]
+      min_instance_size: 30
+    parameters:
+      ws_high_threshold:
+        range: [0.5, 0.9]
+        step: 0.1
+        nest_under: cli_args
+      binary_threshold_seed:
+        range: [0.7, 0.99]
+        param_group: binary_threshold
+        tuple_index: 0
+      binary_threshold_fg:
+        range: [0.5, 0.95]
+        param_group: binary_threshold
+        tuple_index: 1
+      min_instance_size:
+        type: int
+        range: [10, 200]
+        step: 10
+""",
+    )
+    tuner = _make_tuner(cfg)
+
+    class _Trial:
+        def __init__(self):
+            self.calls = {}
+
+        def suggest_float(self, name, low, high, *, step, log):
+            self.calls[name] = ("float", low, high, step, log)
+            return low
+
+        def suggest_int(self, name, low, high, *, step, log):
+            self.calls[name] = ("int", low, high, step, log)
+            return low
+
+    trial = _Trial()
+    sampled = tuner._sample_parameters(trial)
+
+    assert trial.calls["ws_high_threshold"] == ("float", 0.5, 0.9, 0.1, False)
+    assert trial.calls["binary_threshold_seed"] == ("float", 0.7, 0.99, None, False)
+    assert trial.calls["min_instance_size"] == ("int", 10, 200, 10, False)
+    assert isinstance(trial.calls["min_instance_size"][3], int)
+    assert tuner._build_default_trial_params() == {
+        "ws_high_threshold": 0.8,
+        "binary_threshold_seed": 0.9,
+        "binary_threshold_fg": 0.85,
+        "min_instance_size": 30,
+    }
+    assert tuner._reconstruct_decoding_params(sampled) == {
+        "cli_args": {"ws_high_threshold": 0.5},
+        "binary_threshold": (0.7, 0.5),
+        "min_instance_size": 10,
+    }

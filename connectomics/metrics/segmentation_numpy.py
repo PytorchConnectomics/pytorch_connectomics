@@ -1,17 +1,19 @@
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
 import numpy as np
-import scipy.sparse as sparse
-from pytc_bench.metrics.rand import adapted_rand
-from scipy.optimize import linear_sum_assignment
-from skimage.segmentation import relabel_sequential
 
 from connectomics.utils.label_overlap import compute_label_overlap
+
+if TYPE_CHECKING:
+    from pytc_bench.metrics.rand import adapted_rand as adapted_rand
 
 matching_criteria = {}
 
 __all__ = [
     "adapted_rand",
+    "adapted_rand_and_voi",
     "voi",
     "instance_matching",
     "instance_matching_simple",
@@ -26,8 +28,9 @@ def adapted_rand_oracle(seg, gt, gt_ids=None):
     predicting that segment (``pred[gt == g_id] = unique_id``) while
     keeping everything else unchanged.
 
-    Builds the contingency table once, then for each GT segment updates
-    only the affected row — O(nnz_in_row) per GT instead of O(volume).
+    Builds the (gt, seg) voxel-count table once (slab-wise, see ``_gt_seg_counts``),
+    then for each GT segment updates only the affected row — O(nnz_in_row) per GT
+    instead of O(volume). Squares are taken in float64, as in ``adapted_rand``.
 
     Parameters
     ----------
@@ -44,29 +47,28 @@ def adapted_rand_oracle(seg, gt, gt_ids=None):
         Sorted by delta_are descending (most impactful first).
         ``delta_are = are_baseline - are_oracle`` (positive = improvement).
     """
-    segA = np.ravel(gt)
-    segB = np.ravel(seg)
-    n = segA.size
+    gt_labels, seg_labels, counts, n = _gt_seg_counts(seg, gt)
 
-    n_labels_A = int(np.amax(segA)) + 1
-    n_labels_B = int(np.amax(segB)) + 1
+    # Baseline quantities (exclude GT background). One row per GT segment: a_i is its
+    # size and c its overlap with pred background; its overlaps with pred segments are
+    # b_counts[row_start[i]:row_start[i + 1]], in pred columns b_cols, ordered by pred ID.
+    foreground = gt_labels != 0
+    gt_labels, seg_labels = gt_labels[foreground], seg_labels[foreground]
+    counts = counts[foreground].astype(np.float64)
+    labeled = seg_labels != 0
+    unique_gt, row = np.unique(gt_labels, return_inverse=True)
 
-    # Build contingency table: p_ij[gt_label, pred_label] = count
-    ones_data = np.ones(n, int)
-    p_ij = sparse.csr_matrix((ones_data, (segA, segB)), shape=(n_labels_A, n_labels_B))
-
-    # Baseline quantities (exclude GT background row 0)
-    a = p_ij[1:n_labels_A, :]  # all pred cols including bg
-    b = p_ij[1:n_labels_A, 1:n_labels_B]  # exclude pred bg col
-    c = np.asarray(p_ij[1:n_labels_A, 0].todense()).ravel()  # pred bg col
-
-    a_i = np.asarray(a.sum(1)).ravel()  # GT row sums
-    b_i = np.asarray(b.sum(0)).ravel()  # pred col sums (excl bg)
+    a_i = np.bincount(row, weights=counts, minlength=len(unique_gt))  # GT row sums
+    c = np.bincount(row[~labeled], weights=counts[~labeled], minlength=len(unique_gt))
+    b_cols = np.unique(seg_labels[labeled], return_inverse=True)[1]
+    b_counts = counts[labeled]
+    b_i = np.bincount(b_cols, weights=b_counts)  # pred col sums (excl bg)
+    row_start = np.searchsorted(row[labeled], np.arange(len(unique_gt) + 1))
 
     sum_c = np.sum(c)
     sumA = np.sum(a_i * a_i)
     sumB = np.sum(b_i * b_i) + sum_c / n
-    sumAB = np.sum(b.multiply(b)) + sum_c / n
+    sumAB = np.sum(b_counts * b_counts) + sum_c / n
 
     prec_base = sumAB / sumB if sumB > 0 else 0
     rec_base = sumAB / sumA if sumA > 0 else 0
@@ -75,35 +77,31 @@ def adapted_rand_oracle(seg, gt, gt_ids=None):
     )
     are_base = 1.0 - f_base
 
+    row_of = {g_id: row_idx for row_idx, g_id in enumerate(unique_gt.tolist())}
     if gt_ids is None:
-        gt_ids = np.arange(1, n_labels_A)
+        gt_ids = unique_gt
     else:
         gt_ids = np.asarray(gt_ids)
-
-    # New pred label ID (beyond any existing)
 
     results = []
     for g_id in gt_ids:
         g_id = int(g_id)
-        if g_id < 1 or g_id >= n_labels_A:
+        row_idx = row_of.get(g_id)  # background and absent IDs have no row
+        if row_idx is None:
             continue
-        row_idx = g_id - 1  # index into a/b/c (which start from GT label 1)
 
         # Current row entries in b (pred labels excl bg)
-        row = b.getrow(row_idx)
-        row_data = row.data.copy()  # nonzero values
-        row_cols = row.indices.copy()  # column indices
+        row_entries = slice(row_start[row_idx], row_start[row_idx + 1])
+        row_data = b_counts[row_entries].tolist()  # nonzero values
 
-        g_size = int(a_i[row_idx])  # total voxels in this GT segment
-        if g_size == 0:
-            continue
+        g_size = a_i[row_idx]  # total voxels in this GT segment
 
         # Old contributions from this row to sumAB and sumB
-        old_pij_sq = np.sum(row_data * row_data)
+        old_pij_sq = np.sum(b_counts[row_entries] * b_counts[row_entries])
         old_c_val = c[row_idx]
 
         # Old b_i contributions for affected pred columns
-        old_bi_affected = b_i[row_cols].copy()
+        old_bi_affected = b_i[b_cols[row_entries]].tolist()
 
         # --- After oracle fix: row becomes [0, ..., 0, g_size] at new column ---
         # sumA is unchanged (row sum = g_size, same as before)
@@ -119,11 +117,9 @@ def adapted_rand_oracle(seg, gt, gt_ids=None):
         #   remove old_c contribution, add 0 (oracle has no bg)
         new_sumB = sumB - old_c_val / n
         # Update affected columns
-        for j in range(len(row_cols)):
-            val = row_data[j]
-            old_sq = old_bi_affected[j] ** 2
-            new_bi = old_bi_affected[j] - val
-            new_sumB = new_sumB - old_sq + new_bi * new_bi
+        for val, old_bi in zip(row_data, old_bi_affected):
+            new_bi = old_bi - val
+            new_sumB = new_sumB - old_bi * old_bi + new_bi * new_bi
         # Add new column
         new_sumB = new_sumB + g_size * g_size
 
@@ -137,6 +133,152 @@ def adapted_rand_oracle(seg, gt, gt_ids=None):
 
     results.sort(key=lambda x: -x[2])
     return results, are_base
+
+
+def __getattr__(name: str):
+    if name == "adapted_rand":
+        from pytc_bench.metrics.rand import adapted_rand as _adapted_rand
+
+        globals()["adapted_rand"] = _adapted_rand
+        return _adapted_rand
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+# Voxels compared at once, and run records held before they are summed. Together they
+# bound the scratch memory of _gt_seg_counts whatever the volume size.
+_COUNT_PIECE_VOXELS = 1 << 21
+_COUNT_PENDING_PAIRS = 1 << 21
+
+
+def _label_slab(labels):
+    """One axis-0 slab as a flat array; a non-integer dtype is truncated to int64."""
+    labels = np.asarray(labels)
+    if not np.issubdtype(labels.dtype, np.integer):
+        labels = labels.astype(np.int64)
+    return labels.reshape(-1)
+
+
+def _sum_label_pairs(gt_ids, seg_ids, counts):
+    """Sum ``counts`` over equal (gt, seg) pairs; the result is sorted by (gt, seg)."""
+    unique_gt, gt_index = np.unique(gt_ids, return_inverse=True)
+    unique_seg, seg_index = np.unique(seg_ids, return_inverse=True)
+    key = gt_index.astype(np.int64) * len(unique_seg) + seg_index
+    order = np.argsort(key)
+    key = key[order]
+    first = np.flatnonzero(np.concatenate(([True], key[1:] != key[:-1])))
+    key = key[first]
+    return (
+        unique_gt[key // len(unique_seg)],
+        unique_seg[key % len(unique_seg)],
+        np.add.reduceat(counts[order], first),
+    )
+
+
+def _gt_seg_counts(seg, gt):
+    """Voxel counts per (gt label, seg label) pair, and the voxel count.
+
+    Returns ``(gt_ids, seg_ids, counts, n)``: one entry per label pair that occurs, in
+    the label dtype of each input, with int64 ``counts`` summing to ``n``. The volumes
+    are read in slabs along axis 0 and each slab is reduced to runs of equal label
+    pairs, so no per-voxel array of the whole volume is made and large or sparse label
+    IDs cost nothing.
+    """
+    if seg.shape != gt.shape:
+        raise ValueError(
+            f"seg and gt must have the same shape. Got seg.shape={seg.shape}, gt.shape={gt.shape}"
+        )
+    if gt.ndim == 0:
+        seg, gt = seg.reshape(1), gt.reshape(1)
+    n = int(np.prod(gt.shape, dtype=np.int64))
+    if n == 0:
+        raise ValueError("seg and gt must not be empty.")
+
+    piece = _COUNT_PIECE_VOXELS
+    slab_depth = max(1, piece // (n // gt.shape[0]))
+    pending = []
+    n_pending = 0
+    pending_limit = _COUNT_PENDING_PAIRS
+    for z in range(0, gt.shape[0], slab_depth):
+        # segA is truth, segB is query
+        slab_A = _label_slab(gt[z : z + slab_depth])
+        slab_B = _label_slab(seg[z : z + slab_depth])
+        for i in range(0, slab_A.size, piece):
+            segA = slab_A[i : i + piece]
+            segB = slab_B[i : i + piece]
+            change = segA[1:] != segA[:-1]
+            change |= segB[1:] != segB[:-1]
+            starts = np.concatenate(([0], np.flatnonzero(change) + 1))
+            pending.append((segA[starts], segB[starts], np.diff(starts, append=segA.size)))
+            n_pending += starts.size
+        if n_pending > pending_limit:
+            pending = [_sum_label_pairs(*map(np.concatenate, zip(*pending)))]
+            n_pending = pending[0][0].size
+            pending_limit = max(pending_limit, 2 * n_pending)
+
+    gt_ids, seg_ids, counts = _sum_label_pairs(*map(np.concatenate, zip(*pending)))
+    if gt_ids.min() < 0 or seg_ids.min() < 0:
+        raise ValueError("seg and gt labels must be non-negative.")
+    return gt_ids, seg_ids, counts, n
+
+
+def _adapted_rand_from_counts(gt_ids, seg_ids, counts, n):
+    """Adapted Rand error, precision and recall from the (gt, seg) voxel-count table.
+
+    Ground-truth label 0 is excluded. Voxels of the remaining ground truth that fall on
+    seg label 0 count in the ground-truth sizes and add ``sum / n`` to both the seg and
+    the overlap term. Squares are taken in float64: an int64 count above 3.04e9 wraps.
+    """
+    foreground = gt_ids != 0
+    gt_ids, seg_ids = gt_ids[foreground], seg_ids[foreground]
+    counts = counts[foreground].astype(np.float64)
+    labeled = seg_ids != 0
+
+    a_i = np.bincount(np.unique(gt_ids, return_inverse=True)[1], weights=counts)
+    b_i = np.bincount(np.unique(seg_ids[labeled], return_inverse=True)[1], weights=counts[labeled])
+    c = np.sum(counts[~labeled]) / n
+
+    sumA = np.sum(a_i * a_i)
+    sumB = np.sum(b_i * b_i) + c
+    sumAB = np.sum(counts[labeled] * counts[labeled]) + c
+
+    precision = sumAB / sumB
+    recall = sumAB / sumA
+
+    fScore = 2.0 * precision * recall / (precision + recall)
+    are = 1.0 - fScore
+    return are, precision, recall
+
+
+def _voi_from_counts(gt_ids, seg_ids, counts, ignore_seg, ignore_gt):
+    """VOI ``(split, merge)`` from the (gt, seg) voxel-count table."""
+    # Counts already contain just the nonzero cells. For each cell n_ij,
+    # H(X|Y) contributes n_ij/N * log2(n_j/n_ij), and vice versa.
+    keep = ~(np.isin(seg_ids, ignore_seg) | np.isin(gt_ids, ignore_gt))
+    mass = counts[keep].astype(np.float64)
+    if not mass.size:
+        return 0.0, 0.0
+    total = mass.sum()
+
+    def conditional_entropy(labels):
+        _, index = np.unique(labels[keep], return_inverse=True)
+        marginal = np.bincount(index, weights=mass)
+        return np.sum(mass * np.log2(marginal[index] / mass)) / total
+
+    return conditional_entropy(gt_ids), conditional_entropy(seg_ids)
+
+
+def adapted_rand_and_voi(seg, gt):
+    """Adapted Rand and VOI from one label-overlap table.
+
+    Building the table is the cost of both metrics on a large volume, so compute it once
+    when both are wanted. Returns ``(are, precision, recall, voi_split, voi_merge)``,
+    equal to ``adapted_rand(seg, gt, all_stats=True)`` and ``voi(seg, gt)``.
+    """
+    gt_ids, seg_ids, counts, n = _gt_seg_counts(seg, gt)
+    are, precision, recall = _adapted_rand_from_counts(gt_ids, seg_ids, counts, n)
+    # voi() ignores ground-truth background only.
+    split, merge = _voi_from_counts(gt_ids, seg_ids, counts, [], [0])
+    return are, precision, recall, split, merge
 
 
 # Evaluation code courtesy of Juan Nunez-Iglesias, taken from
@@ -179,8 +321,8 @@ def voi(reconstruction, groundtruth, ignore_reconstruction=None, ignore_groundtr
         ignore_reconstruction = []
     if ignore_groundtruth is None:
         ignore_groundtruth = [0]
-    hyxg, hxgy = split_vi(reconstruction, groundtruth, ignore_reconstruction, ignore_groundtruth)
-    return (hxgy, hyxg)
+    gt_ids, seg_ids, counts, _ = _gt_seg_counts(reconstruction, groundtruth)
+    return _voi_from_counts(gt_ids, seg_ids, counts, ignore_reconstruction, ignore_groundtruth)
 
 
 def split_vi(x, y=None, ignore_x=None, ignore_y=None):
@@ -308,6 +450,8 @@ def contingency_table(seg, gt, ignore_seg=None, ignore_gt=None, norm=True):
         labeled `i` in `seg` and `j` in `gt`. (Or the proportion of such voxels
         if `norm=True`.)
     """
+    import scipy.sparse as sparse
+
     if ignore_seg is None:
         ignore_seg = [0]
     if ignore_gt is None:
@@ -342,6 +486,8 @@ def divide_columns(matrix, row, in_place=False):
     out : same type as `matrix`
         The result of the row-wise division.
     """
+    import scipy.sparse as sparse
+
     if in_place:
         out = matrix
     else:
@@ -381,6 +527,8 @@ def divide_rows(matrix, column, in_place=False):
     out : same type as `matrix`
         The result of the row-wise division.
     """
+    import scipy.sparse as sparse
+
     if in_place:
         out = matrix
     else:
@@ -420,6 +568,8 @@ def xlogx(x, out=None, in_place=False):
     y : same type as x
         Result of x * log_2(x).
     """
+    import scipy.sparse as sparse
+
     if in_place:
         y = x
     elif out is None:
@@ -525,6 +675,40 @@ def intersection_over_pred(overlap):
 matching_criteria["iop"] = intersection_over_pred
 
 
+def _matching_scores(y_true, y_pred, criterion):
+    """Matching scores of the object pairs that overlap, from the voxel-count table.
+
+    Returns ``(true_ids, pred_ids, rows, cols, scores)``: the sorted non-zero labels of
+    each input and, per overlapping (true, pred) object pair in (row, col) order, its
+    indices into them and its float32 score. Every other pair scores 0. These are the
+    non-zero entries of ``matching_criteria[criterion](overlap)[1:, 1:]`` on the
+    sequentially relabeled volumes, without relabeling or a dense table.
+    """
+    gt_ids, seg_ids, counts, _ = _gt_seg_counts(y_pred, y_true)
+    counts = counts.astype(np.float64)
+    true_ids, rows = np.unique(gt_ids, return_inverse=True)
+    pred_ids, cols = np.unique(seg_ids, return_inverse=True)
+    n_pixels_true = np.bincount(rows, weights=counts)[rows]
+    n_pixels_pred = np.bincount(cols, weights=counts)[cols]
+    denominator = {
+        "iou": n_pixels_pred + n_pixels_true - counts,
+        "iot": n_pixels_true,
+        "iop": n_pixels_pred,
+    }[criterion]
+    scores = _safe_divide(counts, denominator)
+
+    # ignoring background
+    foreground = (gt_ids != 0) & (seg_ids != 0)
+    true_bg, pred_bg = int(true_ids[0] == 0), int(pred_ids[0] == 0)
+    return (
+        true_ids[true_bg:],
+        pred_ids[pred_bg:],
+        rows[foreground] - true_bg,
+        cols[foreground] - pred_bg,
+        scores[foreground],
+    )
+
+
 def precision(tp, fp, fn):
     return tp / (tp + fp) if tp > 0 else 0
 
@@ -593,6 +777,8 @@ def instance_matching(y_true, y_pred, thresh=0.5, criterion="iou", report_matche
              mean_true_score=0.0, mean_matched_score=0.0, panoptic_quality=0.0)
 
     """
+    from scipy.optimize import linear_sum_assignment
+
     _check_label_array(y_true, "y_true")
     _check_label_array(y_pred, "y_pred")
     y_true.shape == y_pred.shape or _raise(
@@ -605,40 +791,43 @@ def instance_matching(y_true, y_pred, thresh=0.5, criterion="iou", report_matche
         thresh = 0
     thresh = float(thresh) if np.isscalar(thresh) else map(float, thresh)
 
-    y_true, _, map_rev_true = relabel_sequential(y_true)
-    y_pred, _, map_rev_pred = relabel_sequential(y_pred)
-
-    map_rev_true = np.array(map_rev_true)
-    map_rev_pred = np.array(map_rev_pred)
-
-    overlap = label_overlap(y_true, y_pred, check=False)
-    scores = matching_criteria[criterion](overlap)
-    if not (0 <= np.min(scores) <= np.max(scores) <= 1):
-        raise ValueError(
-            f"Scores must be in [0, 1], got range [{np.min(scores)}, {np.max(scores)}]"
-        )
-
-    # ignoring background
-    scores = scores[1:, 1:]
-    n_true, n_pred = scores.shape
+    true_ids, pred_ids, rows, cols, pair_scores = _matching_scores(y_true, y_pred, criterion)
+    n_true, n_pred = len(true_ids), len(pred_ids)
     n_matched = min(n_true, n_pred)
 
     def _single(thr):
-        not_trivial = n_matched > 0 and np.any(scores >= thr)
-        if not_trivial:
+        ok = pair_scores >= thr
+        # whether a pair without overlap (score 0) passes the threshold too
+        zero_ok = bool((np.zeros(1, np.float32) >= thr)[0])
+        not_trivial = n_matched > 0 and (zero_ok or bool(ok.any()))
+        ok_rows, ok_cols = rows[ok], cols[ok]
+        if (
+            not (report_matches or zero_ok)
+            and np.unique(ok_rows).size == ok_rows.size
+            and np.unique(ok_cols).size == ok_cols.size
+        ):
+            # No object is in two passing pairs, so the passing pairs are the matched
+            # pairs of every optimal matching below: one pair less costs 1, more than
+            # the scores can win back. No (n_true, n_pred) table is needed.
+            # Match the dense assignment branch, including NumPy scalar types.
+            tp = np.count_nonzero(ok) if not_trivial else 0
+            # the score sum over all matched objects (tp)
+            sum_matched_score = np.sum(pair_scores[ok]) if tp else 0.0
+        elif not_trivial:
+            scores = np.zeros((n_true, n_pred), np.float32)
+            scores[rows, cols] = pair_scores
             # compute optimal matching with scores as tie-breaker
             costs = -(scores >= thr).astype(float) - scores / (2 * n_matched)
             true_ind, pred_ind = linear_sum_assignment(costs)
             assert n_matched == len(true_ind) == len(pred_ind)
             match_ok = scores[true_ind, pred_ind] >= thr
             tp = np.count_nonzero(match_ok)
+            sum_matched_score = np.sum(scores[true_ind, pred_ind][match_ok])
         else:
             tp = 0
+            sum_matched_score = 0.0
         fp = n_pred - tp
         fn = n_true - tp
-
-        # the score sum over all matched objects (tp)
-        sum_matched_score = np.sum(scores[true_ind, pred_ind][match_ok]) if not_trivial else 0.0
 
         # the score average over all matched objects (tp)
         mean_matched_score = _safe_divide(sum_matched_score, tp)
@@ -667,13 +856,13 @@ def instance_matching(y_true, y_pred, thresh=0.5, criterion="iou", report_matche
                 stats_dict.update(
                     # int() to be json serializable
                     matched_pairs=tuple(
-                        (int(map_rev_true[i]), int(map_rev_pred[j]))
-                        for i, j in zip(1 + true_ind, 1 + pred_ind)
+                        (int(true_ids[i]), int(pred_ids[j])) for i, j in zip(true_ind, pred_ind)
                     ),
                     matched_scores=tuple(scores[true_ind, pred_ind]),
                     matched_tps=tuple(map(int, np.flatnonzero(match_ok))),
-                    pred_ids=tuple(map_rev_pred),
-                    gt_ids=tuple(map_rev_true),
+                    # index 0 is the background, as in a sequential relabeling
+                    pred_ids=(pred_ids.dtype.type(0), *pred_ids),
+                    gt_ids=(true_ids.dtype.type(0), *true_ids),
                 )
             else:
                 stats_dict.update(
@@ -738,23 +927,16 @@ def instance_matching_simple(y_true, y_pred, thresh=0.5, criterion="iou"):
 
     thresh = float(thresh)
 
-    y_true, _, map_rev_true = relabel_sequential(y_true)
-    y_pred, _, map_rev_pred = relabel_sequential(y_pred)
-
-    overlap = label_overlap(y_true, y_pred, check=False)
-    scores = matching_criteria[criterion](overlap)
-    if not (0 <= np.min(scores) <= np.max(scores) <= 1):
-        raise ValueError(
-            f"Scores must be in [0, 1], got range [{np.min(scores)}, {np.max(scores)}]"
-        )
-
-    # ignoring background
-    scores = scores[1:, 1:]
-    n_true, n_pred = scores.shape
+    true_ids, pred_ids, _, _, pair_scores = _matching_scores(y_true, y_pred, criterion)
+    n_true, n_pred = len(true_ids), len(pred_ids)
 
     # Simple counting: any pair with IoU >= thresh counts as TP
     # No Hungarian matching - just count all pairs above threshold
-    tp = np.sum(scores >= thresh)
+    if (np.zeros(1, np.float32) >= thresh)[0]:
+        # pairs without overlap score 0 and pass too
+        tp = np.intp(n_true * n_pred)
+    else:
+        tp = np.sum(pair_scores >= thresh)
     fp = n_pred - tp
     fn = n_true - tp
 

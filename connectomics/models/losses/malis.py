@@ -1,10 +1,9 @@
-"""PyTorch wrapper for the optional MALIS affinity loss."""
+"""PyTorch wrapper for the vendored MALIS affinity loss."""
 
 from __future__ import annotations
 
 import importlib
-from collections.abc import Sequence
-from typing import Any
+from typing import Any, Sequence
 
 import numpy as np
 import torch
@@ -24,8 +23,9 @@ class MalisLoss(nn.Module):
     """Constrained MALIS loss for 3D affinity tensors.
 
     v0 supports PyTC's canonical 3D affinity layout ``[B, C, Z, Y, X]`` only.
-    2D tensors are rejected explicitly because the MALIS helpers operate
-    on 3D affinity graphs by default.
+    2D tensors are rejected explicitly because the vendored MALIS helpers operate
+    on 3D affinity graphs by default. See ``lib/malis/INVESTIGATION.md`` for
+    GPU MALIS candidates and algorithm-level speedup follow-ups.
 
     Performance knobs (see ``docs/source/notes/malis.rst``):
 
@@ -65,7 +65,7 @@ class MalisLoss(nn.Module):
         if _malis_lib is None:
             raise ImportError(
                 "MalisLoss requires the optional 'malis' package/extension. "
-                "Install malis in the active Python environment before "
+                "Build or install the vendored library under lib/malis before "
                 "constructing this loss."
             ) from _MALIS_IMPORT_ERROR
         if reduction not in {"mean", "sum", "none"}:

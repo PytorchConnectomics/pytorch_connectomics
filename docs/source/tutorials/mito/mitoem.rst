@@ -56,12 +56,11 @@ The pipeline pins the following setup (encoded in
 
 The MitoEM dataset is publicly available at the
 `project page <https://donglaiw.github.io/page/mitoEM/index.html>`_ and
-the `MitoEM Challenge <https://mitoem.grand-challenge.org/>`_. On the
-lab cluster it is staged at:
+the `MitoEM Challenge <https://mitoem.grand-challenge.org/>`_. Arrange the files as follows.
 
 .. code-block:: text
 
-    /projects/weilab/dataset/mito/mitoEM/
+    /path/to/mito/mitoEM/
         EM30-R/                  # rat
             im_train.h5,  mito_train-v2.h5
             im_val.h5,    mito_val-v2.h5

@@ -41,7 +41,9 @@ Quick Example
     # Train
     trainer.fit(model, datamodule=datamodule)
 
-    # Test
+    # Test (the module's test hooks raise until a test runner is attached)
+    from connectomics.runtime.test_runner import attach_test_runner
+    attach_test_runner(model)
     trainer.test(model, datamodule=datamodule)
 
 Module Reference
@@ -299,13 +301,6 @@ Logging
 
 TensorBoard (Default)
 ^^^^^^^^^^^^^^^^^^^^^
-
-.. code-block:: yaml
-
-    monitor:
-      logging:
-        scalar:
-          loss_every_n_steps: 10
 
 Logs are saved to ``outputs/lightning_logs/``.
 

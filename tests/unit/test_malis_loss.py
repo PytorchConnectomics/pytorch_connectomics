@@ -1,6 +1,4 @@
-"""Tests for the MalisLoss wrapper around the optional malis package."""
-
-from __future__ import annotations
+"""Tests for MalisLoss wrapper around lib/malis."""
 
 import unittest
 from contextlib import contextmanager

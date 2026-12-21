@@ -7,11 +7,13 @@ Only includes losses that are truly unique to connectomics use cases.
 
 from __future__ import annotations
 
-from typing import Union
+from typing import List, Union
 
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
+
+from .stable_softmax import stable_cross_entropy, stable_softmax
 
 
 def _reduce_weighted_tensor(
@@ -40,7 +42,9 @@ def _reduce_weighted_tensor(
                 f"weight={tuple(weight.shape)}, loss={tuple(loss_tensor.shape)}"
             ) from e
     if not torch.any(valid):
-        return loss_tensor.new_tensor(0.0)
+        # Empty selection sums to 0 with the graph attached; multiplying by 0
+        # instead would turn an inf/NaN masked-out voxel into NaN.
+        return loss_tensor[valid].sum()
     return loss_tensor[valid].mean()
 
 
@@ -87,54 +91,69 @@ def _soft_skeletonize_pool(prob: torch.Tensor, num_iters: int) -> torch.Tensor:
 
 class CrossEntropyLossWrapper(nn.Module):
     """
-    Wrapper for CrossEntropyLoss that handles shape conversion.
+    Collapse-free cross-entropy wrapper with automatic shape conversion.
 
-    Expects labels in format [B, 1, D, H, W] and converts to [B, D, H, W]
-    for compatibility with PyTorch's CrossEntropyLoss.
+    Uses :func:`connectomics.models.losses.stable_softmax.stable_cross_entropy`
+    (Barron et al., 2026) to avoid target-class gradient collapse at high logit
+    margins while converting ``[B, 1, ...]`` integer label tensors to ``[B, ...]``
+    and passing through soft ``[B, C, ...]`` target distributions unchanged.
 
     Args:
-        weight: Class weights
-        ignore_index: Index to ignore
-        reduction: Reduction method
-        label_smoothing: Label smoothing factor (0.0 = no smoothing, 0.1 = 10% smoothing)
+        weight: Optional 1D per-class weights
+        ignore_index: Class index to ignore for hard targets
+        reduction: Reduction method (``'mean'``, ``'sum'``, or ``'none'``)
+        label_smoothing: Label smoothing factor in ``[0.0, 1.0]``
     """
 
     def __init__(self, weight=None, ignore_index=-100, reduction="mean", label_smoothing=0.0):
         super().__init__()
-        self.ce_loss = nn.CrossEntropyLoss(
-            weight=weight,
-            ignore_index=ignore_index,
-            reduction=reduction,
-            label_smoothing=label_smoothing,
-        )
+        if weight is not None:
+            weight_tensor = (
+                weight.clone().detach()
+                if isinstance(weight, torch.Tensor)
+                else torch.as_tensor(weight, dtype=torch.float32)
+            )
+            self.register_buffer("weight", weight_tensor)
+        else:
+            self.register_buffer("weight", None)
+        self.ignore_index = int(ignore_index)
+        self.reduction = reduction
+        self.label_smoothing = float(label_smoothing)
 
     def forward(self, input: torch.Tensor, target: torch.Tensor) -> torch.Tensor:
         """
-        Compute cross-entropy loss with automatic shape handling.
+        Compute collapse-free cross-entropy loss with automatic shape handling.
 
         Args:
-            input: Model output
-                   2D: [B, C, H, W]
-                   3D: [B, C, D, H, W]
-            target: Ground truth
-                    2D: [B, 1, H, W] or [B, H, W]
-                    3D: [B, 1, D, H, W] or [B, D, H, W]
+            input: Model output logits
+                   2D: ``[B, C, H, W]``
+                   3D: ``[B, C, D, H, W]``
+            target: Ground truth (class indices or soft probability targets)
+                    2D: ``[B, 1, H, W]``, ``[B, H, W]``, or ``[B, C, H, W]``
+                    3D: ``[B, 1, D, H, W]``, ``[B, D, H, W]``, or ``[B, C, D, H, W]``
 
         Returns:
             Loss value
         """
-        # Squeeze channel dimension if present
-        # 2D: [B, 1, H, W] -> [B, H, W]
-        # 3D: [B, 1, D, H, W] -> [B, D, H, W]
-        if target.dim() == 4 and target.shape[1] == 1:
-            target = target.squeeze(1)  # 2D case
-        elif target.dim() == 5 and target.shape[1] == 1:
-            target = target.squeeze(1)  # 3D case
+        if (
+            target.dim() == input.dim()
+            and target.dim() in (4, 5)
+            and target.shape[1] == 1
+            and (input.shape[1] != 1 or not target.is_floating_point())
+        ):
+            target = target.squeeze(1)
 
-        # Convert to long type for cross-entropy
-        target = target.long()
+        if target.dim() == input.dim() - 1:
+            target = target.long()
 
-        return self.ce_loss(input, target)
+        return stable_cross_entropy(
+            input,
+            target,
+            weight=self.weight,
+            ignore_index=self.ignore_index,
+            reduction=self.reduction,
+            label_smoothing=self.label_smoothing,
+        )
 
 
 class WeightedMSELoss(nn.Module):
@@ -309,18 +328,37 @@ class PerChannelBCEWithLogitsLoss(nn.Module):
             Sum of per-channel reduced BCE losses.
         """
         C = input.shape[1]
+        reduce_dims = (0,) + tuple(range(2, target.ndim))
+        vectorize = weight is None or (
+            weight.ndim == input.ndim
+            and weight.shape[1] in (1, C)
+            and torch.broadcast_shapes(weight.shape, input.shape) == input.shape
+        )
+
+        is_bool_weight = weight is not None and weight.dtype == torch.bool
+        valid_mask: torch.Tensor | None = None
+        valid_counts: torch.Tensor | None = None
+        if weight is not None and (
+            self.auto_pos_weight or (self.reduction == "mean" and vectorize)
+        ):
+            valid_mask = weight if is_bool_weight else (weight > 0)
 
         # Vectorised per-channel pos_weight computation.
         pos_weight_tensor = None
         if self.auto_pos_weight:
-            valid = weight > 0 if weight is not None else torch.ones_like(target, dtype=torch.bool)
-            pos = (target > 0) & valid
-            neg = (target <= 0) & valid
-
-            # Reduce over batch + spatial dims → (C,)
-            reduce_dims = (0,) + tuple(range(2, target.ndim))
-            pos_counts = pos.sum(dim=reduce_dims).float()
-            neg_counts = neg.sum(dim=reduce_dims).float()
+            if valid_mask is None:
+                pos_counts = (target > 0).sum(dim=reduce_dims).float()
+                total_per_ch = float(target.numel() // C)
+                neg_counts = total_per_ch - pos_counts
+            else:
+                valid_b = (
+                    valid_mask
+                    if valid_mask.shape == target.shape
+                    else torch.broadcast_to(valid_mask, target.shape)
+                )
+                valid_counts = valid_b.sum(dim=reduce_dims)
+                pos_counts = ((target > 0) & valid_b).sum(dim=reduce_dims).float()
+                neg_counts = valid_counts.float() - pos_counts
 
             pw = torch.where(
                 pos_counts > 0,
@@ -337,28 +375,57 @@ class PerChannelBCEWithLogitsLoss(nn.Module):
             reduction="none",
         )
 
-        if weight is not None:
-            bce = bce * weight
-
-        vectorize = weight is None or (
-            weight.ndim == bce.ndim
-            and weight.shape[1] == C
-            and torch.broadcast_shapes(weight.shape, bce.shape) == bce.shape
-        )
         if self.reduction == "mean" and vectorize:
-            valid = weight > 0 if weight is not None else torch.ones_like(bce, dtype=torch.bool)
-            valid = torch.broadcast_to(valid, bce.shape)
-            dims = (0,) + tuple(range(2, bce.ndim))
-            masked = torch.where(valid, bce, bce.new_zeros(()))
-            sums = masked.sum(dim=dims, dtype=torch.promote_types(bce.dtype, torch.float32))
-            counts = valid.sum(dim=dims)
+            acc_dtype = torch.promote_types(bce.dtype, torch.float32)
+            if valid_mask is None:
+                sums = bce.sum(dim=reduce_dims, dtype=acc_dtype)
+                count_val = max(1, bce.numel() // C)
+                return (sums / float(count_val)).sum().to(bce.dtype)
+            valid_b = (
+                valid_mask
+                if valid_mask.shape == bce.shape
+                else torch.broadcast_to(valid_mask, bce.shape)
+            )
+            if is_bool_weight:
+                masked = torch.where(valid_b, bce, bce.new_zeros(()))
+            else:
+                w_b = (
+                    weight
+                    if weight is not None and weight.shape == bce.shape
+                    else torch.broadcast_to(weight, bce.shape)
+                )
+                masked = torch.where(valid_b, bce * w_b, bce.new_zeros(()))
+            sums = masked.sum(dim=reduce_dims, dtype=acc_dtype)
+            counts = (
+                valid_counts
+                if (valid_counts is not None and target.shape == bce.shape)
+                else valid_b.sum(dim=reduce_dims)
+            )
             return (sums / counts.clamp_min(1)).sum().to(bce.dtype)
+
+        w_for_loop: torch.Tensor | None = None
+        if weight is not None:
+            if is_bool_weight:
+                valid_b = (
+                    weight if weight.shape == bce.shape else torch.broadcast_to(weight, bce.shape)
+                )
+                bce = torch.where(valid_b, bce, bce.new_zeros(()))
+                w_for_loop = (
+                    valid_b if (weight.ndim == bce.ndim and weight.shape[1] == 1) else weight
+                )
+            else:
+                valid_b = weight > 0
+                if valid_b.shape != bce.shape:
+                    valid_b = torch.broadcast_to(valid_b, bce.shape)
+                w_b = weight if weight.shape == bce.shape else torch.broadcast_to(weight, bce.shape)
+                bce = torch.where(valid_b, bce * w_b, bce.new_zeros(()))
+                w_for_loop = w_b if (weight.ndim == bce.ndim and weight.shape[1] == 1) else weight
 
         # Per-channel reduction, then sum across channels.
         total = input.new_tensor(0.0)
         for c in range(C):
             ch_bce = bce[:, c : c + 1, ...]
-            ch_w = weight[:, c : c + 1, ...] if weight is not None else None
+            ch_w = w_for_loop[:, c : c + 1, ...] if w_for_loop is not None else None
             total = total + _reduce_weighted_tensor(ch_bce, ch_w, self.reduction)
 
         return total
@@ -424,7 +491,12 @@ class ScnpLoss(nn.Module):
             reduction=reduction,
         )
 
-    def _scnp_logits(self, logits: torch.Tensor, target: torch.Tensor) -> torch.Tensor:
+    def _scnp_logits(
+        self,
+        logits: torch.Tensor,
+        target: torch.Tensor,
+        weight: torch.Tensor | None = None,
+    ) -> torch.Tensor:
         ns = self.neighborhood_size
         kernel: tuple[int, ...]
         pad: tuple[int, ...]
@@ -442,13 +514,24 @@ class ScnpLoss(nn.Module):
             )
 
         # Binary same-class gate; affinity targets are 0/1 but tolerate soft GT.
-        fg = (target > 0.5).to(logits.dtype)
-        bg = 1.0 - fg
+        is_fg = target > 0.5
+        if weight is not None:
+            valid = weight if weight.dtype == torch.bool else (weight > 0)
+            if valid.shape != logits.shape:
+                valid = torch.broadcast_to(valid, logits.shape)
+            fg = (is_fg & valid).to(logits.dtype)
+            bg = ((~is_fg) & valid).to(logits.dtype)
+            # Gate logits before multiplication so masked NaNs never contaminate pooling.
+            safe_logits = torch.where(valid, logits, logits.new_zeros(()))
+        else:
+            fg = is_fg.to(logits.dtype)
+            bg = 1.0 - fg
+            safe_logits = logits
         large = self._LARGE
-        # Min logit over foreground neighbors (negate to reuse max-pool).
-        t1 = -mp(-(logits * fg + large * bg), kernel, 1, pad)
-        # Max logit over background neighbors.
-        t2 = mp(logits * bg - large * fg, kernel, 1, pad)
+        # Min logit over valid foreground neighbors (negate to reuse max-pool).
+        t1 = -mp(-(safe_logits * fg + large * (1.0 - fg)), kernel, 1, pad)
+        # Max logit over valid background neighbors.
+        t2 = mp(safe_logits * bg - large * (1.0 - bg), kernel, 1, pad)
         return t1 * fg + t2 * bg
 
     def forward(
@@ -462,9 +545,9 @@ class ScnpLoss(nn.Module):
         Args:
             input: Logits [B, C, ...].
             target: Binary ground truth [B, C, ...].
-            weight: Optional spatial mask [B, C, ...] (e.g. affinity valid mask).
+            weight: Optional spatial mask [B, C, ...] or broadcastable [B, 1, ...].
         """
-        z_tilde = self._scnp_logits(input, target)
+        z_tilde = self._scnp_logits(input, target, weight=weight)
         return self.bce(z_tilde, target, weight=weight)
 
 
@@ -571,7 +654,7 @@ class SoftClDiceLoss(nn.Module):
         if self.softmax:
             if pred.shape[1] < 2:
                 raise ValueError("softmax=True requires prediction with at least 2 channels")
-            return F.softmax(pred, dim=1)
+            return stable_softmax(pred, dim=1)
         return pred
 
     def _validate_probability_range(self, tensor: torch.Tensor, name: str) -> None:
@@ -599,7 +682,7 @@ class SoftClDiceLoss(nn.Module):
 
     def _select_foreground_channels(
         self, pred: torch.Tensor, target: torch.Tensor
-    ) -> tuple[torch.Tensor, torch.Tensor, list[int]]:
+    ) -> tuple[torch.Tensor, torch.Tensor, List[int]]:
         channels = pred.shape[1]
         if self.mode == "binary":
             fg_idx = 0 if channels == 1 else self.foreground_channel
@@ -638,7 +721,7 @@ class SoftClDiceLoss(nn.Module):
         self,
         weight: torch.Tensor,
         pred: torch.Tensor,
-        foreground_indices: list[int],
+        foreground_indices: List[int],
         num_fg_channels: int,
     ) -> torch.Tensor:
         if weight.ndim == pred.ndim - 1:
@@ -711,12 +794,17 @@ class SoftClDiceLoss(nn.Module):
             weighted_target_skeleton = target_skeleton
 
         spatial_dims = tuple(range(2, pred_fg.ndim))
+        pred_fg_f32 = pred_fg.float()
+        target_fg_f32 = target_fg.float()
+        pred_skeleton_f32 = weighted_pred_skeleton.float()
+        target_skeleton_f32 = weighted_target_skeleton.float()
+
         topology_precision = (
-            (weighted_pred_skeleton * target_fg).sum(dim=spatial_dims) + self.smooth
-        ) / (weighted_pred_skeleton.sum(dim=spatial_dims) + self.smooth)
+            (pred_skeleton_f32 * target_fg_f32).sum(dim=spatial_dims) + self.smooth
+        ) / (pred_skeleton_f32.sum(dim=spatial_dims) + self.smooth)
         topology_sensitivity = (
-            (weighted_target_skeleton * pred_fg).sum(dim=spatial_dims) + self.smooth
-        ) / (weighted_target_skeleton.sum(dim=spatial_dims) + self.smooth)
+            (target_skeleton_f32 * pred_fg_f32).sum(dim=spatial_dims) + self.smooth
+        ) / (target_skeleton_f32.sum(dim=spatial_dims) + self.smooth)
 
         cl_dice = (
             2.0

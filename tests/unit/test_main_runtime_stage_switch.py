@@ -2,6 +2,7 @@ import argparse
 from pathlib import Path
 
 import numpy as np
+
 from connectomics.config import Config, save_config
 from connectomics.config.hardware import get_accelerator_device_count
 from connectomics.config.schema.evaluation import EvaluationConfig
@@ -88,7 +89,7 @@ def test_is_test_evaluation_enabled_supports_mapping_or_dataclass_config():
     assert _is_test_evaluation_enabled(cfg) is True
 
 
-def test_decode_only_datamodule_propagates_dense_test_label(tmp_path):
+def test_decode_only_datamodule_propagates_test_label_path(tmp_path):
     label = np.arange(24, dtype=np.uint32).reshape(2, 3, 4)
     label_path = tmp_path / "label.h5"
     write_hdf5(str(label_path), label, dataset="main")
@@ -102,8 +103,8 @@ def test_decode_only_datamodule_propagates_dense_test_label(tmp_path):
     batch = next(iter(datamodule.test_dataloader()))
 
     assert batch["filename"] == ["raw_affinity"]
-    assert tuple(batch["label"].shape) == (1, 2, 3, 4)
-    np.testing.assert_array_equal(batch["label"][0].numpy(), label)
+    # The path, not the array: the test step loads it through the configured transforms.
+    assert batch["label"] == str(label_path)
 
     cfg.evaluation = EvaluationConfig(enabled=False)
     assert _is_test_evaluation_enabled(cfg) is False
@@ -149,19 +150,19 @@ def test_maybe_limit_test_devices_keeps_distributed_window_sharding_for_single_v
     cfg = Config()
     cfg.system.num_gpus = 4
     cfg.data.dataloader.use_lazy_zarr = True
-    cfg.inference.sliding_window.distributed_sharding = True
+    cfg.inference.window.distributed_sharding = True
 
     changed = maybe_limit_test_devices(cfg, _DummyTestDataModule(volume_count=1))
 
     assert changed is False
     assert cfg.system.num_gpus == 4
-    assert cfg.inference.sliding_window.distributed_sharding is True
+    assert cfg.inference.window.distributed_sharding is True
 
 
 def test_maybe_limit_test_devices_keeps_chunked_raw_for_single_volume_tests():
     cfg = Config()
     cfg.system.num_gpus = 4
-    cfg.inference.strategy = "chunked"
+    cfg.inference.execution.strategy = "chunked"
     cfg.inference.chunking.enabled = True
     cfg.inference.chunking.output_mode = "raw_prediction"
 
@@ -175,13 +176,13 @@ def test_maybe_limit_test_devices_disables_distributed_window_sharding_for_multi
     cfg = Config()
     cfg.system.num_gpus = 4
     cfg.data.dataloader.use_lazy_zarr = True
-    cfg.inference.sliding_window.distributed_sharding = True
+    cfg.inference.window.distributed_sharding = True
 
     changed = maybe_limit_test_devices(cfg, _DummyTestDataModule(volume_count=2))
 
     assert changed is True
     assert cfg.system.num_gpus == 2
-    assert cfg.inference.sliding_window.distributed_sharding is False
+    assert cfg.inference.window.distributed_sharding is False
 
 
 def test_maybe_limit_test_devices_uses_deduplicated_tta_pass_count_for_single_volume_tests():
@@ -277,7 +278,7 @@ def test_naive_chunk_sharding_claims_explicit_shard_args_without_volume_sharding
     args.num_shards = 4
     cfg = Config()
     cfg.system.num_gpus = 8
-    cfg.inference.strategy = "chunked"
+    cfg.inference.execution.strategy = "chunked"
     cfg.inference.chunking.enabled = True
     cfg.inference.chunking.output_mode = "raw_prediction"
 

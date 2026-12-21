@@ -10,7 +10,7 @@ Use conda env `pytc` (never install into `base`).
 
 ```bash
 conda run -n pytc python -m build
-conda run -n pytc python scripts/main.py --demo
+conda run -n pytc python scripts/main.py --demo  # installed CLI also supports pytc-demo
 conda run -n pytc python -m pytest tests -q
 conda run -n pytc python scripts/validate_tutorial_configs.py --glob 'tutorials/*.yaml' --glob 'tutorials/**/*.yaml'
 python3 scripts/lint_agent_docs.py

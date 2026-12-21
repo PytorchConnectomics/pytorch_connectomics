@@ -1,7 +1,7 @@
 import torch
 
 from connectomics.config import Config
-from connectomics.training.lightning.callbacks import (
+from connectomics.training.lightning.callbacks.visualization import (
     VisualizationCallback,
     _apply_affinity_visualization_crop_if_needed,
 )
@@ -225,3 +225,68 @@ def test_visualization_callback_selects_named_head_and_label_slice():
     assert tuple(pred_sel.shape) == (1, 1, 4, 4, 4)
     assert torch.equal(label_sel, torch.full_like(label_sel, 7.0))
     assert torch.equal(pred_sel, torch.full_like(pred_sel, 3.0))
+
+
+def test_callback_skips_capture_off_rank_off_schedule_and_validation():
+    from types import SimpleNamespace
+
+    trainer = SimpleNamespace(current_epoch=0, is_global_zero=False, logger=object())
+    callback = VisualizationCallback(Config())
+    # A missing image would fail immediately if the batch were touched.
+    callback.on_train_batch_end(trainer, None, None, {}, 0)
+    trainer.is_global_zero = True
+    callback.on_validation_batch_end(trainer, None, None, {}, 0)
+    callback.on_validation_epoch_end(trainer, None)
+    callback.include_val = True
+    callback._next_log_epoch = {"train": 2, "val": 2}
+    callback.on_train_batch_end(trainer, None, None, {}, 0)
+    callback.on_validation_batch_end(trainer, None, None, {}, 0)
+    assert callback._last_train_batch is callback._last_val_batch is None
+
+
+def test_callback_transfers_only_slice_and_restores_mode_even_on_error(monkeypatch):
+    from types import SimpleNamespace
+
+    cfg = Config()
+    trainer = SimpleNamespace(current_epoch=1, logger=SimpleNamespace(experiment=object()))
+    x = torch.rand(5, 1, 2, 2, 2, requires_grad=True)
+    batch = {"image": x, "label": x, "mask": x}
+    callback = VisualizationCallback(cfg, max_images=2, include_val=True, log_every_n_epochs=2)
+    transfers, forwards, logged = [], [], []
+    original = torch.Tensor.to
+
+    def record(tensor, *args, **kwargs):
+        if "device" in kwargs:
+            transfers.append((tensor.shape[0], kwargs["device"]))
+        return original(tensor, *args, **kwargs)
+
+    class Model(torch.nn.Module):
+        device = torch.device("cpu")
+
+        def forward(self, image):
+            forwards.append((image.shape[0], self.training, torch.is_inference_mode_enabled()))
+            if self.fail:
+                raise RuntimeError("forward failed")
+            return image
+
+    monkeypatch.setattr(torch.Tensor, "to", record)
+    monkeypatch.setattr(
+        callback, "_log_visualization", lambda **kwargs: logged.append(kwargs["prefix"])
+    )
+    model = Model()
+    for fail in (False, True):
+        for prefix, hook in (("train", "train"), ("val", "validation")):
+            model.train(prefix == "train")
+            model.fail = fail
+            getattr(callback, f"on_{hook}_batch_end")(trainer, model, None, batch, 0)
+            cached = getattr(callback, f"_last_{prefix}_batch")
+            assert set(cached) == {"image", "label", "mask"}
+            for tensor in cached.values():
+                assert len(tensor) == 2 and not tensor.requires_grad and tensor.device.type == "cpu"
+            getattr(callback, f"on_{hook}_epoch_end")(trainer, model)
+            assert getattr(callback, f"_last_{prefix}_batch") is None
+            assert model.training == (prefix == "train")
+        trainer.current_epoch += 2
+    assert forwards == [(2, False, True)] * 4
+    assert transfers == [(2, model.device)] * 4
+    assert logged == ["train", "val"]

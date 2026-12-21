@@ -187,7 +187,7 @@ def get_cluster_config(force_refresh: bool = False) -> Dict[str, PartitionInfo]:
         cache_age = time.time() - CACHE_FILE.stat().st_mtime
         if cache_age < CACHE_VALIDITY:
             try:
-                with open(CACHE_FILE, "r") as f:
+                with open(CACHE_FILE) as f:
                     cached_data = json.load(f)
                     # Reconstruct dataclass objects from dict
                     return _dict_to_partition_info(cached_data)
@@ -372,7 +372,7 @@ def print_cluster_resources():
         print(f"  Total Memory: {total_memory} GB")
 
         # GPU types
-        gpu_types = set(node.gpu_type for node in info.nodes.values() if node.gpu_type)
+        gpu_types = {node.gpu_type for node in info.nodes.values() if node.gpu_type}
         if gpu_types:
             print(f"  GPU Types: {', '.join(gpu_types)}")
 

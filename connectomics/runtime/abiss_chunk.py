@@ -20,10 +20,9 @@ import math
 import os
 import subprocess
 import sys
-from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Dict, List, Mapping, Optional, Sequence
 from urllib.parse import urlparse
 from urllib.request import url2pathname
 
@@ -48,7 +47,7 @@ STAGES_WITH_NUCLEUS = (
 STAGE_CHOICES = tuple(dict.fromkeys(STAGES_ALL + STAGES_WITH_NUCLEUS))
 
 
-def _aff_channels(configured: Any, source_num_channels: int) -> Optional[list[int]]:
+def _aff_channels(configured: Any, source_num_channels: int) -> Optional[List[int]]:
     """Channel INDICES for ABISS' ``AFF_CHANNELS``, or None to leave the key out.
 
     `volume_backends._channels_for` reads this key as a list of channel indices;
@@ -112,7 +111,7 @@ def _validate_keep_mask_is_reachable(payload: Mapping[str, Any]) -> None:
     )
 
 
-def _drop_disabled_nucleus_keys(payload: dict[str, Any]) -> None:
+def _drop_disabled_nucleus_keys(payload: Dict[str, Any]) -> None:
     """Remove every ``NUC_*`` key when no nucleus volume is configured.
 
     ABISS gates on key PRESENCE, not truthiness (`cut_chunk_agg.py`:
@@ -243,7 +242,7 @@ class ChunkWorkflowConfig:
     aff_chunk_size_xyz: list[int]
     seg_chunk_size_xyz: list[int]
     resolution_xyz: list[int]
-    param_payload: dict[str, Any]
+    param_payload: Dict[str, Any]
 
     def execution_config(
         self,
@@ -701,7 +700,7 @@ def _copy_affinity_h5_to_precomputed(
                         )
 
 
-def _load_yaml(path: Path) -> dict[str, Any]:
+def _load_yaml(path: Path) -> Dict[str, Any]:
     return load_yaml_with_bases_and_params(path)
 
 
@@ -812,9 +811,8 @@ def prepare_config(config_path: Path) -> ChunkWorkflowConfig:
     stage_overlap = str(ab.get("overlap_mode", 0))
     stage_meta = " ".join(str(v) for v in ab.get("meta_dirs", []))
 
-    copy_helper = Path(__file__).resolve().parents[2] / "scripts" / "copy_uri.py"
-    upload_cmd = param.get("UPLOAD_CMD", f"{sys.executable} {copy_helper}")
-    download_cmd = param.get("DOWNLOAD_CMD", f"{sys.executable} {copy_helper}")
+    upload_cmd = param.get("UPLOAD_CMD", f"{sys.executable} -m connectomics.runtime.copy_uri")
+    download_cmd = param.get("DOWNLOAD_CMD", f"{sys.executable} -m connectomics.runtime.copy_uri")
 
     payload = dict(param)
     payload.update(
@@ -1105,34 +1103,37 @@ def _prepare_runtime_secrets_view(cfg: PreparedConfig) -> None:
 
 
 def _abiss_build_identity(abiss_home: Path) -> str:
-    """ABISS build identity, from the replay driver's canonical helper.
+    """Fingerprint the checkout, worker scripts and locally rebuilt binaries."""
+    if not (abiss_home / ".git").exists():
+        binary = abiss_home / "build/ws"
+        if not binary.is_file():
+            raise RuntimeError(f"Cannot identify ABISS build at {abiss_home}: missing build/ws")
+        return f"ws-sha256:{_sha256_file(binary)}"
 
-    Imported lazily by path so this module and lib/abiss/scripts agree byte for byte:
-    nucleus_competition.py fingerprints the build with the SAME function, and a second
-    implementation here would drift into a manifest that names the wrong binary.
-    """
-    scripts_dir = Path(__file__).resolve().parents[2] / "scripts"
-    added = str(scripts_dir) not in sys.path
-    if added:
-        sys.path.insert(0, str(scripts_dir))
-    try:
-        from run_seuron_provenance import _abiss_build_id
-
-        return _abiss_build_id(Path(abiss_home))
-    finally:
-        if added:
-            sys.path.remove(str(scripts_dir))
+    head = subprocess.check_output(
+        ["git", "-C", str(abiss_home), "rev-parse", "HEAD"], text=True
+    ).strip()
+    files = [
+        p
+        for p in (abiss_home / "scripts").rglob("*")
+        if p.is_file() and "__pycache__" not in p.parts
+    ]
+    files.extend(
+        p for p in (abiss_home / "build").glob("*") if p.is_file() and os.access(p, os.X_OK)
+    )
+    if not files:
+        raise RuntimeError(f"No ABISS runtime files found under {abiss_home}.")
+    digest = hashlib.sha256()
+    for path in sorted(files, key=lambda p: p.relative_to(abiss_home).as_posix()):
+        name = path.relative_to(abiss_home).as_posix().encode()
+        digest.update(len(name).to_bytes(4, "big"))
+        digest.update(name)
+        digest.update(_sha256_file(path).encode("ascii"))
+    return f"git:{head}:runtime-sha256:{digest.hexdigest()}"
 
 
 def _write_watershed_manifest(cfg: PreparedConfig) -> Path:
-    """Name the watershed the nucleus stage is about to read.
-
-    `competitive_nucleus_growth` refuses to run against a watershed it cannot identify
-    (nucleus_competition.py:_watershed_manifest_path wants a manifest.json carrying
-    `abiss_build_id` and `provenance_sha`), and the only writer of that manifest was the
-    seuron replay driver -- so setting NUC_PATH in a chunk config produced a run that
-    completed the watershed and then died at the new stage. This driver's provenance IS
-    its param JSON, so that is what the manifest is keyed on.
+    """Identify the watershed by its ABISS runtime files and parameter JSON.
 
     Written just before the stage runs, i.e. after remap_watershed, so it can only ever
     name a watershed that exists.
@@ -1197,8 +1198,7 @@ def run_abiss_chunk(prepared: PreparedConfig, *, execute: bool = False) -> RunRe
         return RunResult(prepared=prepared, stage_plans=plans, executed=False)
 
     payload = dict(prepared.param_payload)
-    copy_helper = Path(__file__).resolve().parents[2] / "scripts" / "copy_uri.py"
-    copy_command = f"{sys.executable} {copy_helper}"
+    copy_command = f"{sys.executable} -m connectomics.runtime.copy_uri"
     payload.setdefault("UPLOAD_CMD", copy_command)
     payload.setdefault("DOWNLOAD_CMD", copy_command)
     prepared = replace(prepared, param_payload=payload)

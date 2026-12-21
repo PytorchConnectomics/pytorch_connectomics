@@ -23,8 +23,10 @@ import json
 import os
 import platform
 import re
+import shutil
 import subprocess
 import sys
+from pathlib import Path
 
 # Imports every working install needs. `connectomics` is last so a failure in a
 # dependency is reported against that dependency, not the package.
@@ -44,7 +46,9 @@ CORE_MODULES = [
     "mahotas",
     "skimage",
     "connectomics",
+    "connectomics.augment",
 ]
+_SLIM_EXCLUDED_MODULES = {"monai", "cv2", "skimage", "scipy", "kimimaro", "mahotas"}
 OPTIONAL_MODULES = [
     ("tifffile", "tifffile [full]"),
     ("wandb", "wandb [full]"),
@@ -62,16 +66,31 @@ def _hint_for_import_error(name: str, message: str) -> str:
         )
     if name == "cc3d" or "numpy.dtype size changed" in message or "ABI" in message:
         return "numpy ABI mismatch. See INSTALLATION.md 'ABI mismatch on import cc3d'."
-    if name == "connectomics":
+    if name == "connectomics" or name.startswith("connectomics."):
         return "Package not installed in this env. From the repo root: pip install -e ."
     # Import names differ from pip names (cv2, skimage), so point at the
     # declared dependency set rather than guessing a distribution.
     return "Missing dependency. From the repo root: pip install -e .  (or rerun install.py)"
 
 
-def check_imports() -> list[dict]:
+def check_imports(*, gpu: bool = False, profile: str | None = None) -> list[dict]:
     results = []
-    for module in CORE_MODULES:
+    resolved = profile or ("train" if gpu else "full")
+    modules = CORE_MODULES
+    if resolved in {"gpu", "train", "infer"}:
+        # GPU workers run the source checkout, as scripts/main.py does.
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+        modules = [name for name in CORE_MODULES if name not in _SLIM_EXCLUDED_MODULES]
+        modules += [
+            "nnunet_mednext",
+            "tifffile",
+            "connectomics.runtime.cli",
+            "connectomics.training.lightning.model",
+            "connectomics.inference.manager",
+        ]
+        if resolved in {"gpu", "train"}:
+            modules.append("tensorboard")
+    for module in modules:
         entry = {"check": f"import {module}", "required": True}
         try:
             mod = importlib.import_module(module)
@@ -80,6 +99,8 @@ def check_imports() -> list[dict]:
             message = f"{type(exc).__name__}: {exc}"
             entry.update(ok=False, detail=message, hint=_hint_for_import_error(module, message))
         results.append(entry)
+    if resolved in {"gpu", "train", "infer"}:
+        return results
     for module, label in OPTIONAL_MODULES:
         try:
             importlib.import_module(module)
@@ -241,18 +262,38 @@ def check_environment() -> list[dict]:
             "detail": (pip.stdout.strip() or pip.stderr.strip())[:500],
         }
     )
+    cxx = shutil.which("g++") or shutil.which("clang++")
+    results.append(
+        {
+            "check": "c++ compiler",
+            "required": False,
+            "ok": bool(cxx),
+            "detail": cxx or "not found (install g++ for model.compile=true / TorchInductor)",
+        }
+    )
     return results
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--json", action="store_true", help="print a JSON report")
+    parser.add_argument("--gpu", action="store_true", help="check the GPU training profile")
+    parser.add_argument(
+        "--profile",
+        choices=("full", "gpu", "train", "infer"),
+        default=None,
+        help="dependency profile to check (overrides --gpu)",
+    )
     parser.add_argument(
         "--no-gpu-run", action="store_true", help="do not launch a CUDA kernel (inspection only)"
     )
     args = parser.parse_args()
 
-    results = check_environment() + check_imports() + check_torch(not args.no_gpu_run)
+    results = (
+        check_environment()
+        + check_imports(gpu=args.gpu, profile=args.profile)
+        + check_torch(not args.no_gpu_run)
+    )
     failed = [r for r in results if r["required"] and not r["ok"]]
 
     if args.json:

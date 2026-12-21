@@ -1,12 +1,13 @@
 """
-Modern Hydra-based configuration system for PyTorch Connectomics.
+Modern OmegaConf-based configuration system for PyTorch Connectomics.
 """
 
+from ..utils.config_access import cfg_get
 from .pipeline.config_io import load_config, save_config, validate_config
-from .pipeline.dict_utils import as_plain_dict, cfg_get
+from .pipeline.dict_utils import as_plain_dict
 from .pipeline.stage_resolver import resolve_default_profiles
 
-# New Hydra config system (primary)
+# New OmegaConf config system (primary)
 from .schema import (
     Config,
     DataConfig,
@@ -24,7 +25,7 @@ from .schema import (
 )
 
 __all__ = [
-    # Hydra config system
+    # OmegaConf config system
     "Config",
     "load_config",
     "save_config",

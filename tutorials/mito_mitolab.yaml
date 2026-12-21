@@ -67,8 +67,6 @@ default:
       channel_activations:
         - {channels: "0:2", activation: sigmoid}
         - {channels: "2:3", activation: tanh}
-    system:
-      num_workers: 4
     test_time_augmentation:
       enabled: false
     prediction_transform:
@@ -98,10 +96,6 @@ train:
         gamma: 1.0
   monitor:
     logging:
-      scalar:
-        loss:
-        - train_loss_total_epoch
-        loss_every_n_steps: 50
       images:
         max_images: 16
         num_slices: 1
@@ -112,7 +106,7 @@ train:
       save_every_n_epochs: 1
       checkpoint_filename: epoch={epoch:03d}-val_loss={val/loss:.4f}
     early_stopping:
-      monitor: in_loss_total_epoch
+      monitor: train_loss_total_epoch
       patience: 20
       min_delta: 0.0001
       threshold: 0.05

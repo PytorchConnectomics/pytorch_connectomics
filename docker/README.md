@@ -1,4 +1,4 @@
-# PyTC GPU container
+# PyTC training, inference and decoding containers
 
 This container packages the checked-out PyTorch Connectomics source on the
 official PyTorch 2.13 image with CUDA 12.6 and cuDNN 9. The default CUDA line
@@ -8,6 +8,63 @@ requires it.
 
 The image contains code and dependencies only. Keep datasets, checkpoints, and
 credentials outside the image and attach them at runtime.
+
+## Build targets
+
+| Target | Use |
+|---|---|
+| `gpu-infer` | Native GPU prediction with the compiler required by `torch.compile` |
+| `gpu-train` | Native training with TensorBoard |
+| `cpu-decode` | ABISS watershed and NumPy evaluation with `pytc-bench` |
+| `full` | Standard installation with MONAI and SciPy |
+
+```bash
+docker build -f docker/Dockerfile --target gpu-train -t pytc:train .
+docker build -f docker/Dockerfile --target gpu-infer -t pytc:infer .
+```
+
+## Separate GPU and CPU workers
+
+Build the GPU dependencies once. The `gpu-runtime` target runs the source
+checkout mounted at launch, so changes to training code or YAML only require
+a new source archive. Rebuild when dependencies or the base image change.
+
+```bash
+docker build -f docker/Dockerfile --target gpu-runtime -t pytc:snemi-gpu .
+mkdir -p datasets/SNEMI outputs
+docker run --rm --gpus all --ipc=host \
+  --volume "$PWD:/workspace:ro" \
+  --volume "$PWD/datasets/SNEMI:/workspace/datasets/SNEMI:ro" \
+  --volume "$PWD/outputs:/workspace/outputs" \
+  pytc:snemi-gpu python scripts/check_install.py --gpu
+```
+
+Create both directories before the read-only mount. Give container UID 1000
+write access to the output directory. Replace the check command with the
+[training or raw inference command](../INSTALLATION.md#gpu-training-and-raw-inference).
+For a GCS-based launcher, export the tagged image and its digest once per
+dependency revision. Reuse those objects across runs.
+
+```bash
+docker image save pytc:snemi-gpu | gzip -1 > pytc-snemi-gpu.tar.gz
+sha256sum pytc-snemi-gpu.tar.gz > image.sha256
+```
+
+Build the decoder independently on a CPU worker. It reads a CZYX affinity
+volume with X, Y, Z as the first three channels under the HDF5 key `main`.
+The example uses the destination-stored edges and thresholds in
+`tutorials/neuron_snemi/neuron_snemi.yaml`. Give UID 1000 write access to
+the directory holding the output.
+
+```bash
+docker build -f docker/Dockerfile \
+  --target cpu-decode -t pytc:cpu-decode .
+docker run --rm --volume "$PWD/outputs:/data" pytc:cpu-decode \
+  --input /data/affinities.h5 --output /data/segmentation.h5 \
+  --edge-storage destination --ws-high-threshold 0.965 --ws-low-threshold 0.001 \
+  --ws-size-threshold 100 --ws-dust-threshold 50 --ws-merge-threshold 0.02 \
+  --ws-merge-function max
+```
 
 ## Host requirements
 

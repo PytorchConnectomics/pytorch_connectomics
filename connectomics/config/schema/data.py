@@ -6,35 +6,6 @@ from typing import Any, Dict, List, Optional, Tuple
 
 # Label transformation configurations
 @dataclass
-class SkeletonDistanceConfig:
-    """Skeleton-aware distance transform configuration."""
-
-    enabled: bool = False
-    resolution: List[float] = field(default_factory=lambda: [1.0, 1.0, 1.0])
-    alpha: float = 0.8
-    smooth: bool = True
-    bg_value: float = -1.0
-
-
-@dataclass
-class EdgeModeConfig:
-    """Edge detection mode configuration for boundary generation.
-
-    Controls how boundaries are detected and generated from segmentation masks.
-    Different modes are optimized for different segmentation tasks.
-
-    Modes:
-    - "all": Includes all boundaries (instance-to-instance and instance-to-background)
-    - "seg-all": Only boundaries between different instances
-    - "seg-no-bg": Boundaries between instances excluding background interactions
-    """
-
-    mode: str = "all"  # "all", "seg-all", or "seg-no-bg"
-    thickness: int = 1  # Boundary thickness in pixels
-    processing_mode: str = "2d"  # "2d" or "3d" processing
-
-
-@dataclass
 class LabelTargetConfig:
     """Configuration for one label transform target."""
 
@@ -69,10 +40,6 @@ class LabelTransformConfig:
     # Per-array-axis erosion half-sizes applied before augmentation (None = off); pair with erosion=0.
     erosion_pre_augment: Optional[List[int]] = None
     emit_gt_seg: bool = False  # Emit post-augmentation/post-erosion segmentation for MALIS.
-    skeleton_distance: SkeletonDistanceConfig = field(default_factory=SkeletonDistanceConfig)
-    edge_mode: EdgeModeConfig = field(
-        default_factory=EdgeModeConfig
-    )  # Edge detection configuration
     keys: List[str] = field(default_factory=lambda: ["label"])
     stack_outputs: bool = True
     retain_original: bool = False
@@ -82,7 +49,6 @@ class LabelTransformConfig:
     relabel_connected_components: bool = False  # Relabel disconnected same-ID crop components.
     relabel_connectivity: int = 6  # Connectivity for relabel_connected_components in 3D.
     segment_id: Optional[List[int]] = None
-    boundary_thickness: int = 1
     resolution: Optional[List[float]] = None  # Forwarded into compatible label targets.
     cache_dir: str = ""  # Optional output directory for auto-precomputed label_aux caches.
     targets: List[Any] = field(default_factory=list)
@@ -129,8 +95,9 @@ class ImageTransformConfig:
 
     transform_profile: Optional[str] = None
     # "none", "normal" (z-score), "0-1" (min-max), "divide-K", or "aligned-u8"
-    # (decode the fixed aligned-intensity uint8 codes of connectomics.data.normalization;
-    # use it for ExM aligned volumes so every volume stays on the shared profile).
+    # (decode fixed aligned-intensity uint8 codes, then divide by 32 for float32 [0, 1];
+    # no patch statistics, matching the aligned_u8_v1 preprocessing recipe), or
+    # "aligned-u10" (the same curve with 1023 levels in uint16, sqrt_aligned_u10_v1).
     normalize: str = "0-1"
     clip_percentile_low: float = (
         0.0  # Lower percentile for clipping (0.0 = no clip, 0.05 = 5th percentile)
@@ -192,6 +159,13 @@ class DataloaderConfig:
     # factor differs from 1.0,
     # ``data.data_transform.resize`` MUST equal the effective patch size so the
     # native crop is upsampled back exactly (a guard enforces this).
+    read_stride: Any = 1
+    # Train/val read stride per axis (scalar = Z only is NOT implied: a scalar
+    # applies to every axis). The lazy zarr dataset reads a contiguous crop of
+    # (patch - 1) * stride + 1 voxels and keeps every stride-th one, so e.g.
+    # [4, 1, 1] trains on 12 nm Z data as exact 48 nm Z decimation. Every Z phase
+    # is sampled because the crop start is random. Requires use_lazy_zarr and
+    # read_downscale == 1. Set data.<split>.resolution to the STORED grid.
     pin_memory: bool = True
     use_preloaded_cache_train: bool = True  # Preload training volumes into memory
     use_preloaded_cache_val: bool = True  # Preload validation volumes into memory
@@ -212,7 +186,6 @@ class DataloaderConfig:
     cached_sampling_sample_nonzero_mask: bool = (
         False  # Voxel approach: center crops on random nonzero mask voxels (stronger guarantee)
     )
-    reject_sampling: Optional[Dict[str, Any]] = None  # Dict with 'size_thres' and 'p' keys
     val_random_sampling: bool = (
         False  # If true, validation samples random patches, not center crops.
     )
@@ -250,7 +223,7 @@ class DataInputConfig:
     resolution: Optional[List[float]] = None  # Data resolution [z, y, x] in nm
 
     # Sub-volume kept from every volume in this split, as
-    # ``[z0, z1, y0, y1, x0, x1]`` half-open voxel bounds, applied identically
+    # half-open voxel bounds (e.g. [z0, z1, y0, y1, x0, x1] for ZYX), applied identically
     # to image/label/label_aux/mask straight after read and before any other
     # transform. ``None`` (default) keeps the whole volume.
     #
@@ -262,8 +235,9 @@ class DataInputConfig:
     # size (``patch_size + target_context``) or the dataset would silently pad;
     # ``runtime.preflight`` enforces that.
     #
-    # Only the preloaded-cache path honours this. The lazy zarr/h5 datasets
-    # raise rather than ignore it.
+    # The pairs follow the stored spatial axes, before any transpose (XYZ
+    # on NISB). Cached and lazy Zarr/H5 loaders share this convention.
+    # Lazy datasets also check the full strided or augmentation-expanded read.
     crop: Optional[List[int]] = None
 
     # Skeleton ground-truth for NERL evaluation. str path (.pkl skeleton or
@@ -273,7 +247,7 @@ class DataInputConfig:
 
     # Optional per-volume name(s) used to build per-volume output subfolders
     # in test/tune modes. None → fallback to filename stem heuristics
-    # (`runtime/output_naming.resolve_dataset_volume_stems`). str → applied
+    # (`utils/output_naming.resolve_dataset_volume_stems`). str → applied
     # to every dataset item. List[str] → indexed per item.
     # On data.train this field is advisory; train mode does not write
     # per-volume artifacts.
@@ -295,9 +269,13 @@ class AffineConfig:
 
     enabled: bool = False
     prob: float = 0.0
+    # MONAI RandAffine ranges. rotate_range[0] rotates in the YX plane, so
+    # [pi, 0, 0] keeps Z fixed. shear_range takes 3 or 6 coefficients; MONAI's
+    # 3D shear matrix is [[1, c0, c1], [c2, 1, c3], [c4, c5, 1]] (row = output
+    # axis ZYX), so three values shear Z by Y/X; [0, 0, 0, s, 0, s] shears in YX only.
     rotate_range: Tuple[float, float, float] = (0.0, 0.0, 0.0)
     scale_range: Tuple[float, float, float] = (0.0, 0.0, 0.0)
-    shear_range: Tuple[float, float, float] = (0.0, 0.0, 0.0)
+    shear_range: List[float] = field(default_factory=lambda: [0.0, 0.0, 0.0])
     # Use optional numba kernels for CPU float32 affine resampling.
     fast_resample: bool = False
 
@@ -318,6 +296,9 @@ class AxisPermuteConfig:
     enabled: bool = False
     prob: float = 1.0
     include_identity: bool = True
+    # Spatial axes (ZYX = 0, 1, 2) that may be exchanged. None = all three.
+    # Use [1, 2] for anisotropic data so Z is never swapped with an in-plane axis.
+    axes: Optional[List[int]] = None
 
 
 @dataclass
@@ -327,6 +308,9 @@ class Rotate90AllConfig:
     enabled: bool = False
     prob: float = 1.0
     include_identity: bool = True
+    # Spatial axes (ZYX = 0, 1, 2) whose plane pairs may rotate. None = all three
+    # planes. [1, 2] rotates in the YX plane only (anisotropic data).
+    axes: Optional[List[int]] = None
 
 
 @dataclass
@@ -354,6 +338,113 @@ class IntensityConfig:
     shift_intensity_offset: float = 0.1
     contrast_prob: float = 0.5
     contrast_range: Tuple[float, float] = (0.9, 1.1)
+
+
+@dataclass
+class AlignedIntensityConfig:
+    """Intensity jitter for ``normalize: aligned-u8`` (aligned_u8_v1) input.
+
+    Runs after decode, so values are model units = aligned intensity r / 32
+    (tissue median r = 1, i.e. ~1/32). Ranges are given in r units and divided
+    by the codec ceiling, so they mean the same physical thing on every volume.
+    Applied in acquisition order, each step independently with its own prob:
+
+    1. blur: Gaussian, per-axis sigma ~ U(0, blur_sigma_max_zyx) voxels of the
+       model grid (optics / PSF and fold mismatch);
+    2. gain and offset: r * mul + add (flat-field, staining, noise-offset error);
+    3. gamma: r ** gamma (contrast / texture);
+    4. noise: SD s ~ U(0, noise_std_r_max) at r = 1. noise_model "shot" scales
+       it by sqrt(r) (the v1 model: variance proportional to signal; ExPID82's fit
+       gives ~0.25 r at the tissue median), "gaussian" keeps it flat.
+
+    Output is clipped to [0, 1]. The generic ``intensity`` block (0-1 units) must
+    stay off with aligned-u8; this block refuses any other normalization.
+    """
+
+    enabled: bool = False
+    mul_add_prob: float = 0.5
+    mul_range: Tuple[float, float] = (0.9, 1.1)
+    add_range_r: Tuple[float, float] = (-0.1, 0.1)
+    gamma_prob: float = 0.0
+    gamma_range: Tuple[float, float] = (0.7, 1.4)
+    blur_prob: float = 0.0
+    blur_sigma_max_zyx: Tuple[float, float, float] = (1.0, 1.5, 1.5)
+    noise_prob: float = 0.5
+    noise_std_r_max: float = 0.25  # per-sample SD drawn from U(0, max), in r units at r = 1
+    noise_model: str = "gaussian"  # "gaussian" (flat) or "shot" (SD proportional to sqrt(r))
+
+
+@dataclass
+class LabelAppearanceConfig:
+    """Label-conditioned appearance family for microscopy domain transfer (e.g. confocal -> light-sheet).
+
+    Randomises the image *where the labels say it matters* instead of fitting one forward model.
+    Runs on the decoded aligned input (model units r / 32, tissue median r = 1) and the instance
+    label, after the geometric augmentations and before ``aligned_intensity`` (which then adds
+    blur, gain / offset, gamma and shot noise). Each op fires independently with its own prob:
+
+    1. interior gain: labelled objects' interiors scaled by g ~ U(interior_gain_range), ramping
+       from 1 at the object boundary to g at depth d ~ U(interior_depth_nm_range) nm; each object
+       is touched with interior_object_prob and gets its own jitter (x U(1 -+ jitter)). The range
+       spans both directions on purpose: S4 light-sheet interiors are brighter relative to p99
+       but *lower* relative to the extracellular space than ExPID82 (DATA-030).
+    2. rim gain: the labelled voxels within rim_width_nm of an object boundary (default one XY
+       voxel) scaled by U(rim_gain_range).
+    3. puncta soft-clip: above the patch's q-th percentile (q ~ U(puncta_knee_pct_range)) the
+       slope becomes c ~ U(puncta_slope_range): compressed bright tails / sparse puncta.
+    4. haze: r <- (1 - w) r + w G_sigma(r) + b, w ~ U(haze_weight_range), sigma ~ U(haze_sigma_nm_range)
+       nm (isotropic in nm), b ~ U(haze_offset_r_range) r units: out-of-focus light lifting the lows.
+    5. Z-only blur: Gaussian along Z only, sigma ~ U(zblur_sigma_nm_range) nm. Light-sheet S4 keeps its
+       XY texture but is far more coherent across planes than confocal ExPID82 decimated to the same
+       grid; aligned_intensity's blur acts on XY and Z together and cannot produce that.
+    6. Z-correlated noise: Gaussian noise smoothed with sigma (U(znoise_corr_z_range), znoise_corr_xy)
+       voxels, renormalised, SD ~ U(0, znoise_std_r_max) at r = 1 (times sqrt(r) for "shot"):
+       fused multi-view light-sheet noise.
+    7. PSF (off by default; runs after 5, before 6): anisotropic Gaussian, sigma_xy ~ U(psf_sigma_xy_nm_range),
+       sigma_z ~ U(psf_sigma_z_nm_range) nm. With psf_vary_prob a second PSF is drawn and the two are
+       blended along a random direction, so the PSF varies *within* the patch (fused multi-camera
+       light-sheet, sheet waist). Set the ranges from a measured target PSF, not by eye.
+    haze_sigma_z_planes_range gives op 4 a Z extent in planes (thick-sheet out-of-focus light).
+
+    Labelled-only ops (1, 2) never touch label 0. Where the GT is sparse (ExPID82 is ~57 %
+    labelled), interior_object_prob < 1 and a gain range on both sides of 1 keep brightness from
+    becoming a "this is a labelled object" cue. voxel_size_zyx_nm is the model grid the patch
+    is on (train resolution x read_stride) and is required when enabled.
+    """
+
+    enabled: bool = False
+    voxel_size_zyx_nm: Optional[List[float]] = None
+    interior_prob: float = 0.5
+    interior_gain_range: Tuple[float, float] = (0.75, 1.5)
+    interior_depth_nm_range: Tuple[float, float] = (30.0, 60.0)
+    interior_object_prob: float = 0.7
+    interior_object_jitter: float = 0.1
+    rim_prob: float = 0.5
+    rim_gain_range: Tuple[float, float] = (0.8, 1.3)
+    rim_width_nm: Optional[float] = None  # None = one XY voxel
+    puncta_prob: float = 0.5
+    puncta_knee_pct_range: Tuple[float, float] = (99.0, 99.9)
+    puncta_slope_range: Tuple[float, float] = (0.1, 0.5)
+    haze_prob: float = 0.5
+    haze_weight_range: Tuple[float, float] = (0.0, 0.6)
+    haze_sigma_nm_range: Tuple[float, float] = (50.0, 300.0)
+    haze_offset_r_range: Tuple[float, float] = (0.0, 0.3)
+    zblur_prob: float = 0.5
+    zblur_sigma_nm_range: Tuple[float, float] = (36.0, 72.0)
+    znoise_prob: float = 0.5
+    znoise_std_r_max: float = 0.05
+    znoise_corr_z_range: Tuple[float, float] = (2.0, 3.0)
+    znoise_corr_xy: float = 0.5
+    znoise_model: str = "shot"  # "shot" (SD x sqrt(r)) or "gaussian"
+    # None = haze is isotropic in nm (above). A range = the haze Gaussian's Z sigma in planes
+    # (XY stays haze_sigma_nm_range): a sheet thicker than the Z step lights the neighbouring planes.
+    haze_sigma_z_planes_range: Optional[Tuple[float, float]] = None
+    psf_prob: float = 0.0
+    psf_sigma_xy_nm_range: Tuple[float, float] = (0.0, 0.0)
+    psf_sigma_z_nm_range: Tuple[float, float] = (0.0, 0.0)
+    psf_vary_prob: float = (
+        0.0  # given the PSF op fires: blend two PSF draws along a random direction
+    )
 
 
 @dataclass
@@ -484,7 +575,7 @@ class MissingPartsConfig:
 
     enabled: bool = False
     prob: float = 0.0
-    hole_range: Tuple[float, float] = (8, 32)
+    hole_range: Tuple[float, float] = (0.1, 0.3)
 
 
 @dataclass
@@ -534,6 +625,15 @@ class AugmentationConfig:
     individually controlled via its ``enabled`` flag.
     """
 
+    # Execution backend: "monai" (default legacy CPU MONAI pipeline) or "native"
+    # (GPU-first batched pipeline in ``connectomics/augment/`` with over-cropping).
+    backend: str = "monai"
+    # When backend == "native", expand dataset crops by each spatial transform's
+    # required halo so warps/misalignments sample real border tissue.
+    overcrop: bool = True
+    # Native elastic displacement field generator: "coarse" or "simplex".
+    elastic_mode: str = "coarse"
+
     # Mutual exclusion for the legacy/heavier defect family. BANIS-style
     # slice_drop/slice_shift remain independent to match their original event
     # model and are not included in this OneOf group.
@@ -547,6 +647,8 @@ class AugmentationConfig:
     rotate: RotateConfig = field(default_factory=RotateConfig)
     elastic: ElasticConfig = field(default_factory=ElasticConfig)
     intensity: IntensityConfig = field(default_factory=IntensityConfig)
+    aligned_intensity: AlignedIntensityConfig = field(default_factory=AlignedIntensityConfig)
+    label_appearance: LabelAppearanceConfig = field(default_factory=LabelAppearanceConfig)
     view_dropout: ViewDropoutConfig = field(default_factory=ViewDropoutConfig)
 
     # Artifact simulation augmentations

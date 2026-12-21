@@ -1,7 +1,7 @@
 import numpy as np
 
 from connectomics.data.augmentation.augment_ops import smart_normalize
-from connectomics.data.augmentation.transforms import RandViewDropoutd
+from connectomics.data.augmentation.intensity import RandViewDropoutd
 
 
 def test_smart_normalize_can_scale_views_independently():
@@ -18,4 +18,3 @@ def test_view_dropout_drops_exactly_one_complete_channel():
     result = transform({"image": np.ones((2, 3, 4, 5), dtype=np.float32)})["image"]
     channel_sums = result.reshape(2, -1).sum(axis=1)
     assert sorted(channel_sums.tolist()) == [0.0, 60.0]
-

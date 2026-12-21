@@ -2,7 +2,8 @@
 
 > Deep learning for 2D/3D electron-microscopy (EM) connectomics: train, predict, decode and
 > evaluate segmentation of neurons, mitochondria, synapses and nuclei. PyTorch Lightning +
-> MONAI, YAML configs, one entry point: `python scripts/main.py --config <yaml> --mode train|test`.
+> MONAI and YAML configs. Run `pytc --config <yaml> --mode train|test` after installation.
+> Try `pytc --demo` or `pytc-demo` for a CPU smoke test. Use `pytc-download --list` to browse datasets.
 
 ## Segment neurons in a new EM volume (pretrained, no training)
 

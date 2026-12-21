@@ -11,7 +11,7 @@ Everything runs on CPU in one script, [`decode_aff.py`](decode_aff.py):
 |---|---|---|
 | `fetch` | reads a box of the affinity layer (3 channels, uint8) and, with `--em`, the EM | `aff.h5`, `em.h5`, `box.json` |
 | `decode` | ABISS watershed fragments, waterz mean-affinity agglomeration at each threshold, small-segment clean-up | `frag_h<H>.h5`, `seg_h<H>_t<t>.h5`, `decode.json` |
-| `evaluate` | PyTC morphology analysis of every `seg_*.h5`; one table of merge and split proxies | `eval/`, `sweep.json`, `sweep.md` |
+| `evaluate` | PyTC morphology analysis of every `seg_*.h5`; one table of merge and split proxies | `eval/`, `sweep.json`, `$OUT/sweep.md` |
 | `publish` | one segmentation -> precomputed layer at the box's position | the layer |
 
 ## Install
@@ -45,7 +45,7 @@ OUT=runs/dlgn_v4
 python decode_aff.py fetch --aff $AFF --bbox 84992 69120 4800 87040 71168 5088 \
     --bbox-resolution 4 4 30 --em --out $OUT
 python decode_aff.py decode --out $OUT          # ws high 0.99, 0.999 x t 0.3 ... 0.7 = 10 segs
-python decode_aff.py evaluate --out $OUT        # prints sweep.md
+python decode_aff.py evaluate --out $OUT        # prints $OUT/sweep.md
 python decode_aff.py publish --out $OUT --seg seg_h0.99_t0.3.h5 \
     --layer gs://YOUR_BUCKET/dlgn/seg_v4_h0.99_t0.3
 ```

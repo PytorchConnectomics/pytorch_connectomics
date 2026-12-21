@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import argparse
 import logging
+import sys
 from pathlib import Path
+from typing import Sequence
 
 from ..config import (
     Config,
@@ -12,17 +14,16 @@ from ..config import (
     resolve_default_profiles,
     validate_config,
 )
-from ..config.hardware import get_accelerator_device_count, resolve_runtime_resource_sentinels
 from ..config.pipeline import print_config, resolve_data_paths, update_from_cli
 from .preflight import validate_runtime_coherence
 
 logger = logging.getLogger(__name__)
 
 
-def parse_args():
+def parse_args(argv: Sequence[str] | None = None):
     """Parse command line arguments."""
     parser = argparse.ArgumentParser(
-        description="PyTorch Connectomics Training with Hydra Config",
+        description="PyTorch Connectomics Training with OmegaConf Config",
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
 
@@ -30,12 +31,12 @@ def parse_args():
         "--config",
         required=False,
         type=str,
-        help="Path to Hydra YAML config file",
+        help="Path to YAML config file",
     )
     parser.add_argument(
         "--demo",
         action="store_true",
-        help="Run quick demo with the packaged synthetic config (auto fast-dev-run=1)",
+        help="Run quick demo with the packaged minimal config (auto fast-dev-run=1)",
     )
     parser.add_argument(
         "--debug-config",
@@ -159,7 +160,7 @@ def parse_args():
         help="Config overrides in key=value format (e.g., data.dataloader.batch_size=8)",
     )
 
-    return parser.parse_args()
+    return parser.parse_args(argv)
 
 
 def _default_train_output_base(config_path: Path) -> str:
@@ -173,6 +174,8 @@ def _default_train_output_base(config_path: Path) -> str:
 
 def setup_config(args) -> Config:
     """Load, merge, validate, and return the runtime config for the requested mode."""
+    from ..config.hardware import get_accelerator_device_count, resolve_runtime_resource_sentinels
+
     logger.info("Loading config: %s", args.config)
     cfg = load_config(args.config)
 
@@ -196,7 +199,7 @@ def setup_config(args) -> Config:
 
     # Resolve top-level save_path after profile/stage resolution so
     # default-stage merges cannot overwrite the YAML-stem default.
-    if not getattr(cfg, "save_path", None):
+    if not cfg.save_path:
         cfg.save_path = _default_train_output_base(config_path)
     else:
         cfg.save_path = str(Path(cfg.save_path))
@@ -269,9 +272,6 @@ def setup_config(args) -> Config:
         cfg.model.output_size = [64, 64, 64]
         cfg.data.dataloader.patch_size = [64, 64, 64]
         cfg.model.mednext.size = "S"
-        if getattr(cfg.data, "cellmap", None):
-            cfg.data.cellmap["input_array_info"]["shape"] = [64, 64, 64]
-            cfg.data.cellmap["target_array_info"]["shape"] = [64, 64, 64]
 
     cfg = resolve_runtime_resource_sentinels(cfg, print_results=True)
 
@@ -300,4 +300,38 @@ def setup_config(args) -> Config:
     return cfg
 
 
-__all__ = ["parse_args", "setup_config"]
+def main(argv: Sequence[str] | None = None) -> None:
+    """Parse CLI options, resolve config, and dispatch the requested runtime mode."""
+    args = parse_args(argv)
+
+    from ..utils.torch_safe_globals import register_torch_safe_globals
+    from .dispatch import dispatch_runtime, prepare_cli_args, suppress_nonzero_rank_stdout
+
+    suppress_nonzero_rank_stdout()
+    logging.basicConfig(level=logging.INFO, format="%(message)s", stream=sys.stdout)
+    register_torch_safe_globals()
+
+    prepare_cli_args(args)
+
+    mode_labels = {
+        "train": "Training",
+        "test": "Testing",
+        "tune": "Parameter Tuning",
+        "tune-test": "Parameter Tuning + Testing",
+    }
+    mode_label = mode_labels.get(args.mode, args.mode.capitalize())
+    print("\n" + "=" * 60)
+    print(f"PyTorch Connectomics | {mode_label}")
+    print("=" * 60)
+    cfg = setup_config(args)
+
+    dispatch_runtime(args, cfg)
+
+
+def main_demo(argv: Sequence[str] | None = None) -> None:
+    """Run the quick minimal demo (``pytc-demo`` console script)."""
+    extra_args = list(sys.argv[1:] if argv is None else argv)
+    main(["--demo", *extra_args])
+
+
+__all__ = ["main", "main_demo", "parse_args", "setup_config"]

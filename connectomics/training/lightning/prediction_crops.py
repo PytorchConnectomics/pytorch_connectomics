@@ -17,6 +17,7 @@ from ...data.processing.affinity import (
 )
 from ...data.processing.misc import get_padsize
 from ...utils.channel_slices import resolve_channel_indices, resolve_channel_range
+from ...utils.config_access import cfg_get
 from ...utils.model_outputs import get_inference_select_channel
 
 logger = logging.getLogger(__name__)
@@ -132,25 +133,12 @@ def _resolve_reference_spatial_shape_after_crop_pad(
     return unchanged_prefix + cropped_suffix
 
 
-def _mapping_get(obj: Any, key: str, default: Any = None) -> Any:
-    if obj is None:
-        return default
-    if isinstance(obj, dict):
-        return obj.get(key, default)
-    if hasattr(obj, "get"):
-        try:
-            return obj.get(key, default)
-        except TypeError:
-            pass
-    return getattr(obj, key, default)
-
-
 def _resolve_output_head_target_slice(module, output_head: Optional[str]) -> Any:
     if not output_head:
         return None
     heads = getattr(getattr(module.cfg, "model", None), "heads", None)
-    head_cfg = _mapping_get(heads, output_head, None)
-    return _mapping_get(head_cfg, "target_slice", None)
+    head_cfg = cfg_get(heads, output_head, None)
+    return cfg_get(head_cfg, "target_slice", None)
 
 
 def _resolve_affinity_offsets_for_inference_output(

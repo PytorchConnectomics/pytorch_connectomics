@@ -2,7 +2,7 @@ import numpy as np
 import pytest
 import torch
 
-from connectomics.data.processing import distance as distance_mod
+from connectomics.data.processing import skeleton_edt as distance_mod
 from connectomics.data.processing.build import count_stacked_label_transform_channels
 from connectomics.data.processing.transforms import MultiTaskLabelTransformd
 
@@ -11,7 +11,7 @@ THIN_NECK = (4, 4, 9)
 
 
 def _make_dumbbell_label() -> np.ndarray:
-    label = np.zeros((9, 9, 19), dtype=np.int32)
+    label: np.ndarray = np.zeros((9, 9, 19), dtype=np.int32)
     label[2:7, 2:7, 1:6] = 1
     label[2:7, 2:7, 13:18] = 1
     label[4, 4, 6:13] = 1

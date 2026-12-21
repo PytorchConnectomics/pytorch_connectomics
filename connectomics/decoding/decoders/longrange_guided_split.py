@@ -12,6 +12,8 @@ import h5py
 import numpy as np
 from scipy import ndimage
 
+from connectomics.utils.coordinates import triple
+
 from ..utils import cast2dtype
 
 __all__ = ["longrange_guided_split"]
@@ -129,8 +131,8 @@ def _compute_label_stats(source: Any, *, ignore_label: int = 0) -> dict[int, _La
         label: _LabelStats(
             label=label,
             voxels=int(count),
-            lo=tuple(int(v) for v in lo),
-            hi=tuple(int(v) for v in hi),
+            lo=triple(int(v) for v in lo),
+            hi=triple(int(v) for v in hi),
         )
         for label, (count, lo, hi) in raw_stats.items()
     }
@@ -436,11 +438,10 @@ def _split_candidates(
 ) -> tuple[np.ndarray, list[dict[str, object]]]:
     if assignment not in {"nearest", "seeded_watershed"}:
         raise ValueError(
-            "longrange_guided_split assignment currently supports 'nearest' "
-            "and 'seeded_watershed'."
+            "longrange_guided_split assignment currently supports 'nearest' and 'seeded_watershed'."
         )
 
-    output = primary.astype(np.uint64, copy=True)
+    output: np.ndarray = primary.astype(np.uint64, copy=True)
     next_label = _resolve_new_label_start(new_label_start, primary, guide_stats)
     decisions: list[dict[str, object]] = []
 

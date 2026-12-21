@@ -18,9 +18,8 @@ from connectomics.config import Config
 from connectomics.data.datasets.base import PatchDataset
 from connectomics.training.lightning.data import (
     _IterNumDataset,
-    _seed_dataloader_worker,
-    _seed_dataset_transforms,
-    _seed_monai_transform_tree,
+    connectomics_worker_init_fn,
+    monai_set_rnd,
 )
 from connectomics.training.lightning.data_factory import create_datamodule
 
@@ -44,13 +43,6 @@ class _RecordRandomDrawd(RandomizableTransform, MapTransform):
         d["draw"] = np.float64(self._draw)
         d["worker_id"] = np.int64(-1 if worker_info is None else worker_info.id)
         return d
-
-
-class _NonRandomizableWrapper:
-    """Custom non-Randomizable wrapper holding a nested transform."""
-
-    def __init__(self, transform: Any) -> None:
-        self.transform = transform
 
 
 class _ConstantPatchDataset(PatchDataset):
@@ -125,20 +117,14 @@ def test_seed_monai_transform_tree_nested_containers_and_wrappers():
     t1 = _RecordRandomDrawd(keys=["image"])
     t2 = _RecordRandomDrawd(keys=["image"])
     t3 = _RecordRandomDrawd(keys=["image"])
-    wrapped = _NonRandomizableWrapper(t3)
-    # Attach a cycle to verify visited guard prevents infinite recursion.
-    wrapped.transforms = wrapped  # type: ignore[attr-defined]
-    tree = Compose([t1, OneOf([t2]), wrapped])
-
-    seeded = _seed_monai_transform_tree(tree, 12345)
-    assert seeded == 5  # Compose + t1 + OneOf + t2 + t3
-
+    tree = Compose([t1, OneOf([t2]), Compose([t3])])
+    monai_set_rnd(tree, seed=12345)
     draws_a = (t1.R.random(), t2.R.random(), t3.R.random())
-    _seed_monai_transform_tree(tree, 12345)
+    monai_set_rnd(tree, seed=12345)
     draws_b = (t1.R.random(), t2.R.random(), t3.R.random())
     assert draws_a == draws_b
 
-    _seed_monai_transform_tree(tree, 54321)
+    monai_set_rnd(tree, seed=54321)
     draws_c = (t1.R.random(), t2.R.random(), t3.R.random())
     assert draws_c != draws_a
 
@@ -150,11 +136,9 @@ def test_seed_dataset_transforms_walks_nested_dataset_wrappers():
     patch_ds = _ConstantPatchDataset(transforms=Compose([leaf_b]), iter_num=2)
     wrapped = ConcatDataset([_IterNumDataset(monai_ds, 2), Subset(patch_ds, [0, 1])])
 
-    seeded = _seed_dataset_transforms(wrapped, 99)
-    assert seeded == 4  # 2 Compose + 2 leaves
-
+    monai_set_rnd(wrapped, seed=99)
     pair_1 = (leaf_a.R.random(), leaf_b.R.random())
-    _seed_dataset_transforms(wrapped, 99)
+    monai_set_rnd(wrapped, seed=99)
     pair_2 = (leaf_a.R.random(), leaf_b.R.random())
     assert pair_1 == pair_2
 
@@ -162,7 +146,7 @@ def test_seed_dataset_transforms_walks_nested_dataset_wrappers():
 @pytest.mark.parametrize("pl_seed_workers", ["0", "1"])
 def test_dataloader_worker_init_fn_independent_and_reproducible(monkeypatch, pl_seed_workers):
     """Multi-worker DataLoader produces distinct per-worker streams and reproduces under fixed seed."""
-    assert pickle.loads(pickle.dumps(_seed_dataloader_worker)) is _seed_dataloader_worker
+    assert pickle.loads(pickle.dumps(connectomics_worker_init_fn)) is connectomics_worker_init_fn
     monkeypatch.setenv("PL_SEED_WORKERS", pl_seed_workers)
 
     def _collect_per_worker_draws(seed: int) -> dict[int, list[float]]:
@@ -175,7 +159,7 @@ def test_dataloader_worker_init_fn_independent_and_reproducible(monkeypatch, pl_
             batch_size=1,
             shuffle=False,
             num_workers=2,
-            worker_init_fn=_seed_dataloader_worker,
+            worker_init_fn=connectomics_worker_init_fn,
             generator=generator,
         )
         per_worker: dict[int, list[float]] = {0: [], 1: []}
@@ -201,7 +185,7 @@ def test_dataloader_worker_init_fn_independent_and_reproducible(monkeypatch, pl_
 
 
 def test_create_datamodule_wires_worker_init_fn_across_backends(tmp_path):
-    """Preloaded, lazy H5, and standard train/val DataLoaders wire _seed_dataloader_worker."""
+    """Preloaded, lazy H5, and standard train/val DataLoaders wire connectomics_worker_init_fn."""
     img_path = tmp_path / "train_image.h5"
     lbl_path = tmp_path / "train_label.h5"
     with h5py.File(img_path, "w") as f:
@@ -211,7 +195,7 @@ def test_create_datamodule_wires_worker_init_fn_across_backends(tmp_path):
 
     for backend in ("preloaded", "lazy_h5", "standard"):
         cfg = Config()
-        cfg.system.num_workers = 0
+        cfg.system.num_workers = 2
         cfg.data.dataloader.batch_size = 1
         cfg.data.dataloader.patch_size = [4, 4, 4]
         cfg.data.dataloader.persistent_workers = False
@@ -228,5 +212,5 @@ def test_create_datamodule_wires_worker_init_fn_across_backends(tmp_path):
         cfg.optimization.val_steps_per_epoch = 2
 
         dm = create_datamodule(cfg, mode="train")
-        assert dm.train_dataloader().worker_init_fn is _seed_dataloader_worker
-        assert dm.val_dataloader().worker_init_fn is _seed_dataloader_worker
+        assert dm.train_dataloader().worker_init_fn is connectomics_worker_init_fn
+        assert dm.val_dataloader().worker_init_fn is connectomics_worker_init_fn

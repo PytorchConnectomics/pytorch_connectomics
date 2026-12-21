@@ -153,6 +153,4 @@ A few sanity-check signals:
   duration is whether TTA is enabled.
 
 For a multi-task variant that adds a signed distance transform head,
-see the sibling configs under ``tutorials/`` (``mito_betaseg.yaml`` and
-``mito_betaseg_banis_v{0,1,2}.yaml`` use this style on a different
-dataset).
+see ``tutorials/mito_betaseg.yaml`` for an example on another dataset.

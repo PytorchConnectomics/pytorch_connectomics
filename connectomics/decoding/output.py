@@ -77,7 +77,8 @@ def write_decoded_outputs(
     if predictions.ndim >= 4:
         actual_batch_size = predictions.shape[0]
     elif predictions.ndim == 3:
-        if len(filenames) > 0 and predictions.shape[0] == len(filenames):
+        # A 3D array with one filename is one decoded (D, H, W) volume, even when D == 1.
+        if len(filenames) > 1 and predictions.shape[0] == len(filenames):
             actual_batch_size = predictions.shape[0]
         else:
             actual_batch_size = 1
@@ -97,12 +98,14 @@ def write_decoded_outputs(
 
     for idx in range(actual_batch_size):
         if idx >= len(filenames):
-            logger.warning(
-                f"write_decoded_outputs - no filename for batch index {idx}, skipping"
-            )
+            logger.warning(f"write_decoded_outputs - no filename for batch index {idx}, skipping")
             continue
 
-        sample = np.squeeze(predictions[idx])
+        sample = predictions[idx]
+        # Drop only an explicit leading singleton channel axis (1, D, H, W) -> (D, H, W);
+        # never np.squeeze() across spatial axes (which collapses 1-slice 3D volumes).
+        if sample.ndim == 4 and sample.shape[0] == 1:
+            sample = sample[0]
         volume_dir = output_dir / filenames[idx]
         volume_dir.mkdir(parents=True, exist_ok=True)
         out_path = volume_dir / f"{artifact_stem}.h5"

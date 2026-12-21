@@ -10,7 +10,6 @@ from __future__ import annotations
 from typing import List, Optional, Union
 
 import numpy as np
-from scipy.ndimage import zoom
 
 from .io import _read_image_with_channel
 from .utils import rgb_to_seg
@@ -67,7 +66,7 @@ def reconstruct_volume_from_tiles(
     y1 = min(y1o, y1m)
     x1 = min(x1o, x1m)
 
-    result = background_value * np.ones((z1 - z0, y1 - y0, x1 - x0), data_type)
+    result: np.ndarray = background_value * np.ones((z1 - z0, y1 - y0, x1 - x0), data_type)
 
     tile_h = tile_size[0] if isinstance(tile_size, list) else tile_size
     tile_w = tile_size[1] if isinstance(tile_size, list) else tile_size
@@ -94,6 +93,11 @@ def reconstruct_volume_from_tiles(
                     continue
 
                 if tile_ratio != 1:
+                    from ...utils.monai_compat import require_optional_packages
+
+                    require_optional_packages("tile_ratio resizing", [("scipy", "scipy")])
+                    from scipy.ndimage import zoom
+
                     patch = zoom(
                         patch,
                         [tile_ratio, tile_ratio, 1],

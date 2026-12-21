@@ -1,6 +1,7 @@
 # Augmentation Profile Library
 #
-# Usage:  data.augmentation.profile: aug_standard
+# Usage:  default.data.augmentation.profile: aug_standard
+#         (or train.data.augmentation.profile: aug_standard)
 #
 # Profiles are organized by strength. Each is self-contained:
 # pick ONE profile, then override individual fields as needed.
@@ -11,7 +12,7 @@
 #   aug_strong     — Small datasets, overfitting prevention
 #   aug_em_neuron  — Aggressive EM augmentation for neuron segmentation
 #   aug_banis      — BANIS reproduction augmentation
-#   aug_instance   — Instance segmentation (adds copy-paste + mixup)
+#   aug_instance   — Instance segmentation (adds copy-paste)
 #   aug_superres   — Super-resolution / multi-scale learning
 
 augmentation_profiles:
@@ -339,11 +340,10 @@ augmentation_profiles:
       gaussian_noise_std: 0.5
 
   # ---------------------------------------------------------------------------
-  # aug_instance: Standard + copy-paste + mixup
+  # aug_instance: Standard + copy-paste
   # ---------------------------------------------------------------------------
   # Use for: instance segmentation (neuron, mitochondria, synapse).
-  # Copy-paste creates synthetic training pairs; mixup regularizes small datasets.
-  # Requires batch_size > 1 for mixup.
+  # Copy-paste creates synthetic training pairs.
   aug_instance:
 
     flip:
@@ -376,8 +376,11 @@ augmentation_profiles:
       max_obj_ratio: 0.7
       rotation_angles: [30, 60, 90, 120, 150, 180, 210, 240, 270, 300, 330]
       border: 3
+    # Mixup is disabled: it needs two samples, and the per-sample pipeline
+    # cannot provide them (RandMixupd was a silent no-op here; the builder now
+    # rejects mixup.enabled=true).
     mixup:
-      enabled: true
+      enabled: false
       prob: 0.3
       alpha_range: [0.7, 0.9]
 

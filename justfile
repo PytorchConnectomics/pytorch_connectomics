@@ -15,6 +15,14 @@ default:
 install env_name="pytc":
     python install.py --install-type basic --python 3.11 --env-name "{{env_name}}"
 
+# Install slim training or inference dependencies into an existing PyTorch environment.
+install-gpu profile="train":
+    python scripts/install_gpu.py --profile "{{profile}}"
+
+# Validate the public tutorials against the current schema.
+validate-tutorials:
+    python scripts/validate_tutorial_configs.py --glob 'tutorials/*.yaml' --glob 'tutorials/**/*.yaml'
+
 # Check the active env: imports, GPU kernel support, one tiny CUDA op.
 #   just verify               # human-readable; exits non-zero on failure
 #   just verify --json        # machine-readable
@@ -68,7 +76,7 @@ download-list:
 # Training Commands
 # ============================================================================
 
-# Train (e.g., just train mito_lucchi++/mito_lucchi++, just train mito_lucchi++/mito_lucchi++)
+# Train (e.g., just train mito_lucchi++/mito_lucchi++)
 # Uses architecture specified in tutorials/{{dataset}}.yaml
 train dataset *ARGS='':
     python scripts/main.py --config tutorials/{{dataset}}.yaml {{ARGS}}

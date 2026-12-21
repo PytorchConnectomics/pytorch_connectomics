@@ -3,11 +3,10 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any, List, Optional, Sequence, Union
+from typing import Any, List, Optional, Sequence, Union, cast
 
 import torch.nn as nn
 
-from ...config.pipeline.dict_utils import cfg_get as _cfg_get
 from ...models.losses.metadata import (
     LossCallKind,
     LossMetadata,
@@ -15,6 +14,7 @@ from ...models.losses.metadata import (
     get_loss_metadata_for_module,
 )
 from ...utils.channel_slices import ChannelRangeSelector, normalize_channel_range_selector
+from ...utils.config_access import cfg_get as _cfg_get
 from ...utils.model_outputs import resolve_head_target_slice
 
 
@@ -96,6 +96,8 @@ def compile_loss_terms_from_config(
             f"{len(loss_functions)} loss functions were built. These must match."
         )
 
+    _SELF_BALANCING_BCE_LOSSES = ("PerChannelBCEWithLogitsLoss", "ScnpLoss")
+
     def _parse_pos_weight(
         term_cfg: Any,
         term_idx: int,
@@ -105,9 +107,10 @@ def compile_loss_terms_from_config(
         raw = _cfg_get(term_cfg, "pos_weight", None)
         if raw is None:
             # Keep BCE-family losses unweighted by default unless explicitly set.
-            # PerChannelBCEWithLogitsLoss handles its own per-channel pos_weight
-            # internally, so the orchestrator must not add class balancing on top.
-            if loss_name in ("WeightedBCEWithLogitsLoss", "PerChannelBCEWithLogitsLoss"):
+            # PerChannelBCEWithLogitsLoss and ScnpLoss handle per-channel
+            # pos_weight internally, so the orchestrator must not add global
+            # class balancing on top.
+            if loss_name == "WeightedBCEWithLogitsLoss" or loss_name in _SELF_BALANCING_BCE_LOSSES:
                 return 1.0
             return None
         if isinstance(raw, str):
@@ -117,11 +120,20 @@ def compile_loss_terms_from_config(
                     f"losses[{term_idx}] pos_weight must be a positive number "
                     f"or 'auto', got {raw!r}"
                 )
-            return "auto"
-        value = float(raw)
-        if value <= 0:
-            raise ValueError(f"losses[{term_idx}] pos_weight must be > 0, got {value}")
-        return value
+            parsed: Union[float, str] = "auto"
+        else:
+            value = float(raw)
+            if value <= 0:
+                raise ValueError(f"losses[{term_idx}] pos_weight must be > 0, got {value}")
+            parsed = value
+        if loss_name in _SELF_BALANCING_BCE_LOSSES and parsed != 1.0:
+            raise ValueError(
+                f"losses[{term_idx}] uses {loss_name}, which computes per-channel "
+                "class balancing internally (via kwargs.auto_pos_weight / "
+                "kwargs.max_pos_weight). Do not set term-level pos_weight "
+                f"(got {raw!r}); omit pos_weight or set it to 1.0."
+            )
+        return parsed
 
     for term_idx, term_cfg in enumerate(losses_list):
         term_keys = set(term_cfg.keys()) if hasattr(term_cfg, "keys") else set()
@@ -261,8 +273,8 @@ def compile_loss_terms_from_config(
                 name=f"term_{term_idx}",
                 loss_index=loss_index,
                 coefficient=coefficient,
-                call_kind=call_kind,
-                target_kind=target_kind,
+                call_kind=cast(LossCallKind, call_kind),
+                target_kind=cast(TargetKind, target_kind),
                 pred_head=pred_head,
                 pred_slice=pred_slice,
                 pred2_head=pred2_head,

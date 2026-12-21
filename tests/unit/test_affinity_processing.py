@@ -13,7 +13,7 @@ from connectomics.data.processing.build import count_stacked_label_transform_cha
 
 
 def _banis_comp_affinities_reference(seg: np.ndarray, long_range: int = 10):
-    """Reference copied from BANIS comp_affinities semantics.
+    """Reference copied from lib/banis/data.py::comp_affinities semantics.
 
     Returns ``(values, mask)`` both bool, mirroring the new explicit-mask
     contract emitted by ``seg_to_affinity``.

@@ -33,8 +33,11 @@ def _load_script():
 
 def _init_args(output: Path) -> SimpleNamespace:
     return SimpleNamespace(
-        output=str(output), levels=2, chunk=[8, 8, 8],
-        resolution=[10.0, 10.0, 10.0], force=True,
+        output=str(output),
+        levels=2,
+        chunk=[8, 8, 8],
+        resolution=[10.0, 10.0, 10.0],
+        force=True,
     )
 
 

@@ -42,8 +42,7 @@
 # `GroupNorm(num_groups=C, num_channels=C)` and NO running statistics, so the
 # forward pass depends on the window's spatial extent; the zero-shot
 # [144,144,144] would invert the trained Z-thin anisotropy. Both window keys
-# must live in YAML, never on the CLI: `inference.window` is copied into the
-# runtime-owned `inference.sliding_window` alias, and the `default.inference`
+# must live in YAML, never on the CLI: the `default.inference`
 # stage merge can clobber a pre-resolution CLI override. At the inherited
 # `overlap: 0.5` the strides are (24,48,48) and 1008 % 24 == 1008 % 48 == 0, so
 # every chunk's window lattice keeps the same phase and the seams stay
