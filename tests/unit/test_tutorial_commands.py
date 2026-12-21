@@ -43,7 +43,12 @@ def test_snemi_keeps_test_labels_out_of_prediction():
     prediction = command("snemi", "test")
     assert "reproduce_snemi.py" in prediction
     assert "test-labels" not in prediction
-    assert "evaluate_snemi3d.py" in command("snemi", "score")
+    score = command("snemi", "score")
+    assert score.startswith("pytc-bench compare snemi")
+    assert "--pred outputs/snemi-xy/test-input.h5" in score
+    assert "--reference datasets/SNEMI/test-labels.h5" in score
+    assert "--out outputs/snemi-xy/metrics.json" in score
+    assert score in command("snemi", "score", "--prompt")
     assert "--mode test" in command("lucchi++", "test")
 
 

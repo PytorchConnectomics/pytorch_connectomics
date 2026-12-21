@@ -29,13 +29,13 @@ and omits optimizer state.
 Set up SNEMI3D on a GPU
 -----------------------
 
-Run from the repository root. If you already have PyTC with MedNeXt and pytc-bench, activate that environment and run the final check.
+Run from the repository root. If you already have PyTC with MedNeXt, activate that environment and run the last two commands to install pytc-bench 0.2.0 and check the GPU.
 
 .. code-block:: bash
 
    python install.py --install-type gpu --env-name pytc-gpu
    conda activate pytc-gpu
-   python -m pip install "pytc-bench @ git+https://github.com/PytorchConnectomics/pytc-bench@5648fc9a6130a7373943ee6ee894ea44840d46c4"
+   python -m pip install --upgrade "pytc-bench @ git+https://github.com/PytorchConnectomics/pytc-bench@6785119ec38d8ee652c443af9da96ea822eff1aa"
    python scripts/check_install.py --gpu
 
 Get the SNEMI3D data
@@ -97,13 +97,14 @@ Use a fresh output directory. This runner combines 16 views per window, runs ABI
 Score the fixed segmentation
 ----------------------------
 
-Use the test labels only for the final comparison. The TSV reports adapted Rand error, precision and recall on the challenge crop.
+For a retrospective comparison, give ``pytc-bench`` the final prediction and reference. It reports adapted Rand error, precision, recall and both file hashes. Choose a new JSON path for each comparison.
 
 .. code-block:: bash
 
-   python scripts/evaluate_snemi3d.py outputs/snemi-xy/test-input.h5 \
-     --ground-truth datasets/SNEMI/test-labels.h5 --crop challenge \
-     --output outputs/snemi-xy/metrics.tsv --fail-on-skip
+   pytc-bench compare snemi \
+     --pred outputs/snemi-xy/test-input.h5 \
+     --reference datasets/SNEMI/test-labels.h5 \
+     --out outputs/snemi-xy/metrics.json
 
 To :doc:`use a coding agent <../running>`, print a prompt with ``python scripts/tutorial.py snemi test --prompt``.
 
@@ -132,12 +133,16 @@ ABISS and 1,976 after R6. If decoding fails, reuse the saved predictions.
 Check a fixed prediction
 ------------------------
 
-For a local retrospective comparison with the reference labels, run the
-separate evaluator once the prediction is fixed. The challenge crop is
-``[25:75, 97:928, 97:928]`` in ZYX. The recorded precision was 0.976999
-and recall was 0.968435. Floating-point differences across hardware and
-libraries can change merges. Keep test labels out of model and parameter
-selection.
+``pytc-bench compare`` reads the two full-size HDF5 files under key ``main``.
+It applies the SNEMI card's ``gc`` crop, ``[25:75, 97:928, 97:928]`` in ZYX,
+and records a local retrospective comparison in ``metrics.json``.
+The recorded precision was 0.976999 and recall was 0.968435. Floating-point
+differences across hardware and libraries can change merges.
+
+Keep reference labels out of model and parameter selection.
+``pytc-bench eval`` reserves the held-out test split for the external
+evaluator. Follow the `submission instructions <https://github.com/PytorchConnectomics/pytc-bench#snemi>`_
+for an official challenge result.
 
 ONNX inference
 --------------

@@ -17,12 +17,12 @@ then set up PyTC, get the data and choose **A or B**.
 
 ## Set up Lucchi++ on a GPU
 
-Run from the repository root. If you already have PyTC with MedNeXt and pytc-bench, activate that environment and run the final check.
+Run from the repository root. If you already have PyTC with MedNeXt, activate that environment and run the last two commands to install pytc-bench 0.2.0 and check the GPU.
 
 ```bash
 python install.py --install-type gpu --env-name pytc-gpu
 conda activate pytc-gpu
-python -m pip install "pytc-bench @ git+https://github.com/PytorchConnectomics/pytc-bench@5648fc9a6130a7373943ee6ee894ea44840d46c4"
+python -m pip install --upgrade "pytc-bench @ git+https://github.com/PytorchConnectomics/pytc-bench@6785119ec38d8ee652c443af9da96ea822eff1aa"
 python scripts/check_install.py --gpu
 ```
 

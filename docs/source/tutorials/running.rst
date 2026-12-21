@@ -7,7 +7,8 @@ Choose a dataset and follow its guide from the root of a PyTC checkout.
 Both guides show how to test a released checkpoint or train your own.
 
 - :doc:`SNEMI3D <neuron/snemi3d>` segments neurons. Build ABISS, predict
-  the segmentation, then score the fixed result on the challenge crop.
+  the segmentation, then use ``pytc-bench compare`` for a retrospective
+  comparison with an explicit reference on the challenge crop.
 - :doc:`Lucchi++ <mito/lucchi>` segments mitochondria. Its test command
   predicts a foreground mask and reports Jaccard in the same run.
 

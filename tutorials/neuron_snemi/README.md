@@ -20,12 +20,12 @@ Both paths use the same decoder and evaluator.
 
 ## Set up SNEMI3D on a GPU
 
-Run from the repository root. If you already have PyTC with MedNeXt and pytc-bench, activate that environment and run the final check.
+Run from the repository root. If you already have PyTC with MedNeXt, activate that environment and run the last two commands to install pytc-bench 0.2.0 and check the GPU.
 
 ```bash
 python install.py --install-type gpu --env-name pytc-gpu
 conda activate pytc-gpu
-python -m pip install "pytc-bench @ git+https://github.com/PytorchConnectomics/pytc-bench@5648fc9a6130a7373943ee6ee894ea44840d46c4"
+python -m pip install --upgrade "pytc-bench @ git+https://github.com/PytorchConnectomics/pytc-bench@6785119ec38d8ee652c443af9da96ea822eff1aa"
 python scripts/check_install.py --gpu
 ```
 
@@ -82,12 +82,13 @@ python scripts/reproduce_snemi.py \
 
 ## Score the fixed segmentation
 
-Use the test labels only for the final comparison. The TSV reports adapted Rand error, precision and recall on the challenge crop.
+For a retrospective comparison, give `pytc-bench` the final prediction and reference. It reports adapted Rand error, precision, recall and both file hashes. Choose a new JSON path for each comparison.
 
 ```bash
-python scripts/evaluate_snemi3d.py outputs/snemi-xy/test-input.h5 \
-  --ground-truth datasets/SNEMI/test-labels.h5 --crop challenge \
-  --output outputs/snemi-xy/metrics.tsv --fail-on-skip
+pytc-bench compare snemi \
+  --pred outputs/snemi-xy/test-input.h5 \
+  --reference datasets/SNEMI/test-labels.h5 \
+  --out outputs/snemi-xy/metrics.json
 ```
 
 To [use a coding agent](../README.md#print-a-command-or-an-agent-prompt), print a prompt with `python scripts/tutorial.py snemi test --prompt`.
@@ -101,8 +102,10 @@ To [use a coding agent](../README.md#print-a-command-or-an-agent-prompt), print 
   `--config` and `--checkpoint` and choose a fresh output directory.
 - `outputs/snemi-xy/test-input.h5` stores the final segmentation in `main`
   (ZYX). The reference run produced 1,976 nonzero segments.
-- `outputs/snemi-xy/metrics.tsv` scores the crop `[25:75, 97:928, 97:928]`.
-  Training and hardware differences can change the result.
+- `outputs/snemi-xy/metrics.json` records the comparison on the
+  `[25:75, 97:928, 97:928]` crop. Keep the reference out of model selection.
+  For an official challenge submission, follow the
+  [pytc-bench submission instructions](https://github.com/PytorchConnectomics/pytc-bench#snemi).
 
 See the [method and ONNX notes](https://pytorchconnectomics.github.io/pytorch_connectomics/tutorials/neuron/snemi3d.html)
 for the window normalization, affinity stitching and network input format.

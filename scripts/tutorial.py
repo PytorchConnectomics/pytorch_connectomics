@@ -60,11 +60,13 @@ cmake --build abiss/build --target ws acme agg -j 3""",
         Step(
             "score",
             "Score the fixed segmentation",
-            "Use the test labels only for the final comparison. The TSV reports adapted Rand error, "
-            "precision and recall on the challenge crop.",
-            """python scripts/evaluate_snemi3d.py outputs/snemi-xy/test-input.h5 \\
-  --ground-truth datasets/SNEMI/test-labels.h5 --crop challenge \\
-  --output outputs/snemi-xy/metrics.tsv --fail-on-skip""",
+            "For a retrospective comparison, give `pytc-bench` the final prediction and reference. "
+            "It reports adapted Rand error, precision, recall and both file hashes. "
+            "Choose a new JSON path for each comparison.",
+            """pytc-bench compare snemi \\
+  --pred outputs/snemi-xy/test-input.h5 \\
+  --reference datasets/SNEMI/test-labels.h5 \\
+  --out outputs/snemi-xy/metrics.json""",
         ),
     ]
 
@@ -90,11 +92,11 @@ class Tutorial:
             Step(
                 "setup",
                 f"Set up {self.label} on a GPU",
-                "Run from the repository root. If you already have PyTC with MedNeXt and pytc-bench, "
-                "activate that environment and run the final check.",
+                "Run from the repository root. If you already have PyTC with MedNeXt, activate that "
+                "environment and run the last two commands to install pytc-bench 0.2.0 and check the GPU.",
                 """python install.py --install-type gpu --env-name pytc-gpu
 conda activate pytc-gpu
-python -m pip install "pytc-bench @ git+https://github.com/PytorchConnectomics/pytc-bench@5648fc9a6130a7373943ee6ee894ea44840d46c4"
+python -m pip install --upgrade "pytc-bench @ git+https://github.com/PytorchConnectomics/pytc-bench@6785119ec38d8ee652c443af9da96ea822eff1aa"
 python scripts/check_install.py --gpu""",
             ),
             Step(
