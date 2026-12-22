@@ -1,8 +1,9 @@
 from __future__ import annotations
 
 import numpy as np
-from scipy.ndimage import distance_transform_edt
 from skimage.morphology import binary_dilation
+
+from .edt import _fast_edt
 
 
 def split_multichannel_mask(label_data: np.ndarray) -> np.ndarray:
@@ -102,29 +103,25 @@ def weight_unet3d(seg, w0=10.0, w1=5.0, sigma=5):
 
 
 def weight_unet2d(seg, w0=10.0, w1=5.0, sigma=5):
+    import fastremap
+
     min_val = 1.0
     max_val = max(w0, w1)
-
-    masks = split_multichannel_mask(seg)
-    N, H, W = masks.shape
-    if N < 2:  # Number of foreground segments is smaller than 2.
-        weight_map = (seg != 0).astype(np.float32) * w1
+    ids = fastremap.unique(seg)
+    ids = ids[ids > 0]
+    if ids.size < 2:
+        weight_map = (seg > 0).astype(np.float32) * w1
         return np.clip(weight_map, min_val, max_val)
 
-    distance = []
-    foreground = np.zeros((H, W), dtype=np.uint8)
-    for i in range(N):
-        binary = (masks[i] != 0).astype(np.uint8)
-        foreground = np.maximum(foreground, binary)
-        dist = distance_transform_edt(1 - binary)
-        distance.append(dist)
+    d1 = np.full(seg.shape, np.inf, dtype=np.float32)
+    d2 = np.full(seg.shape, np.inf, dtype=np.float32)
+    for idx in ids:
+        dist = _fast_edt((seg != idx).astype(np.uint8), (1.0, 1.0), black_border=False, parallel=1)
+        closer = dist < d1
+        d2 = np.where(closer, d1, np.minimum(d2, dist))
+        d1 = np.where(closer, dist, d1)
 
-    distance = np.stack(distance, 0)
-    distance = np.partition(distance, 1, axis=0)
-    d1 = distance[0, :, :]
-    d2 = distance[1, :, :]
-    weight_map = w0 * np.exp((-1 * (d1 + d2) ** 2) / (2 * (sigma**2)))
-    weight_map = weight_map * (1 - foreground).astype(np.float32)
-    weight_map += foreground.astype(np.float32) * w1
-
+    fg = seg > 0
+    weight_map = np.float32(w0) * np.exp(-((d1 + d2) ** 2) / np.float32(2 * (sigma**2)))
+    weight_map = np.where(fg, np.float32(w1), weight_map)
     return np.clip(weight_map, min_val, max_val)

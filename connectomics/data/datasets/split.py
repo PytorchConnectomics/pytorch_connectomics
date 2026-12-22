@@ -14,7 +14,7 @@ from typing import Any, Optional, Sequence, Tuple, Union, cast
 import numpy as np
 import torch
 
-from connectomics.utils.monai_compat import KeysCollection, MapTransform
+from connectomics.utils.transforms import KeysCollection, MapTransform
 
 logger = logging.getLogger(__name__)
 
@@ -492,13 +492,13 @@ def save_split_masks_h5(
 
 
 # ============================================================================
-# MONAI Transform for applying splits during data loading
+# Transform for applying splits during data loading
 # ============================================================================
 
 
 class ApplyVolumetricSplitd(MapTransform):
     """
-    MONAI transform to apply volumetric split during data loading.
+    transform to apply volumetric split during data loading.
 
     This transform extracts a spatial region from loaded volumes based on
     split metadata stored in the data dictionary. It supports automatic
@@ -516,7 +516,7 @@ class ApplyVolumetricSplitd(MapTransform):
         allow_missing_keys: Don't raise error if key is missing
 
     Example:
-        >>> from monai.transforms import Compose
+        >>> from connectomics.utils.transforms import Compose
         >>> transforms = Compose([
         ...     LoadImaged(keys=['image', 'label']),
         ...     ApplyVolumetricSplitd(keys=['image', 'label']),

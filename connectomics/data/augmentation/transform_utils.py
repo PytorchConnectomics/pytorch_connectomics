@@ -1,4 +1,4 @@
-"""Shared helpers for MONAI map-style augmentation transforms."""
+"""Shared helpers for map-style augmentation transforms."""
 
 from __future__ import annotations
 
@@ -80,7 +80,7 @@ def sample_non_identity_permutation(
     spatial_rank: int,
 ) -> np.ndarray:
     """Sample a spatial permutation that is not the identity."""
-    identity = np.arange(spatial_rank, dtype=np.int64)
+    identity: np.ndarray = np.arange(spatial_rank, dtype=np.int64)
     for _ in range(8):
         permutation = rng.permutation(spatial_rank)
         if not np.array_equal(permutation, identity):
@@ -92,7 +92,8 @@ def sample_non_identity_rotate_ks(rng: np.random.RandomState) -> Tuple[int, int,
     """Sample quarter-turn counts that are not all zero."""
     rotate_ks = (0, 0, 0)
     for _ in range(8):
-        rotate_ks = tuple(int(rng.randint(0, 4)) for _ in range(3))
+        z, y, x = rng.randint(0, 4, size=3)
+        rotate_ks = int(z), int(y), int(x)
         if any(k != 0 for k in rotate_ks):
             return rotate_ks
     return rotate_ks

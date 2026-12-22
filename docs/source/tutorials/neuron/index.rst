@@ -7,4 +7,5 @@ Neuron Segmentation
    :maxdepth: 1
 
    snemi3d
+   emneuron
    nisb

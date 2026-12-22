@@ -24,6 +24,18 @@ pipeline_profiles:
         activation_profile: act_bcd
       test_time_augmentation:
         ensemble_mode: mean
+  abiss:
+    model:
+      out_channels: 3
+      loss:
+        profile: loss_per_channel
+    data:
+      label_transform:
+        profile: label_abiss
+    inference:
+      model:
+        activation_profile: act_binary
+
   aff9:
     model:
       out_channels: 9
@@ -34,7 +46,7 @@ pipeline_profiles:
         profile: label_affinity_9
     decoding:
       steps:
-        - template: decoding_waterz
+        - template: decoding_abiss
     inference:
       model:
         activation_profile: act_binary
@@ -50,7 +62,7 @@ pipeline_profiles:
         profile: label_aff12
     decoding:
       steps:
-        - template: decoding_waterz
+        - template: decoding_abiss
     inference:
       model:
         select_channel: [0, 1, 2]
@@ -67,7 +79,7 @@ pipeline_profiles:
         profile: label_aff9_sdt
     decoding:
       steps:
-        - template: decoding_waterz
+        - template: decoding_abiss
     inference:
       model:
         activation_profile: act_bd

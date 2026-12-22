@@ -30,7 +30,7 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install pytest pytest-cov einops
           python -m pip install "pytc-bench[erl] @ git+https://github.com/PytorchConnectomics/pytc-bench@135be7d4eed1aa3dc720098ea5e8b96d4ea71441"
-          python -m pip install -e ".[fast]"
+          python -m pip install -e ".[fast,analysis]"
       - name: Check public documentation and run the packaged demo
         run: |
           python scripts/lint_agent_docs.py

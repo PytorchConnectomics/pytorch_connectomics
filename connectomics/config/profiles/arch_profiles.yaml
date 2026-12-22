@@ -1,4 +1,3 @@
-
 arch_profiles:
   mednext_s:
     arch:
@@ -24,21 +23,3 @@ arch_profiles:
       type: mednext
     mednext:
       size: L
-
-  monai_unet:
-    arch:
-      type: monai_unet
-    monai:
-      filters: [32, 64, 128, 256]
-
-  rsunet:
-    arch:
-      type: rsunet
-    rsunet:
-      width: [18, 36, 48, 64, 80]
-      norm: group
-      activation: elu
-      num_groups: 4
-      down_factors: [[1, 2, 2], [1, 2, 2], [1, 2, 2], [1, 2, 2]]
-      depth_2d: 1
-      kernel_2d: [1, 3, 3]

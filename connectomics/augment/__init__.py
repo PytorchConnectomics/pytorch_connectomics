@@ -1,6 +1,6 @@
 """Standalone GPU-first 3D connectomics augmentation & target package.
 
-Strictly isolated from MONAI, Lightning, OmegaConf, and the rest of
+Strictly isolated from Lightning, OmegaConf, and the rest of
 ``connectomics.*`` (depends only on Python stdlib, NumPy, and PyTorch).
 """
 

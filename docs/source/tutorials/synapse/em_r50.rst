@@ -93,7 +93,7 @@ that ships in ``syn_cremi.yaml``.
           # set true if you trained with WeightedCE / softmax.
           exclusive: false
 
-The rest of the CREMI config (RSUNet, anisotropic 18 × 256 × 256
+The rest of the CREMI config (MedNeXt-S, anisotropic 16 × 256 × 256
 patches, sliding-window inference, EMA, augmentation profile) carries
 over.
 
@@ -150,7 +150,7 @@ your model was trained with ``WeightedCE``.
   spatial directionality, typically after the first cosine
   decay phase. Rejection sampling plus higher foreground weights
   is essential — without it, pre and post collapse to all-zeros.
-- **Inference** is identical to the CREMI flow (same RSUNet, same
+- **Inference** is identical to the CREMI flow (same MedNeXt-S, same
   sliding window). The decoder runs in CPU and is fast.
 - **Reporting** the published EM-R50 F1 is computed against the
   Lin et al. 2020 evaluation script. Comparable code lives in the

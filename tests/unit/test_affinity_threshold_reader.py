@@ -118,6 +118,10 @@ def test_process_reader_and_decode(tmp_path):
     buf = tmp_path / "buf"
     buf.mkdir()
     write(path, data)
+    kwargs = {"channels": [2, 0, 1], "bbox": (3, 17, 2, 7, 1, 5)}
+    actual = read(path, 0.66, num_workers=3, buffer_dir=str(buf), **kwargs)
+    np.testing.assert_array_equal(actual, read(path, 0.66, num_workers=1, **kwargs))
+    pytest.importorskip("numba")
     hard = read(path, 0.66, num_workers=3, buffer_dir=str(buf))
     actual = connected_components_affinity_3d_slab(hard, num_workers=2, parallel="threads")
     from tests.unit.test_affinity_cc_slab import assert_partition_equal, numba_reference

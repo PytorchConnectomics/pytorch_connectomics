@@ -11,11 +11,11 @@ import os
 import h5py
 import numpy as np
 import pytest
-from monai.transforms import Compose
 
 from connectomics.data.datasets import create_data_dicts_from_paths
 from connectomics.data.io.transforms import LoadVolumed
 from connectomics.training.lightning.data import ConnectomicsDataModule
+from connectomics.utils.transforms import Compose
 
 
 @pytest.fixture
@@ -81,7 +81,7 @@ def create_dummy_lucchi_data(base_path):
 
 
 def test_data_dicts_creation(data_paths):
-    """Test MONAI data dictionary creation."""
+    """Test data dictionary creation."""
     train_data_dicts = create_data_dicts_from_paths(
         image_paths=data_paths["train_image_paths"],
         label_paths=data_paths["train_label_paths"],
@@ -92,7 +92,7 @@ def test_data_dicts_creation(data_paths):
 
 
 def test_connectomics_datamodule(data_paths):
-    """Test ConnectomicsDataModule with MONAI datasets."""
+    """Test ConnectomicsDataModule with datasets."""
     transforms = Compose(
         [
             LoadVolumed(keys=["image", "label"]),
@@ -158,7 +158,7 @@ def test_cached_datamodule(data_paths):
 
 
 def test_transform_integration(data_paths):
-    """Test MONAI transform pipeline integration."""
+    """Test transform pipeline integration."""
     transforms = Compose(
         [
             LoadVolumed(keys=["image", "label"]),
@@ -191,25 +191,25 @@ def test_transform_integration(data_paths):
 def test_lucchi_synthetic_fit_infer_decode_evaluate(data_paths, tmp_path):
     """Run real 2-step trainer.fit() + infer -> decode -> evaluate on synthetic Lucchi H5 data."""
     import torch
-    from monai.transforms import RandSpatialCropd, ScaleIntensityd, ToTensord
 
     from connectomics.config.pipeline import from_dict
     from connectomics.decoding.stage import run_decoding_stage
     from connectomics.evaluation import EvaluationContext, run_evaluation_stage
     from connectomics.inference import InferenceManager, run_prediction_inference
     from connectomics.training.lightning import ConnectomicsModule, create_trainer
+    from connectomics.utils.transforms import Lambdad, RandSpatialCropd, ToTensord
 
     cfg = from_dict(
         {
             "system": {"num_gpus": 0, "num_workers": 0, "seed": 42},
             "save_path": str(tmp_path),
-            "data": {"dataloader": {"patch_size": [16, 16, 16], "batch_size": 1}},
+            "data": {"dataloader": {"patch_size": [16, 16, 32], "batch_size": 1}},
             "model": {
-                "arch": {"type": "monai_basic_unet3d"},
-                "input_size": [16, 16, 16],
+                "arch": {"type": "mednext_custom"},
+                "input_size": [16, 16, 32],
                 "in_channels": 1,
                 "out_channels": 1,
-                "monai": {"filters": [4, 8], "norm": "group", "num_groups": 1},
+                "mednext": {"base_channels": 4, "block_counts": [1] * 9, "exp_r": 1},
                 "loss": {
                     "losses": [
                         {
@@ -231,7 +231,7 @@ def test_lucchi_synthetic_fit_infer_decode_evaluate(data_paths, tmp_path):
             },
             "monitor": {"checkpoint": {"save_top_k": 0, "save_last": False}},
             "inference": {
-                "window": {"window_size": [16, 16, 16], "overlap": 0.0},
+                "window": {"window_size": [16, 16, 32], "overlap": 0.0},
                 "test_time_augmentation": {"enabled": False},
             },
             "decoding": {
@@ -249,8 +249,8 @@ def test_lucchi_synthetic_fit_infer_decode_evaluate(data_paths, tmp_path):
     patch_transforms = Compose(
         [
             LoadVolumed(keys=["image", "label"]),
-            ScaleIntensityd(keys=["image"]),
-            RandSpatialCropd(keys=["image", "label"], roi_size=(16, 16, 16), random_size=False),
+            Lambdad(keys=["image"], func=lambda x: x / 255.0),
+            RandSpatialCropd(keys=["image", "label"], roi_size=(16, 16, 32), random_size=False),
             ToTensord(keys=["image", "label"], dtype=torch.float32),
         ]
     )
@@ -285,7 +285,7 @@ def test_lucchi_synthetic_fit_infer_decode_evaluate(data_paths, tmp_path):
 
     probs = torch.sigmoid(preds).detach().cpu().numpy()
     decode_result = run_decoding_stage(cfg, probs)
-    assert decode_result.postprocessed.shape[-3:] == (16, 16, 16)
+    assert decode_result.postprocessed.shape[-3:] == (16, 16, 32)
 
     captured: dict = {}
     eval_ctx = EvaluationContext(

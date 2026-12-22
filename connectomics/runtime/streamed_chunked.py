@@ -36,6 +36,7 @@ from ..inference.chunked import _validate_precomputed_alignment, predict_chunk_w
 from ..inference.lazy_readers import get_lazy_image_reference_shape
 from ..inference.output import apply_prediction_transform
 from ..utils.decode_spec import normalize_decode_modes, resolve_decode_modes_from_cfg
+from ..utils.dependencies import require_optional_packages
 from ..utils.provenance import raw_provenance
 from ..utils.union_find import UnionFind
 
@@ -68,6 +69,9 @@ def _resolve_decode_affinity_cc_kwargs(cfg: Any) -> dict[str, Any]:
             f"orphan_fill=false; got backend={backend!r}, "
             f"orphan_fill={kwargs.get('orphan_fill', False)!r}."
         )
+    if backend != "cupy":
+        # The decoder falls back to cc3d without numba, which breaks the rule above.
+        require_optional_packages("Chunked decoding", [("numba", "numba")])
     channels = kwargs.get("affinity_channels")
     if channels is not None and len(channels) != 3:
         raise ValueError(f"affinity_channels must select exactly 3 channels, got {len(channels)}")

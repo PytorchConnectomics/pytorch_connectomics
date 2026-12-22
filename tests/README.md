@@ -24,7 +24,7 @@ Fast, isolated tests for individual components:
 - **test_registry_basic.py** - Basic registry functionality
 - **test_loss_functions.py** - Loss function implementations
 - **test_augmentations.py** - Data augmentations
-- **test_monai_transforms.py** - MONAI transform wrappers
+- **test_label_transforms.py** - Label transforms
 - **test_em_augmentations.py** - EM-specific augmentations
 
 Run unit tests only:

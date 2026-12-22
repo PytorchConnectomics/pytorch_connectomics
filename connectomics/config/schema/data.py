@@ -170,7 +170,7 @@ class DataloaderConfig:
     use_preloaded_cache_train: bool = True  # Preload training volumes into memory
     use_preloaded_cache_val: bool = True  # Preload validation volumes into memory
     persistent_workers: bool = True
-    # Caching (MONAI)
+    # Caching
     use_cache: bool = False
     cache_rate: float = 1.0
     use_lazy_zarr: bool = False  # Lazy crop-on-read for zarr volumes (no full preload)
@@ -269,15 +269,13 @@ class AffineConfig:
 
     enabled: bool = False
     prob: float = 0.0
-    # MONAI RandAffine ranges. rotate_range[0] rotates in the YX plane, so
-    # [pi, 0, 0] keeps Z fixed. shear_range takes 3 or 6 coefficients; MONAI's
+    # RandAffine ranges. rotate_range[0] rotates in the YX plane, so
+    # [pi, 0, 0] keeps Z fixed. shear_range takes 3 or 6 coefficients; the
     # 3D shear matrix is [[1, c0, c1], [c2, 1, c3], [c4, c5, 1]] (row = output
     # axis ZYX), so three values shear Z by Y/X; [0, 0, 0, s, 0, s] shears in YX only.
     rotate_range: Tuple[float, float, float] = (0.0, 0.0, 0.0)
     scale_range: Tuple[float, float, float] = (0.0, 0.0, 0.0)
     shear_range: List[float] = field(default_factory=lambda: [0.0, 0.0, 0.0])
-    # Use optional numba kernels for CPU float32 affine resampling.
-    fast_resample: bool = False
 
 
 @dataclass
@@ -625,9 +623,8 @@ class AugmentationConfig:
     individually controlled via its ``enabled`` flag.
     """
 
-    # Execution backend: "monai" (default legacy CPU MONAI pipeline) or "native"
-    # (GPU-first batched pipeline in ``connectomics/augment/`` with over-cropping).
-    backend: str = "monai"
+    # CPU supports all targets. Native batches supported transforms on the accelerator.
+    backend: str = "cpu"
     # When backend == "native", expand dataset crops by each spatial transform's
     # required halo so warps/misalignments sample real border tissue.
     overcrop: bool = True

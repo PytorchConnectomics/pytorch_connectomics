@@ -372,7 +372,7 @@ Examples:
   # Mix config with additional volumes
   python -i scripts/visualize_neuroglancer.py \\
     --config tutorials/mito_lucchi++/mito_lucchi++.yaml --mode test \\
-    --volumes prediction:image:outputs/lucchi_monai_unet/results/test_im_prediction.h5:5-5-5
+    --volumes prediction:image:outputs/mito_lucchi++/results/test_im_prediction.h5:5-5-5
 
   # Select from glob pattern by index or filename
   python -i scripts/visualize_neuroglancer.py \\
@@ -541,9 +541,10 @@ def crop_volumes_to_bbox(
         else:
             data, vol_type, vol_resolution, vol_offset = vol_data
 
+        crop_slices: tuple[slice, ...]
         if data.ndim == 3:
             spatial_shape = data.shape
-            crop_slices: tuple[slice, ...] = (
+            crop_slices = (
                 slice(zmin, zmax),
                 slice(ymin, ymax),
                 slice(xmin, xmax),

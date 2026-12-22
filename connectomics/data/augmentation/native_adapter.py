@@ -1,7 +1,7 @@
 """Bridge between PyTC YAML configs and the isolated ``connectomics.augment`` package.
 
 Kept strictly outside ``connectomics/augment/`` so the core GPU augmentor has
-zero dependency on PyTC config schemas, MONAI, or Lightning.
+zero dependency on PyTC config schemas or Lightning.
 """
 
 from __future__ import annotations
@@ -161,7 +161,7 @@ def validate_native_backend_config(
             f"data.augmentation.backend='native' is only supported with loaders "
             f"{sorted(_SUPPORTED_NATIVE_LOADERS)}, got loader_kind={loader_kind!r}. "
             "Enable use_preloaded_cache_train, use_lazy_zarr, or use_lazy_h5, or set "
-            "data.augmentation.backend='monai'."
+            "data.augmentation.backend='cpu'."
         )
 
     data_cfg = _cfg_get(cfg, "data", None)
@@ -188,13 +188,13 @@ def validate_native_backend_config(
     if any(abs(f - 1.0) > 1e-6 for f in factors):
         raise ValueError(
             "data.augmentation.backend='native' does not yet support non-unit "
-            f"data.dataloader.read_downscale={read_downscale!r}. Use backend='monai'."
+            f"data.dataloader.read_downscale={read_downscale!r}. Use backend='cpu'."
         )
     explicit_resize = _cfg_get(dt_cfg, "resize", None)
     if explicit_resize:
         raise ValueError(
             "data.augmentation.backend='native' does not yet support "
-            f"data.data_transform.resize={explicit_resize!r}. Use backend='monai'."
+            f"data.data_transform.resize={explicit_resize!r}. Use backend='cpu'."
         )
 
     if bool(_cfg_get(nnunet_cfg, "enabled", False)):
@@ -216,7 +216,7 @@ def validate_native_backend_config(
         if bool(_cfg_get(sub, "enabled", False)):
             raise ValueError(
                 f"data.augmentation.backend='native' does not implement "
-                f"data.augmentation.{aug_name} (enabled=true). Disable it or use backend='monai'."
+                f"data.augmentation.{aug_name} (enabled=true). Disable it or use backend='cpu'."
             )
 
     # Validate label_transform options and targets.
@@ -232,7 +232,7 @@ def validate_native_backend_config(
     if _cfg_get(lbl_cfg, "erosion_pre_augment", None):
         raise ValueError(
             "data.augmentation.backend='native' does not support "
-            "data.label_transform.erosion_pre_augment. Use backend='monai'."
+            "data.label_transform.erosion_pre_augment. Use backend='cpu'."
         )
 
     for spec in _extract_label_targets(cfg):
@@ -240,7 +240,7 @@ def validate_native_backend_config(
         if name not in _SUPPORTED_NATIVE_TARGETS:
             raise ValueError(
                 f"data.augmentation.backend='native' does not support label target {name!r} "
-                f"(supported: {sorted(_SUPPORTED_NATIVE_TARGETS)}). Use backend='monai'."
+                f"(supported: {sorted(_SUPPORTED_NATIVE_TARGETS)}). Use backend='cpu'."
             )
         if spec.get("output_key") is not None:
             raise ValueError(
@@ -252,7 +252,7 @@ def validate_native_backend_config(
         if unknown_kw:
             raise ValueError(
                 f"data.augmentation.backend='native' does not support kwargs {sorted(unknown_kw)} "
-                f"on target {name!r}. Use backend='monai'."
+                f"on target {name!r}. Use backend='cpu'."
             )
 
 
@@ -450,30 +450,30 @@ class NativeGPUAugmentPipeline:
 def is_native_augmentation_backend(cfg: Any) -> bool:
     """Return True when ``cfg.data.augmentation.backend == 'native'``."""
     aug_cfg = _cfg_get(_cfg_get(cfg, "data", None), "augmentation", None)
-    backend = str(_cfg_get(aug_cfg, "backend", "monai") or "monai").strip().lower()
-    if backend not in ("monai", "native"):
+    backend = str(_cfg_get(aug_cfg, "backend", "cpu") or "cpu").strip().lower()
+    if backend not in ("cpu", "native"):
         raise ValueError(
-            f"Unsupported data.augmentation.backend={backend!r}. Expected 'monai' or 'native'."
+            f"Unsupported data.augmentation.backend={backend!r}. Expected 'cpu' or 'native'."
         )
     return backend == "native"
 
 
-def _calibrate_monai_elastic(
+def _calibrate_elastic(
     sigma_range: Tuple[float, float],
     mag_range: Tuple[float, float],
     effective_shape: Shape3D,
     elastic_mode: Literal["coarse", "simplex"] = "coarse",
 ) -> Tuple[Tuple[int, int, int], Tuple[float, float]]:
-    """Map MONAI (sigma_range, magnitude_range) to equivalent GPU control-point params."""
+    """Map CPU (sigma_range, magnitude_range) to equivalent GPU control-point params."""
     sigma_mid = max(1.0, 0.5 * (sigma_range[0] + sigma_range[1]))
-    # MONAI GaussianFilter(3, sigma) averages U[-1, 1] noise by (2*sqrt(pi)*sigma)^(-3/2).
-    monai_factor = 1.0 / (math.sqrt(3.0) * (2.0 * math.sqrt(math.pi) * sigma_mid) ** 1.5)
+    # GaussianFilter(3, sigma) averages U[-1, 1] noise by (2*sqrt(pi)*sigma)^(-3/2).
+    gaussian_factor = 1.0 / (math.sqrt(3.0) * (2.0 * math.sqrt(math.pi) * sigma_mid) ** 1.5)
     # Compensate for 3D trilinear interpolation variance attenuation (~0.588) and
     # multi-octave independent fBm attenuation (~0.385 for 3 octaves, gain=0.5).
     interp_atten = 0.588 if elastic_mode == "coarse" else 0.385
     # FusedSpatialWarp uses ctrl ~ N(0, 1) * (scale * 0.5), so scale = 2 * target_std / atten.
-    vox_lo = max(0.0, (2.0 * mag_range[0] * monai_factor) / interp_atten)
-    vox_hi = max(vox_lo, (2.0 * mag_range[1] * monai_factor) / interp_atten)
+    vox_lo = max(0.0, (2.0 * mag_range[0] * gaussian_factor) / interp_atten)
+    vox_hi = max(vox_lo, (2.0 * mag_range[1] * gaussian_factor) / interp_atten)
     gz = max(2, min(8, int(round(effective_shape[0] / max(2.0 * sigma_mid, 1.0)))))
     gy = max(2, min(16, int(round(effective_shape[1] / max(2.0 * sigma_mid, 1.0)))))
     gx = max(2, min(16, int(round(effective_shape[2] / max(2.0 * sigma_mid, 1.0)))))
@@ -582,7 +582,7 @@ def build_native_gpu_pipeline(
     raw_mag_range = _as_tuple2_float(
         _cfg_get(el_cfg, "magnitude_range", (50.0, 150.0)), (50.0, 150.0)
     )
-    el_grid_size, el_vox_mag = _calibrate_monai_elastic(
+    el_grid_size, el_vox_mag = _calibrate_elastic(
         sigma_range, raw_mag_range, effective_shape, elastic_mode=elastic_mode
     )
     elastic_in_plane_only = effective_shape[0] * 2 < effective_shape[1]

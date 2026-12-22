@@ -1,14 +1,14 @@
 # PyTC tutorials
 
-For a complete example, start with [SNEMI3D](neuron_snemi/README.md)
-or [Lucchi++](mito_lucchi++/README.md). Each guide covers data, pretrained
+For a complete example, start with [SNEMI3D](neuron_snemi/README.md),
+[EMNeuron](neuron_segneuron/README.md) or [Lucchi++](mito_lucchi++/README.md). Each guide covers data, pretrained
 weights, training from scratch, and testing. See the
 [online guide](https://pytorchconnectomics.github.io/pytorch_connectomics/tutorials/running.html)
 for a walkthrough.
 
 ## Print a command or an agent prompt
 
-The two pilot tutorials share a command generator. It prints the available
+These three tutorials share a command generator. It prints the available
 stages, a Bash example, or a prompt suitable for any coding agent.
 
 ```bash
@@ -38,7 +38,7 @@ python scripts/main.py --config tutorials/mito_lucchi++/mito_lucchi++.yaml
 | BetaSeg mitochondria | `tutorials/mito_betaseg.yaml` | `mito_betaseg/` (pending) |
 | [SNEMI3D neurons](neuron_snemi/README.md) | [`tutorials/neuron_snemi/neuron_snemi.yaml`](neuron_snemi/neuron_snemi.yaml) | [EMA checkpoint and ONNX](https://huggingface.co/pytc/tutorial/tree/d30a3e9b212a59fc219bf2a72e727f0c48365a7c/neuron_snemi) |
 | NISB neurons | `tutorials/neuron_nisb/base_banis.yaml`, `tutorials/neuron_nisb/base_banis+.yaml` | [`neuron_nisb/`](https://huggingface.co/pytc/tutorial/tree/main/neuron_nisb) (uploaded) |
-| EMNeuron neurons (SegNeuron split) | `tutorials/neuron_segneuron/banis+.yaml` | [`neuron_segneuron/`](https://huggingface.co/pytc/tutorial/tree/main/neuron_segneuron) (uploaded) |
+| [EMNeuron neurons](neuron_segneuron/README.md) | [`tutorials/neuron_segneuron/neuron_segneuron.yaml`](neuron_segneuron/neuron_segneuron.yaml) | [EMA checkpoint](https://huggingface.co/pytc/tutorial/tree/0379195c0584c49f0183371cb55167acb6c4cad0/neuron_segneuron) |
 | Marmoset dLGN: decode and tune a precomputed affinity layer | `tutorials/neuron_dlgn/decode_aff.py` (script, see its README) | — (decode-only) |
 | NucMM nuclei | `tutorials/nuc_nucmm-z.yaml` | `nuc_nucmm-z/` (pending) |
 | CREMI synapses | `tutorials/syn_cremi.yaml` | `syn_cremi/` (pending) |

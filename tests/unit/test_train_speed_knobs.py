@@ -5,11 +5,9 @@ from types import SimpleNamespace
 
 import pytest
 import torch
-from monai.data import MetaTensor
 
 from connectomics.config.pipeline import from_dict
 from connectomics.models.architectures.mednext_models import (
-    MEDNEXT_AVAILABLE,
     build_mednext,
     build_mednext_custom,
 )
@@ -27,8 +25,8 @@ from connectomics.training.optimization.build import build_optimizer
         ("mednext", False, True, {"affinity": {"out_channels": 3}}, False, True),
         ("mednext_custom", False, True, {"affinity": {"out_channels": 3}}, False, True),
         ("mednext", True, True, {}, False, True),
-        ("monai_unet", False, False, {}, False, False),
-        ("monai_unet", False, False, {}, True, True),
+        ("nnunet", False, False, {}, False, False),
+        ("nnunet", False, False, {}, True, True),
     ],
 )
 @pytest.mark.parametrize("static", [False, True])
@@ -107,7 +105,7 @@ def test_ema_reference():
 
 @pytest.mark.parametrize("mode", [None, "max-autotune"])
 @pytest.mark.skipif(not hasattr(torch.nn.Module, "compile"), reason="Module.compile unavailable")
-def test_compile_and_metatensor(mode, monkeypatch, caplog):
+def test_compile_and_forward(mode, monkeypatch, caplog):
     cfg = from_dict(
         {
             "model": {
@@ -135,9 +133,8 @@ def test_compile_and_metatensor(mode, monkeypatch, caplog):
     types = []
     module.model.register_forward_pre_hook(lambda m, args: types.append(type(args[0])))
     plain = module.training_step({"image": x, "label": y}, 0)
-    meta = module.training_step({"image": MetaTensor(x), "label": MetaTensor(y)}, 0)
-    assert types == [torch.Tensor, torch.Tensor]
-    torch.testing.assert_close(plain, meta)
+    assert types == [torch.Tensor]
+    assert torch.isfinite(plain)
 
 
 @pytest.mark.skipif(not hasattr(torch.nn.Module, "compile"), reason="Module.compile unavailable")
@@ -155,10 +152,6 @@ def test_real_compile_keys():
 
 
 @pytest.mark.parametrize("standard", [False, True])
-@pytest.mark.skipif(
-    not MEDNEXT_AVAILABLE,
-    reason="nnunet_mednext unavailable",
-)
 def test_mednext_resume_and_freeze(standard):
     cfg = from_dict(
         {
@@ -246,10 +239,6 @@ def test_shift_sum_config_errors(model_cfg, match):
 
 
 @pytest.mark.parametrize("standard", [False, True])
-@pytest.mark.skipif(
-    not MEDNEXT_AVAILABLE,
-    reason="nnunet_mednext unavailable",
-)
 def test_shift_sum_matches_native(standard):
     from connectomics.models.architectures.mednext_models import ShiftSumDepthwiseConv3d
 
@@ -296,7 +285,7 @@ def test_shift_sum_autocast_dtype():
 
 
 @pytest.mark.parametrize("compile_enabled", [False, True])
-def test_metatensor_input_contract(compile_enabled):
+def test_tensor_input_contract(compile_enabled):
     cfg = from_dict(
         {
             "model": {
@@ -311,14 +300,14 @@ def test_metatensor_input_contract(compile_enabled):
     x, y = torch.randn(1, 1, 4, 4, 4), torch.rand(1, 1, 4, 4, 4)
     seen = []
     model.register_forward_pre_hook(lambda m, args: seen.append(type(args[0])))
-    loss = module.training_step({"image": MetaTensor(x), "label": MetaTensor(y)}, 0)
+    loss = module.training_step({"image": x, "label": y}, 0)
     loss.backward()
     grads = [p.grad.clone() for p in model.parameters()]
     model.zero_grad()
     cfg.model.compile = False
     plain = module.training_step({"image": x, "label": y}, 0)
     plain.backward()
-    assert seen[0] is (torch.Tensor if compile_enabled else MetaTensor)
+    assert seen[0] is torch.Tensor
     torch.testing.assert_close(loss, plain)
     for p, grad in zip(model.parameters(), grads):
         torch.testing.assert_close(p.grad, grad)
@@ -439,7 +428,7 @@ def test_shift_sum_eager(dtype, kernel, bias):
     ],
 )
 def test_shift_sum_eligibility(change):
-    from connectomics.models.architectures.mednext_models import _is_shift_sum_eligible
+    from connectomics.models.architectures.mednext import _is_shift_sum_eligible
 
     args = {"in_channels": 2, "out_channels": 2, "kernel_size": 3, "padding": 1, "groups": 2}
     args.update(change)

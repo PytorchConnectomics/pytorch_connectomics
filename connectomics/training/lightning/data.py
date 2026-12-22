@@ -1,7 +1,7 @@
 """
 PyTorch Lightning DataModules for connectomics datasets.
 
-Provides ConnectomicsDataModule (MONAI transform-based) and
+Provides ConnectomicsDataModule (transform-based) and
 SimpleDataModule (wraps pre-built dataloaders).
 """
 
@@ -20,9 +20,7 @@ from lightning_fabric.utilities.rank_zero import rank_zero_only
 from lightning_fabric.utilities.seed import pl_worker_init_function
 from torch.utils.data import DataLoader, Sampler
 
-from connectomics.utils.monai_compat import CacheDataset, Compose, Dataset
-from connectomics.utils.monai_compat import set_rnd as monai_set_rnd
-from connectomics.utils.monai_compat import worker_init_fn as monai_worker_init_fn
+from connectomics.utils.transforms import CacheDataset, Compose, Dataset, set_rnd, worker_init_fn
 
 from ...data.datasets.base import derive_sample_seed
 
@@ -70,8 +68,8 @@ def connectomics_worker_init_fn(worker_id: int) -> None:
     2. Seeds ``torch``, Python ``random``, and ``numpy`` per ``(base_seed, worker_id, rank)``
        via Lightning's ``pl_worker_init_function`` using PyTorch's per-worker/per-epoch
        ``worker_info.seed`` (``torch.initial_seed()``).
-    3. Seeds all MONAI ``Randomizable`` transforms on the worker's dataset via
-       ``monai.data.utils.worker_init_fn`` (and mixes global rank when ``rank != 0`` so
+    3. Seeds all ``Randomizable`` transforms on the worker's dataset via
+       ``worker_init_fn`` (and mixes global rank when ``rank != 0`` so
        DDP ranks never duplicate augmentation streams).
     """
     _pin_worker_threads()
@@ -83,17 +81,17 @@ def connectomics_worker_init_fn(worker_id: int) -> None:
     pl_worker_init_function(worker_id)
 
     if worker_info is not None:
-        monai_worker_init_fn(worker_id)
+        worker_init_fn(worker_id)
         global_rank = int(getattr(rank_zero_only, "rank", 0) or 0)
         if global_rank != 0:
             ss = np.random.SeedSequence([worker_seed, int(worker_id), global_rank])
             rank_seed = int(ss.generate_state(1, dtype=np.uint32)[0])
-            monai_set_rnd(worker_info.dataset, seed=rank_seed)
+            set_rnd(worker_info.dataset, seed=rank_seed)
 
 
 class ConnectomicsDataModule(pl.LightningDataModule):
     """
-    Lightning DataModule using MONAI Dataset/CacheDataset.
+    Lightning DataModule using Dataset/CacheDataset.
 
     Used as a fallback when pre-loaded cache is not enabled.
     Transforms (including loading and cropping) are applied on-the-fly.
@@ -335,7 +333,7 @@ class _IterNumDataset(torch.utils.data.Dataset):
                 int(self._shared_epoch.value),
                 index,
             )
-            monai_set_rnd(self.dataset, seed=sample_seed)
+            set_rnd(self.dataset, seed=sample_seed)
             random.seed(sample_seed)
             np.random.seed(sample_seed % (2**32))
         return self.dataset[index % len(self.dataset)]

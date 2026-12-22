@@ -25,6 +25,8 @@ foreground is reported. ``--agglomerate`` also scores greedy mean-affinity agglo
 each (filled) ABISS result (decoder ``abiss+agglo``), once per ``--agglo-contact-prior``
 (pseudo-edges of affinity 0 that make two large segments need a large contact; 0 = plain mean).
 
+``--seg`` scores a finished segmentation as it is, without decoding or filling.
+
 Writes one TSV row per (volume, GT file, parameter set).
 """
 
@@ -144,12 +146,44 @@ def fill_unlabeled(seg: np.ndarray) -> np.ndarray:
     return seg[tuple(idx)]
 
 
+def score_segmentation(args: argparse.Namespace) -> None:
+    """Append one row per GT volume for a finished segmentation."""
+    seg = read_any(args.seg)
+    new = not Path(args.out).exists()
+    with open(args.out, "a", newline="") as f:
+        writer = csv.DictWriter(f, fieldnames=FIELDS, delimiter="\t", lineterminator="\n")
+        if new:
+            writer.writeheader()
+        for path in args.gt:
+            gt = read_any(path)
+            gt = np.where(gt < 0, 0, gt).astype(np.int64)
+            if gt.shape != seg.shape:
+                raise ValueError(f"{path}: GT {gt.shape} vs segmentation {seg.shape}")
+            if args.check_skimage:
+                check_skimage(gt, seg)
+            result = scores(gt, seg)
+            print(args.volume, f"ARE {result['are']:.6f}  VI (paper) {result['vi_old']:.6f}")
+            row = dict(
+                volume=args.volume,
+                gt=Path(path).stem,
+                decoder="file",
+                params=json.dumps({"seg": Path(args.seg).name}),
+                n_seg=int(np.count_nonzero(np.unique(seg))),
+                unlabeled_fg=float((seg[gt > 0] == 0).mean()),
+                seconds=0.0,
+                **result,
+            )
+            writer.writerow({k: round(v, 6) if isinstance(v, float) else v for k, v in row.items()})
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
     ap.add_argument("--volume", required=True, help="name written to the TSV")
-    ap.add_argument("--pred", required=True, help="affinity h5/npy, (C, Z, Y, X)")
+    source = ap.add_mutually_exclusive_group(required=True)
+    source.add_argument("--pred", help="affinity h5/npy, (C, Z, Y, X)")
+    source.add_argument("--seg", help="finished segmentation h5/npy/tif, (Z, Y, X)")
     ap.add_argument("--gt", required=True, nargs="+", help="GT label volume(s) on the same grid")
     ap.add_argument("--out", required=True, help="TSV to append to")
     ap.add_argument("--abiss-home", default=os.environ.get("PYTC_ABISS_HOME"))
@@ -196,6 +230,9 @@ def main() -> None:
         "--check-skimage", action="store_true", help="assert equality with skimage once"
     )
     args = ap.parse_args()
+    if args.seg:
+        score_segmentation(args)
+        return
     if not args.abiss_home:
         ap.error("set --abiss-home or PYTC_ABISS_HOME to an ABISS checkout with build/ws")
 

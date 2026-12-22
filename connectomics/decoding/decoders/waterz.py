@@ -321,7 +321,7 @@ def _naive_waterz_relabel(
     global_max_id: int,
     pair_arrays: Sequence[np.ndarray],
 ) -> np.ndarray:
-    from waterz.region_graph import merge_id
+    from ...data.processing.bbox import merge_id
 
     if global_max_id <= 0:
         return np.zeros(1, dtype=np.uint64)

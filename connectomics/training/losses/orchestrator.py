@@ -21,15 +21,9 @@ from ...models.losses import (
     LossMetadata,
     get_loss_metadata_for_module,
 )
+from ...models.losses.overlap import DiceLoss
 from ...utils.channel_slices import resolve_channel_range
-from ...utils.monai_compat import HAS_MONAI
 from .plan import LossTermSpec, compile_loss_terms_from_config
-
-_MonaiDiceLoss: type[nn.Module] | None = None
-if HAS_MONAI:
-    from monai.losses import DiceLoss
-
-    _MonaiDiceLoss = DiceLoss
 
 logger = logging.getLogger(__name__)
 
@@ -100,88 +94,6 @@ def _masked_elementwise_regression_loss(
         zero,
     )
     return mean_val.to(dtype=pred.dtype)
-
-
-def _masked_dice_loss(
-    dice_fn: Any,
-    pred: torch.Tensor,
-    target: torch.Tensor,
-    valid_for_pred: torch.Tensor,
-    valid_for_target: torch.Tensor,
-) -> torch.Tensor:
-    """Exact masked Dice loss applying spatial validity after activation and one-hot encoding."""
-    acc_dtype = torch.promote_types(pred.dtype, torch.float32)
-    valid_any = valid_for_pred.any()
-
-    probs = pred
-    if getattr(dice_fn, "sigmoid", False):
-        probs = torch.sigmoid(probs)
-    n_pred_ch = int(probs.shape[1])
-    if getattr(dice_fn, "softmax", False) and n_pred_ch > 1:
-        probs = torch.softmax(probs, dim=1)
-    other_act = getattr(dice_fn, "other_act", None)
-    if other_act is not None:
-        probs = other_act(probs)
-
-    if getattr(dice_fn, "to_onehot_y", False) and n_pred_ch > 1:
-        safe_tgt = torch.where(
-            valid_for_target,
-            target.to(dtype=torch.long),
-            torch.zeros((), device=target.device, dtype=torch.long),
-        )
-        safe_idx = safe_tgt[:, 0] if safe_tgt.ndim == probs.ndim else safe_tgt
-        target_f = F.one_hot(safe_idx, num_classes=n_pred_ch).movedim(-1, 1).to(dtype=probs.dtype)
-    else:
-        target_f = target.to(dtype=probs.dtype)
-
-    v_mask = valid_for_pred
-    if not getattr(dice_fn, "include_background", True) and n_pred_ch > 1:
-        probs = probs[:, 1:]
-        target_f = target_f[:, 1:]
-        v_mask = v_mask[:, 1:]
-
-    v_f = v_mask.to(dtype=probs.dtype)
-    probs = probs * v_f
-    target_f = target_f * v_f
-
-    reduce_axis = list(range(2, probs.ndim))
-    if getattr(dice_fn, "batch", False):
-        reduce_axis = [0] + reduce_axis
-
-    probs_a = probs.to(dtype=acc_dtype)
-    target_a = target_f.to(dtype=acc_dtype)
-    intersection = torch.sum(target_a * probs_a, dim=reduce_axis)
-    if getattr(dice_fn, "squared_pred", False):
-        ground_o = torch.sum(target_a * target_a, dim=reduce_axis)
-        pred_o = torch.sum(probs_a * probs_a, dim=reduce_axis)
-    else:
-        ground_o = torch.sum(target_a, dim=reduce_axis)
-        pred_o = torch.sum(probs_a, dim=reduce_axis)
-    denom = ground_o + pred_o
-    if getattr(dice_fn, "jaccard", False):
-        denom = 2.0 * (denom - intersection)
-
-    smooth_nr = float(getattr(dice_fn, "smooth_nr", 1e-5))
-    smooth_dr = float(getattr(dice_fn, "smooth_dr", 1e-5))
-    f = 1.0 - (2.0 * intersection + smooth_nr) / (denom + smooth_dr)
-
-    class_weight = getattr(dice_fn, "class_weight", None)
-    if class_weight is not None and target_f.shape[1] != 1:
-        f = f * class_weight.to(device=f.device, dtype=f.dtype)
-
-    reduction = str(getattr(dice_fn, "reduction", "mean"))
-    if reduction == "mean":
-        out = torch.mean(f)
-    elif reduction == "sum":
-        out = torch.sum(f)
-    elif reduction == "none":
-        bshape = list(f.shape[:2]) + [1] * (probs.ndim - 2)
-        out = f.view(bshape)
-        return torch.where(valid_any, out, out.new_zeros(())).to(dtype=pred.dtype)
-    else:
-        raise ValueError(f"Unsupported Dice reduction: {reduction!r}")
-    zero = (pred * 0.0).sum(dtype=acc_dtype)
-    return torch.where(valid_any, out, zero).to(dtype=pred.dtype)
 
 
 def _resize_nearest_int(target: torch.Tensor, out_spatial: Tuple[int, ...]) -> torch.Tensor:
@@ -932,17 +844,11 @@ class LossOrchestrator:
                     ignore_index = getattr(loss_fn, "ignore_index", None)
                     is_dice_ce = hasattr(loss_fn, "dice") and hasattr(loss_fn, "cross_entropy")
 
-                    is_pure_dice = (
-                        not is_dice_ce
-                        and _MonaiDiceLoss is not None
-                        and type(loss_fn) is _MonaiDiceLoss
-                        and not bool(getattr(loss_fn, "soft_label", False))
-                    )
                     use_ignore_index = (
                         term.target_kind == "class_index"
                         and isinstance(ignore_index, int)
                         and not is_dice_ce
-                        and not is_pure_dice
+                        and not isinstance(loss_fn, DiceLoss)
                     )
                     if use_ignore_index:
                         # Always convert hard targets to signed long before inserting ignore_index
@@ -961,8 +867,7 @@ class LossOrchestrator:
                         acc_d = torch.promote_types(pred_for_loss.dtype, torch.float32)
                         valid_any = valid_for_pred.any()
                         zero_loss = (pred_for_loss * 0.0).sum(dtype=acc_d)
-                        dice_part = _masked_dice_loss(
-                            loss_fn.dice,
+                        dice_part = loss_fn.dice(
                             pred_for_loss,
                             target_for_loss,
                             valid_for_pred,
@@ -1047,9 +952,8 @@ class LossOrchestrator:
                         raw_loss_override = torch.where(valid_any, combined_dc, zero_loss).to(
                             dtype=pred_for_loss.dtype
                         )
-                    elif is_pure_dice:
-                        raw_loss_override = _masked_dice_loss(
-                            loss_fn,
+                    elif isinstance(loss_fn, DiceLoss):
+                        raw_loss_override = loss_fn(
                             pred_for_loss,
                             target_for_loss,
                             valid_for_pred,

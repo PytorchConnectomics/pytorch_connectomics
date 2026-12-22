@@ -3,11 +3,9 @@ import torch
 
 from connectomics.config import validate_config
 from connectomics.config.pipeline import from_dict
+from connectomics.models.architectures.mednext import MedNeXt  # noqa: E402
 from connectomics.models.architectures.mednext_models import MedNeXtMultiHeadWrapper
 from connectomics.models.build import build_model
-
-nnunet_mednext = pytest.importorskip("nnunet_mednext")
-from nnunet_mednext import MedNeXt  # noqa: E402
 
 
 def _build_tiny_mednext(deep_supervision: bool = False) -> MedNeXt:

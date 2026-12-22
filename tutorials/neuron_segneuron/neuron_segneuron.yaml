@@ -1,0 +1,78 @@
+# EMNeuron neurons: Retino2D-MedNeXt-L, trained for 200,000 steps on ten EM sources.
+# EMA checkpoint: https://huggingface.co/pytc/tutorial/tree/main/neuron_segneuron
+# scripts/segment_emneuron.py runs this file end to end on any EM volume.
+#
+# banis+.yaml supplies the data, 6 affinity targets, augmentation and schedule.
+_base_: banis+.yaml
+
+experiment_name: neuron_segneuron
+description: Retino2D-MedNeXt-L affinities, ABISS and PyTC agglomeration on EMNeuron.
+save_path: outputs/neuron_segneuron
+
+default:
+  model:
+    arch:
+      type: retino2d_mednext
+    mednext:
+      size: L
+      kernel_size: 3
+      checkpoint_style: outside_block
+    retino2d_mednext:
+      ldn_kernels: [5, 13]  # voxels in x and y
+      init_tau: 0.75
+      min_tau: 0.1
+      norm_eps: 1.0e-5
+  data:
+    dataloader:
+      batch_size: 8  # per GPU
+
+train:
+  data:
+    train:
+      path: datasets/EMNeuron/train
+    val:
+      path: datasets/EMNeuron/tune
+
+test:
+  data:
+    test:
+      path: datasets/EMNeuron/val
+    data_transform:
+      pad_mode: reflect
+  inference:
+    window:
+      padding_mode: reflect
+    test_time_augmentation:
+      enabled: true
+      patch_first_local: false
+      flip_axes: all
+      rotation90_axes: [[1, 2]]
+      rotate90_k: [0, 1]
+      ensemble_mode: mean
+  decoding:
+    # Sizes are in voxels. Affinities are X, Y, Z, stored at the second voxel of each edge.
+    steps:
+    - template: decoding_abiss  # watershed and single linkage
+      kwargs:
+        cli_args:
+          edge_storage: destination
+          ws_high_threshold: 0.9
+          ws_low_threshold: 0.05
+          ws_size_threshold: 1000000000
+          ws_dust_threshold: 0
+          ws_merge_function: max
+          ws_merge_threshold: 0.6
+    - name: reconnect_snemi  # attach interior fragments to one dominant neighbor
+      kwargs:
+        use_original_input: true
+    - name: reconnect_orphans  # attach small pieces with one clear contact
+      kwargs:
+        use_original_input: true
+        min_score: 0.8
+    - name: agglomerate_guarded  # PyTC mean-affinity agglomeration
+      kwargs:
+        use_original_input: true
+        threshold: 0.4      # lower joins more
+        large_size: 10000   # two segments this large join only as each other's best match
+        rival_size: 1000
+        margin: 0.06

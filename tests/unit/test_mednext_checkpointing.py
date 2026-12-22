@@ -4,8 +4,6 @@ import torch
 from connectomics.config.pipeline import from_dict
 from connectomics.models.architectures.mednext_models import build_mednext, build_mednext_custom
 
-pytest.importorskip("nnunet_mednext")
-
 
 @pytest.mark.parametrize("size", ["S", "B", "M", "L"])
 @pytest.mark.parametrize("checkpoint_style", [None, "outside_block"])

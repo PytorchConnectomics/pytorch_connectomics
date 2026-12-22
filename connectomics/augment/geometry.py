@@ -63,7 +63,7 @@ def _build_affine_matrix_3d(
 ) -> np.ndarray:
     """Build 3x3 linear transform in (z, y, x) coordinates.
 
-    Matches MONAI convention:
+    Matches the CPU convention:
     - ``angles = (rz, ry, rx)``: ``rz`` rotates in the YX plane around Z,
       ``ry`` in ZX around Y, ``rx`` in ZY around X.
     - ``scales = (sz, sy, sx)``: multiplicative zoom factors (``1 / scale``

@@ -24,7 +24,6 @@ from .metric_execution import (
     compute_binary_metrics,
     compute_instance_metrics,
 )
-from .nerl import compute_nerl_metrics
 
 logger = logging.getLogger(__name__)
 
@@ -351,6 +350,8 @@ def compute_test_metrics(
         compute_morphology_metrics(context, decoded_predictions, volume_prefix, metrics_dict)
 
     if requested_metrics & {"nerl", "nerl_oracle_merge"}:
+        from .nerl import compute_nerl_metrics
+
         compute_nerl_metrics(
             context,
             decoded_predictions,

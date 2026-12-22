@@ -17,7 +17,7 @@ from torch.utils.checkpoint import checkpoint
 
 from ..losses.stable_softmax import stable_softmax
 from .base import ConnectomicsModel
-from .mednext_models import MEDNEXT_AVAILABLE, create_mednext_v1
+from .mednext import create_mednext_v1
 from .registry import register_architecture
 
 
@@ -253,11 +253,6 @@ class DualViewMedNeXt(ConnectomicsModel):
 def build_dual_view_mednext(cfg) -> DualViewMedNeXt:
     """Build a two-view MedNeXt from the ordinary MedNeXt preset factory."""
 
-    if not MEDNEXT_AVAILABLE or create_mednext_v1 is None:
-        raise ImportError(
-            "MedNeXt is not installed. Install the repository's MedNeXt dependency with:\n"
-            "    pip install git+https://github.com/PytorchConnectomics/MedNeXt.git"
-        )
     if cfg.model.mednext.xy_levels:
         raise ValueError("model.mednext.xy_levels requires a single-view mednext preset")
     if int(cfg.model.in_channels) != 2:
@@ -265,11 +260,6 @@ def build_dual_view_mednext(cfg) -> DualViewMedNeXt:
 
     size = str(cfg.model.mednext.size)
     kernel_size = int(cfg.model.mednext.kernel_size)
-    if size not in {"S", "B", "M", "L"}:
-        raise ValueError("model.mednext.size must be one of S, B, M, or L")
-    if kernel_size not in {3, 5, 7}:
-        raise ValueError("model.mednext.kernel_size must be 3, 5, or 7")
-
     deep_supervision = bool(cfg.model.loss.deep_supervision)
     checkpoint_style = cfg.model.mednext.checkpoint_style
     trunk = create_mednext_v1(

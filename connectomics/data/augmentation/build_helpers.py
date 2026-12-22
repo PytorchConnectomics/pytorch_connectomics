@@ -190,7 +190,7 @@ def _build_normalize_transform(image_transform) -> SmartNormalizeIntensityd:
 def _build_nnunet_preprocess_transform(keys, nnunet_pre_cfg, source_spacing):
     """Build NNUNetPreprocessd transform from config."""
     source_spacing = getattr(nnunet_pre_cfg, "source_spacing", None) or source_spacing
-    from connectomics.utils.monai_compat import require_optional_packages
+    from connectomics.utils.dependencies import require_optional_packages
 
     require_optional_packages("nnunet_preprocessing", [("scipy", "scipy")])
     from connectomics.data.processing.nnunet_preprocess import NNUNetPreprocessd

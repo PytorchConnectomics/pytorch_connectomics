@@ -3,7 +3,7 @@
 This module owns the pixel recipe. Callers select a structural ZYX channel,
 construct one :class:`AlignedPreprocessor` for that volume, and stream its planes
 into their own storage format. Only NumPy, SciPy and scikit-image are needed;
-there are no IO, torch, MONAI, or tutorial dependencies.
+there are no IO, torch, or tutorial dependencies.
 """
 
 from __future__ import annotations

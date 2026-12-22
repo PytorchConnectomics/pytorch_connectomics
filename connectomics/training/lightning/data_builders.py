@@ -6,7 +6,7 @@ import logging
 from pathlib import Path
 from typing import Any, List, Optional
 
-from connectomics.utils.monai_compat import Compose
+from connectomics.utils.transforms import Compose
 
 from ...config import Config
 from ...data.augmentation.build import build_train_transforms, build_val_transforms
@@ -206,7 +206,7 @@ def _build_preloaded_datamodule(
         source_spacing = getattr(nnunet_pre_cfg, "source_spacing", None) or source_spacing
 
         logger.info(f"Applying nnU-Net preprocessing before caching ({split})")
-        from connectomics.utils.monai_compat import require_optional_packages
+        from connectomics.utils.dependencies import require_optional_packages
 
         require_optional_packages("nnunet_preprocessing", [("scipy", "scipy")])
         from ...data.processing.nnunet_preprocess import NNUNetPreprocessd
@@ -331,7 +331,7 @@ def _build_preloaded_datamodule(
             )
             logger.info(f"Validation steps: {val_steps_per_epoch} (auto-calculated)")
 
-        # Create validation dataset
+        val_dataset: Any
         if val_preload_cfg:
             val_split_slices = val_data_dicts[0].get("split_slices")
             val_split_pad = bool(val_data_dicts[0].get("split_pad", False))
@@ -362,7 +362,7 @@ def _build_preloaded_datamodule(
                 split_pad_mode=val_split_pad_mode,
             )
         else:
-            from connectomics.utils.monai_compat import CacheDataset, Dataset
+            from connectomics.utils.transforms import CacheDataset, Dataset
 
             from .data import _IterNumDataset
 

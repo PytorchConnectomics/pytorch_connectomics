@@ -1,10 +1,17 @@
 # PyTC training, inference and decoding containers
 
 This container packages the checked-out PyTorch Connectomics source on the
-official PyTorch 2.13 image with CUDA 12.6 and cuDNN 9. The default CUDA line
-retains support for older NVIDIA architectures that are not supported by CUDA
-13 builds. Select a CUDA 13 base explicitly when targeting a newer GPU that
-requires it.
+official PyTorch 2.14.1 image with CUDA 13.0 and cuDNN 9. It targets Google
+Cloud VMs, whose images ship NVIDIA driver 580. CUDA 13 needs a Turing or newer
+GPU (T4, A100, L4, Blackwell); pass a CUDA 12.6 base for V100 or P100.
+
+Building `gpu-train` installs the full specialized connectomics stack (`edt`,
+`fill-voids`, `fastmorph`, `connected-components-3d`, `fastremap`, `kimimaro`,
+`crackle-codec`, `mahotas`, ABISS `ws`/`ws64`/`acme`/`agg`, `pytc-bench`,
+`optuna`, `scipy`, `scikit-image`, `opencv-python-headless`, `tifffile`)
+without retired `monai`/`nnunet_mednext`/`waterz` packages, and runs one
+training step of every tutorial on synthetic data so a missing library or
+unsupported operator fails the build.
 
 The image contains code and dependencies only. Keep datasets, checkpoints, and
 credentials outside the image and attach them at runtime.
@@ -102,7 +109,7 @@ it only with an official `pytorch/pytorch` image whose Python version satisfies
 docker build \
   --file docker/Dockerfile \
   --tag pytc:gpu \
-  --build-arg PYTORCH_IMAGE=pytorch/pytorch:2.13.0-cuda12.6-cudnn9-runtime \
+  --build-arg PYTORCH_IMAGE=pytorch/pytorch:2.14.1-cuda12.6-cudnn9-runtime \
   .
 ```
 

@@ -90,7 +90,7 @@ docs/
 
 The documentation has been updated to reflect v2.0 changes:
 
-- ✅ Updated installation guide with Lightning/MONAI/Hydra
+- ✅ Updated installation guide with Lightning/MedNeXt/Hydra
 - ✅ New dependency information
 - ✅ MedNeXt integration documentation
 - ✅ Updated quick start examples

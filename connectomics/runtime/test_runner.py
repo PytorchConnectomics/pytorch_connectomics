@@ -91,7 +91,7 @@ def run_test_start(module) -> None:
     if bool(getattr(window_cfg, "keep_input_on_cpu", False)):
         logger.debug(
             "Sliding-window CPU input mode enabled: keeping test image tensors on CPU "
-            "and letting MONAI move window batches to the configured sw_device."
+            "and moving window batches to the configured sw_device."
         )
 
 

@@ -1,15 +1,15 @@
 _base_:
   - ../connectomics/config/all_profiles.yaml
 
-experiment_name: rsunet_cremi_synapse_cleft
-description: CREMI synapse cleft detection (binary semantic segmentation with RSUNet, anisotropic)
+experiment_name: mednext_s_cremi_synapse_cleft
+description: CREMI synapse cleft detection (binary semantic segmentation with MedNeXt-S)
 
-save_path: outputs/rsunet_cremi_synapse_cleft
+save_path: outputs/mednext_s_cremi_synapse_cleft
 
 default:
   model:
     arch:
-      profile: rsunet
+      profile: mednext_s
     out_channels: 1
     loss:
       deep_supervision: false
@@ -24,19 +24,6 @@ default:
         kwargs: {sigmoid: true, smooth_nr: 1e-05, smooth_dr: 1e-05}
         pred_slice: "0:1"
         target_slice: "0:1"
-    monai:
-      filters: [32, 64, 96, 128, 160]
-    rsunet:
-      norm: batch
-      activation: elu
-      num_groups: 8
-      down_factors:
-      - [1, 2, 2]
-      - [1, 2, 2]
-      - [1, 2, 2]
-      - [1, 2, 2]
-      depth_2d: 1
-      kernel_2d: [1, 3, 3]
   data:
     image_transform:
       clip_percentile_low: 0.0
@@ -100,13 +87,13 @@ default:
       use_preloaded_cache_train: true
       use_preloaded_cache_val: true
       patch_size:
-      - 18
+      - 16
       - 256
       - 256
   inference:
     window:
       window_size:
-      - 18
+      - 16
       - 256
       - 256
       sw_batch_size: 4
@@ -181,7 +168,7 @@ train:
 
 test:
   inference:
-    save_path: outputs/rsunet_cremi_synapse_cleft/results/
+    save_path: outputs/mednext_s_cremi_synapse_cleft/results/
   data:
     test:
       # For local evaluation (labels available): use training volumes

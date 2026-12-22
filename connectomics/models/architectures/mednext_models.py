@@ -8,9 +8,6 @@ Reference:
     Roy et al., "MedNeXt: Transformer-driven Scaling of ConvNets
     for Medical Image Segmentation", MICCAI 2023
     https://arxiv.org/abs/2303.09975
-
-Installation:
-    pip install git+https://github.com/PytorchConnectomics/MedNeXt.git
 """
 
 from __future__ import annotations
@@ -22,37 +19,23 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
-try:
-    from nnunet_mednext import MedNeXt as MedNeXtBase
-    from nnunet_mednext import MedNeXtBlock, create_mednext_v1
-
-    MEDNEXT_AVAILABLE = True
-except ImportError:
-    MEDNEXT_AVAILABLE = False
-    create_mednext_v1 = None
-    MedNeXtBase = None
-    MedNeXtBlock = None
-
 from ...utils.config_access import cfg_get
 from .base import ConnectomicsModel
+from .mednext import (
+    MedNeXt,
+    MedNeXtBlock,
+    ShiftSumDepthwiseConv3d,
+    apply_mednext_depthwise_impl,
+    apply_xy_levels,
+    create_mednext_v1,
+)
 from .registry import register_architecture
 
 logger = logging.getLogger(__name__)
 
 
 class MedNeXtWrapper(ConnectomicsModel):
-    """
-    Wrapper for MedNeXt models with deep supervision support.
-
-    MedNeXt can output predictions at multiple scales when deep_supervision=True:
-    - Output 0: Full resolution (main output)
-    - Output 1: 1/2 resolution
-    - Output 2: 1/4 resolution
-    - Output 3: 1/8 resolution
-    - Output 4: 1/16 resolution (bottleneck)
-
-    This is critical for MedNeXt's performance - deep supervision is recommended.
-    """
+    """Expose full resolution logits and optional supervision scales."""
 
     def __init__(self, model: nn.Module, deep_supervision: bool = False):
         super().__init__()
@@ -61,24 +44,6 @@ class MedNeXtWrapper(ConnectomicsModel):
         self.output_scales = 5 if deep_supervision else 1
 
     def forward(self, x: torch.Tensor) -> Union[torch.Tensor, Dict[str, torch.Tensor]]:
-        """
-        Forward pass with optional deep supervision.
-
-        Args:
-            x: Input tensor of shape (B, C, D, H, W)
-
-        Returns:
-            For single-scale (deep_supervision=False):
-                torch.Tensor of shape (B, num_classes, D, H, W)
-
-            For multi-scale (deep_supervision=True):
-                Dict with keys:
-                    - 'output': Main output (full resolution)
-                    - 'ds_1': 1/2 resolution output
-                    - 'ds_2': 1/4 resolution output
-                    - 'ds_3': 1/8 resolution output
-                    - 'ds_4': 1/16 resolution output
-        """
         outputs = self.model(x)
 
         if self.supports_deep_supervision and isinstance(outputs, list):
@@ -111,6 +76,8 @@ def _infer_mednext_head_block_kwargs(model: nn.Module) -> dict[str, Any]:
 
     if isinstance(ref_block.norm, nn.GroupNorm):
         norm_type = "group"
+    elif isinstance(ref_block.norm, nn.modules.batchnorm._BatchNorm):
+        norm_type = "batch"
     else:
         norm_type = "layer"
 
@@ -289,381 +256,89 @@ def _resolve_mednext_num_classes(cfg, head_cfg: Mapping[str, Any]) -> int:
     return int(cfg.model.out_channels)
 
 
-def _check_mednext_available():
-    """Check if MedNeXt is installed."""
-    if not MEDNEXT_AVAILABLE:
-        raise ImportError(
-            "MedNeXt is not installed. Install with:\n"
-            "    pip install git+https://github.com/PytorchConnectomics/MedNeXt.git"
-        )
-
-
-class ShiftSumDepthwiseConv3d(nn.Conv3d):
-    """Stride-1 depthwise Conv3d computed as k^3 shifted multiply-adds.
-
-    Keeps nn.Conv3d's parameters and state_dict keys, so checkpoints load unchanged.
-    Under torch.compile, inductor fuses the shifts into Triton kernels (fp32 accumulation),
-    replacing the slow at::native conv_depthwise3d forward/backward kernels.
-    """
-
-    def forward(self, x: torch.Tensor) -> torch.Tensor:
-        weight, bias = self.weight, self.bias
-        if torch.is_autocast_enabled(x.device.type):
-            # Match autocast's conv3d casting: input, weight and bias in the autocast dtype.
-            dtype = torch.get_autocast_dtype(x.device.type)
-            x, weight = x.to(dtype), weight.to(dtype)
-            bias = bias.to(dtype) if bias is not None else None
-        kd, kh, kw = self.kernel_size
-        pd, ph, pw = self.padding
-        channels = x.shape[1]
-        depth, height, width = x.shape[2:]
-        padded = F.pad(x, (pw, pw, ph, ph, pd, pd))
-        out = None
-        for i in range(kd):
-            for j in range(kh):
-                for k in range(kw):
-                    tap = weight[:, 0, i, j, k].view(1, channels, 1, 1, 1)
-                    term = tap * padded[:, :, i : i + depth, j : j + height, k : k + width]
-                    out = term if out is None else out + term
-        if bias is not None:
-            out = out + bias.view(1, channels, 1, 1, 1)
-        return out
-
-
-def _is_shift_sum_eligible(module: nn.Module) -> bool:
-    return (
-        type(module) is nn.Conv3d
-        and module.groups == module.in_channels == module.out_channels
-        and module.stride == (1, 1, 1)
-        and module.dilation == (1, 1, 1)
-        and module.padding_mode == "zeros"
-        and isinstance(module.padding, tuple)
-        and all(p == k // 2 and k % 2 == 1 for p, k in zip(module.padding, module.kernel_size))
-    )
-
-
 def _apply_mednext_depthwise_impl(model: nn.Module, cfg) -> None:
     """Swap stride-1 depthwise convs in place when model.mednext_depthwise_impl='shift_sum'."""
-    impl = cfg.model.mednext_depthwise_impl
-    if impl == "native":
-        return
-    if impl != "shift_sum":
-        raise ValueError(
-            f"model.mednext_depthwise_impl must be 'native' or 'shift_sum', got {impl!r}"
+    swapped = apply_mednext_depthwise_impl(
+        model, cfg.model.mednext_depthwise_impl, compiled=bool(cfg.model.compile)
+    )
+    if swapped:
+        logger.info("MedNeXt: %d depthwise convs use the shift-sum implementation", swapped)
+
+
+def _build(cfg, *, custom: bool) -> ConnectomicsModel:
+    options = cfg.model.mednext
+    heads, primary = _get_mednext_heads_cfg(cfg)
+    classes = _resolve_mednext_num_classes(cfg, heads)
+    ds = cfg.model.loss.deep_supervision
+    if custom:
+        if options.xy_levels:
+            raise ValueError(
+                "model.mednext.xy_levels requires a mednext preset, not mednext_custom"
+            )
+        model = MedNeXt(
+            cfg.model.in_channels,
+            options.base_channels,
+            classes,
+            exp_r=options.exp_r,
+            kernel_size=options.kernel_size,
+            deep_supervision=ds,
+            do_res=options.do_res,
+            do_res_up_down=options.do_res_up_down,
+            block_counts=options.block_counts,
+            checkpoint_style=options.checkpoint_style,
+            norm_type=options.norm,
+            dim=options.dim,
+            grn=options.grn,
         )
-    if not cfg.model.compile:
-        raise ValueError(
-            "model.mednext_depthwise_impl='shift_sum' requires model.compile=true: "
-            "uncompiled it runs k^3 separate kernels and accumulates in the autocast dtype"
+    else:
+        if options.xy_levels not in (0, 2):
+            raise ValueError("model.mednext.xy_levels must be 0 or 2")
+        if options.xy_levels and (options.dim != "3d" or ds or heads):
+            raise ValueError(
+                "model.mednext.xy_levels requires a single-head 3D preset without deep supervision"
+            )
+        model = create_mednext_v1(
+            cfg.model.in_channels,
+            classes,
+            options.size,
+            options.kernel_size,
+            ds,
+            options.checkpoint_style,
+            options.norm,
         )
-    if not hasattr(torch, "get_autocast_dtype") or not hasattr(nn.Module, "compile"):
-        raise RuntimeError(
-            "shift_sum requires torch.get_autocast_dtype and torch.nn.Module.compile"
-        )
-    swapped = 0
-    for module in model.modules():
-        if _is_shift_sum_eligible(module):
-            module.__class__ = ShiftSumDepthwiseConv3d
-            swapped += 1
-    logger.info("MedNeXt: %d depthwise convs use the shift-sum implementation", swapped)
-
-
-class _MedNeXtXYBlock(nn.Module):
-    """Run a 2D MedNeXt block on each section, including its normalization."""
-
-    def __init__(self, original: Any) -> None:
-        super().__init__()
-        channels = original.conv1.in_channels
-        if not isinstance(original.norm, nn.GroupNorm) or original.conv2.out_channels % channels:
-            raise ValueError("xy_levels requires group normalization and integer expansion")
-        # Preserve the preset's residual path, including strided resampling, and
-        # the 'block' submodule name used in XY checkpoints.
-        self.block = type(original)(
-            in_channels=channels,
-            out_channels=original.conv3.out_channels,
-            exp_r=original.conv2.out_channels // channels,
-            kernel_size=original.conv1.kernel_size[-1],
-            do_res=getattr(original, "resample_do_res", original.do_res),
-            norm_type="group",
-            dim="2d",
-            grn=original.grn,
-        )
-
-    def forward(self, x: torch.Tensor, dummy_tensor: torch.Tensor | None = None) -> torch.Tensor:
-        # The optional second argument is passed by MedNeXt activation checkpointing.
-        b, c, z, y, w = x.shape
-        out = self.block(x.transpose(1, 2).reshape(b * z, c, y, w))
-        return out.reshape(b, z, *out.shape[1:]).transpose(1, 2)
-
-
-def _apply_xy_levels(model: nn.Module, levels: int) -> None:
-    """Replace fine-scale blocks before loading any checkpoint weights."""
-    for i in range(levels):
-        for kind in ("enc_block", "dec_block"):
-            blocks = getattr(model, f"{kind}_{i}")
-            for k, block in enumerate(blocks):
-                blocks[k] = _MedNeXtXYBlock(block)
-        for kind in ("down", "up"):
-            name = f"{kind}_{i}"
-            setattr(model, name, _MedNeXtXYBlock(getattr(model, name)))
+        apply_xy_levels(model, options.xy_levels)
+    if cfg.model.mednext_freeze_dummy_tensor and not ds:
+        model.dummy_tensor.requires_grad_(False)
+    _apply_mednext_depthwise_impl(model, cfg)
+    if heads:
+        return MedNeXtMultiHeadWrapper(model, heads, primary_head=primary)
+    return MedNeXtWrapper(model, deep_supervision=ds)
 
 
 @register_architecture("mednext")
 def build_mednext(cfg) -> ConnectomicsModel:
-    """
-    Build MedNeXt model using predefined sizes.
-
-    Supports 4 model sizes from MICCAI 2023 paper:
-        - S (Small): 5.6M params (3x3x3) / 5.9M params (5x5x5)
-        - B (Base): 10.5M params (3x3x3) / 11.0M params (5x5x5)
-        - M (Medium): 17.6M params (3x3x3) / 18.3M params (5x5x5)
-        - L (Large): 61.8M params (3x3x3) / 63.0M params (5x5x5)
-
-    Config parameters:
-        - model.in_channels: Number of input channels (default: 1)
-        - model.out_channels: Number of output classes (required)
-        - model.mednext.size: Model size 'S', 'B', 'M', or 'L' (default: 'S')
-        - model.mednext.kernel_size: Kernel size 3, 5, or 7 (default: 3)
-        - model.mednext.xy_levels: 0 (3D) or 2 (two independent in-plane levels,
-          single head without deep supervision)
-        - model.mednext.checkpoint_style: None disables checkpointing for every size;
-          'outside_block' enables it (default: None)
-        - model.loss.deep_supervision: Enable deep supervision (default: False, RECOMMENDED: True)
-
-    Important notes:
-        - Deep supervision is RECOMMENDED for best performance
-        - MedNeXt prefers 1mm isotropic spacing (unlike nnUNet's median spacing)
-        - Use AdamW optimizer with lr=1e-3 and no LR scheduler (constant LR)
-        - Use kernel_size=3 first, then optionally use UpKern to initialize kernel_size=5
-
-    Args:
-        cfg: OmegaConf config object
-
-    Returns:
-        MedNeXtWrapper containing MedNeXt model
-
-    Example config:
-        model:
-          architecture: mednext
-          in_channels: 1
-          out_channels: 2
-          mednext:
-            size: S
-            kernel_size: 3
-          loss:
-            deep_supervision: true
-    """
-    _check_mednext_available()
-
-    # Extract config from OmegaConf
-    in_channels = cfg.model.in_channels
-    model_size = getattr(cfg.model.mednext, "size", "S")
-    kernel_size = getattr(cfg.model.mednext, "kernel_size", 3)
-    loss_cfg = getattr(cfg.model, "loss", None)
-    deep_supervision = getattr(loss_cfg, "deep_supervision", False)
-    head_cfg, primary_head = _get_mednext_heads_cfg(cfg)
-    out_channels = _resolve_mednext_num_classes(cfg, head_cfg)
-
-    # Validate model size
-    if model_size not in ["S", "B", "M", "L"]:
-        raise ValueError(
-            f"MedNeXt model_size must be 'S', 'B', 'M', or 'L'. Got: {model_size}\n"
-            f"Model sizes:\n"
-            f"  - S (Small): 5.6M params\n"
-            f"  - B (Base): 10.5M params\n"
-            f"  - M (Medium): 17.6M params\n"
-            f"  - L (Large): 61.8M params"
-        )
-
-    # Validate kernel size
-    if kernel_size not in [3, 5, 7]:
-        raise ValueError(
-            f"MedNeXt kernel_size must be 3, 5, or 7. Got: {kernel_size}\n"
-            f"Recommended: Start with kernel_size=3"
-        )
-
-    checkpoint_style = cfg.model.mednext.checkpoint_style
-    if checkpoint_style not in (None, "outside_block"):
-        raise ValueError(
-            "model.mednext.checkpoint_style must be None or 'outside_block', "
-            f"got: {checkpoint_style!r}"
-        )
-
-    xy_levels = cfg.model.mednext.xy_levels
-    if xy_levels not in (0, 2):
-        raise ValueError(f"model.mednext.xy_levels must be 0 or 2, got {xy_levels}")
-    if xy_levels and (cfg.model.mednext.dim != "3d" or deep_supervision or head_cfg):
-        raise ValueError(
-            "model.mednext.xy_levels requires a single-head 3D preset without deep supervision"
-        )
-
-    # Build model using factory function
-    model = create_mednext_v1(
-        num_input_channels=in_channels,
-        num_classes=out_channels,
-        model_id=model_size,
-        kernel_size=kernel_size,
-        deep_supervision=deep_supervision,
-    )
-
-    _apply_xy_levels(model, xy_levels)
-
-    # Override the upstream M/L presets so the schema controls every model size.
-    model.outside_block_checkpointing = checkpoint_style == "outside_block"
-
-    if cfg.model.mednext_freeze_dummy_tensor and not model.do_ds:
-        model.dummy_tensor.requires_grad_(False)
-    _apply_mednext_depthwise_impl(model, cfg)
-
-    if head_cfg:
-        return MedNeXtMultiHeadWrapper(model, head_cfg, primary_head=primary_head)
-    return MedNeXtWrapper(model, deep_supervision=deep_supervision)
+    return _build(cfg, custom=False)
 
 
 @register_architecture("mednext_custom")
 def build_mednext_custom(cfg) -> ConnectomicsModel:
-    """
-    Build MedNeXt with custom architecture parameters.
-
-    For advanced users who need full control over MedNeXt architecture.
-    Most users should use 'mednext' architecture with predefined sizes.
-
-    Config parameters:
-        - model.in_channels: Number of input channels (default: 1)
-        - model.out_channels: Number of output classes (required)
-        - model.mednext.base_channels: Base channel count (default: 32)
-        - model.mednext.exp_r: Expansion ratio, int or list (default: 4)
-        - model.mednext.kernel_size: Kernel size (default: 7)
-        - model.loss.deep_supervision: Enable deep supervision (default: False)
-        - model.mednext.do_res: Residual connections in blocks (default: True)
-        - model.mednext.do_res_up_down: Residual in up/down blocks (default: True)
-        - model.mednext.block_counts: Blocks per level, list of 9 ints
-          (default: [2,2,2,2,2,2,2,2,2])
-        - model.mednext.checkpoint_style: Gradient checkpointing, None or
-          'outside_block' (default: None)
-        - model.mednext.norm: Normalization 'group' or 'layer' (default: 'group')
-        - model.mednext.dim: Dimension '2d' or '3d' (default: '3d')
-        - model.mednext.grn: Global Response Normalization (default: False)
-
-    Args:
-        cfg: OmegaConf config object
-
-    Returns:
-        MedNeXtWrapper containing custom MedNeXt model
-
-    Example config:
-        model:
-          architecture: mednext_custom
-          in_channels: 1
-          out_channels: 2
-          mednext:
-            base_channels: 32
-            exp_r: [2, 3, 4, 4, 4, 4, 4, 3, 2]
-            kernel_size: 7
-          loss:
-            deep_supervision: true
-            block_counts: [3, 4, 4, 4, 4, 4, 4, 4, 3]
-            checkpoint_style: outside_block
-    """
-    _check_mednext_available()
-    head_cfg, primary_head = _get_mednext_heads_cfg(cfg)
-
-    if cfg.model.mednext.xy_levels:
-        raise ValueError("model.mednext.xy_levels requires a mednext preset, not mednext_custom")
-
-    # Extract all custom parameters (OmegaConf only)
-    params = {
-        "in_channels": cfg.model.in_channels,
-        "n_channels": getattr(cfg.model.mednext, "base_channels", 32),
-        "n_classes": _resolve_mednext_num_classes(cfg, head_cfg),
-        "exp_r": getattr(cfg.model.mednext, "exp_r", 4),
-        "kernel_size": getattr(cfg.model.mednext, "kernel_size", 7),
-        "deep_supervision": getattr(cfg.model.loss, "deep_supervision", False),
-        "do_res": getattr(cfg.model.mednext, "do_res", True),
-        "do_res_up_down": getattr(cfg.model.mednext, "do_res_up_down", True),
-        "block_counts": getattr(cfg.model.mednext, "block_counts", [2, 2, 2, 2, 2, 2, 2, 2, 2]),
-        "checkpoint_style": getattr(cfg.model.mednext, "checkpoint_style", None),
-        "norm_type": getattr(cfg.model.mednext, "norm", "group"),
-        "dim": getattr(cfg.model.mednext, "dim", "3d"),
-        "grn": getattr(cfg.model.mednext, "grn", False),
-    }
-
-    # Validate parameters
-    if params["dim"] not in ["2d", "3d"]:
-        raise ValueError(f"mednext_dim must be '2d' or '3d', got: {params['dim']}")
-
-    if params["norm_type"] not in ["group", "layer"]:
-        raise ValueError(f"mednext_norm must be 'group' or 'layer', got: {params['norm_type']}")
-
-    if len(params["block_counts"]) != 9:
-        raise ValueError(
-            f"mednext_block_counts must have exactly 9 elements (one per level), "
-            f"got {len(params['block_counts'])}"
-        )
-
-    # Build custom model
-    model = MedNeXtBase(**params)
-
-    if cfg.model.mednext_freeze_dummy_tensor and not model.do_ds:
-        model.dummy_tensor.requires_grad_(False)
-    _apply_mednext_depthwise_impl(model, cfg)
-
-    if head_cfg:
-        return MedNeXtMultiHeadWrapper(model, head_cfg, primary_head=primary_head)
-    return MedNeXtWrapper(model, deep_supervision=params["deep_supervision"])
+    return _build(cfg, custom=True)
 
 
-# Utility function for UpKern weight loading
 def upkern_load_weights(
     target_model: MedNeXtWrapper, source_model: MedNeXtWrapper
 ) -> MedNeXtWrapper:
-    """
-    Load weights from small kernel model to large kernel model using UpKern.
-
-    UpKern initializes large kernel weights by trilinear interpolation of small kernel weights.
-    This allows training a 3x3x3 model first, then fine-tuning a 5x5x5 model.
-
-    Args:
-        target_model: MedNeXt model with large kernels (e.g., 5x5x5)
-        source_model: MedNeXt model with small kernels (e.g., 3x3x3), pre-trained
-
-    Returns:
-        target_model with initialized weights
-
-    Requirements:
-        - Models must have identical architecture except kernel size
-        - Source model kernel size must be smaller than target
-
-    Example:
-        # Train small kernel model
-        model_3x3 = build_mednext(cfg_3x3)
-        # ... train model_3x3 ...
-
-        # Initialize large kernel model with UpKern
-        model_5x5 = build_mednext(cfg_5x5)
-        model_5x5 = upkern_load_weights(model_5x5, model_3x3)
-        # ... fine-tune model_5x5 ...
-
-    See MEDNEXT.md section "UpKern weight loading" for details.
-    """
-    try:
-        from nnunet_mednext.run.load_weights import upkern_load_weights as _upkern_load
-    except ImportError as err:
-        raise ImportError(
-            "UpKern utility not found in MedNeXt installation.\n"
-            "Reinstall: pip install git+https://github.com/PytorchConnectomics/MedNeXt.git"
-        ) from err
-
-    # Extract the actual MedNeXt models from wrappers
-    target_inner = target_model.model
-    source_inner = source_model.model
-
-    # Load weights using UpKern
-    target_inner = _upkern_load(target_inner, source_inner)
-
-    # Update wrapper
-    target_model.model = target_inner
-
+    """Initialize a larger-kernel MedNeXt by interpolating the source convolution weights."""
+    weights = source_model.model.state_dict()
+    for key, param in target_model.model.state_dict().items():
+        source = weights[key]
+        if source.shape == param.shape:
+            continue
+        if source.ndim not in (4, 5) or source.shape[:2] != param.shape[:2]:
+            raise ValueError(f"Incompatible UpKern weights for {key}")
+        mode = "trilinear" if source.ndim == 5 else "bilinear"
+        weights[key] = F.interpolate(source, size=param.shape[2:], mode=mode, align_corners=False)
+    target_model.model.load_state_dict(weights)
     return target_model
 
 
@@ -671,6 +346,7 @@ __all__ = [
     "MedNeXtMultiHeadWrapper",
     "MedNeXtTaskHead",
     "MedNeXtWrapper",
+    "ShiftSumDepthwiseConv3d",
     "build_mednext",
     "build_mednext_custom",
     "upkern_load_weights",

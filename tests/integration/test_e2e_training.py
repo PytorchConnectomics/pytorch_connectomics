@@ -54,15 +54,12 @@ def minimal_config():
                 },
             },
             "model": {
-                "arch": {"type": "monai_basic_unet3d"},
-                "input_size": [16, 16, 16],
+                "arch": {"type": "mednext_custom"},
+                "mednext_freeze_dummy_tensor": True,
+                "input_size": [16, 16, 32],
                 "in_channels": 1,
                 "out_channels": 1,
-                "monai": {
-                    "filters": [8, 16],  # Very small for fast testing
-                    "norm": "group",
-                    "num_groups": 1,
-                },
+                "mednext": {"base_channels": 4, "block_counts": [1] * 9, "exp_r": 1},
                 "loss": {
                     "losses": [
                         {
@@ -141,7 +138,7 @@ class TestBasicTraining:
         module = ConnectomicsModule(minimal_config)
 
         # Create dummy input
-        batch = torch.randn(1, 1, 16, 16, 16)
+        batch = torch.randn(1, 1, 16, 16, 32)
 
         # Forward pass
         output = module.model(batch)
@@ -149,7 +146,7 @@ class TestBasicTraining:
         # Check output shape
         assert output.shape[0] == 1  # Batch size
         assert output.shape[1] == 1  # Out channels
-        assert output.shape[2:] == (16, 16, 16)  # Spatial dims
+        assert output.shape[2:] == (16, 16, 32)  # Spatial dims
 
     def test_training_step(self, minimal_config):
         """Test single training step."""
@@ -157,8 +154,8 @@ class TestBasicTraining:
 
         # Create dummy batch
         batch = {
-            "image": torch.randn(1, 1, 16, 16, 16),
-            "label": torch.randint(0, 2, (1, 1, 16, 16, 16)).float(),
+            "image": torch.randn(1, 1, 16, 16, 32),
+            "label": torch.randint(0, 2, (1, 1, 16, 16, 32)).float(),
         }
 
         # Training step
@@ -174,8 +171,8 @@ class TestBasicTraining:
 
         # Create dummy batch
         batch = {
-            "image": torch.randn(1, 1, 16, 16, 16),
-            "label": torch.randint(0, 2, (1, 1, 16, 16, 16)).float(),
+            "image": torch.randn(1, 1, 16, 16, 32),
+            "label": torch.randint(0, 2, (1, 1, 16, 16, 32)).float(),
         }
 
         # Validation step
@@ -201,7 +198,7 @@ class TestE2ETraining:
             def __init__(self, count: int, seed: int):
                 rng = np.random.default_rng(seed)
                 self.images = [
-                    torch.from_numpy(rng.standard_normal((1, 16, 16, 16)).astype(np.float32))
+                    torch.from_numpy(rng.standard_normal((1, 16, 16, 32)).astype(np.float32))
                     for _ in range(count)
                 ]
                 self.labels = [
@@ -215,7 +212,7 @@ class TestE2ETraining:
                 return {"image": self.images[idx], "label": self.labels[idx]}
 
         cfg = minimal_config
-        cfg.data.dataloader.patch_size = [16, 16, 16]
+        cfg.data.dataloader.patch_size = [16, 16, 32]
         cfg.data.dataloader.batch_size = 1
         cfg.system.num_workers = 0
         cfg.optimization.max_epochs = 1
@@ -224,7 +221,7 @@ class TestE2ETraining:
         cfg.monitor.checkpoint.save_top_k = 0
         cfg.monitor.checkpoint.save_last = False
         cfg.save_path = str(temp_dir)
-        cfg.inference.window.window_size = [16, 16, 16]
+        cfg.inference.window.window_size = [16, 16, 32]
         cfg.inference.window.overlap = 0.0
         cfg.inference.test_time_augmentation.enabled = False
         cfg.decoding.enabled = True
@@ -262,11 +259,11 @@ class TestE2ETraining:
                 output_path=pred_path,
             )
         assert pred_path.exists()
-        assert tuple(preds.shape) == (1, 1, 16, 16, 16)
+        assert tuple(preds.shape) == (1, 1, 16, 16, 32)
 
         probs = torch.sigmoid(preds).detach().cpu().numpy()
         decode_result = run_decoding_stage(cfg, probs)
-        assert decode_result.postprocessed.shape[-3:] == (16, 16, 16)
+        assert decode_result.postprocessed.shape[-3:] == (16, 16, 32)
 
         captured: dict = {}
         eval_ctx = EvaluationContext(
@@ -392,10 +389,10 @@ class TestMultiTask:
             {
                 "system": {"num_gpus": 0},
                 "model": {
-                    "arch": {"type": "monai_basic_unet3d"},
+                    "arch": {"type": "mednext_custom"},
                     "in_channels": 1,
                     "out_channels": 3,  # Multi-task: binary, boundary, EDT
-                    "monai": {"filters": [8, 16], "norm": "group", "num_groups": 1},
+                    "mednext": {"base_channels": 4, "block_counts": [1] * 9, "exp_r": 1},
                     "loss": {
                         "losses": [
                             {
@@ -447,10 +444,10 @@ class TestMultiTask:
             {
                 "system": {"num_gpus": 0},
                 "model": {
-                    "arch": {"type": "monai_basic_unet3d"},
+                    "arch": {"type": "mednext_custom"},
                     "in_channels": 1,
                     "out_channels": 3,
-                    "monai": {"filters": [8, 16], "norm": "group", "num_groups": 1},
+                    "mednext": {"base_channels": 4, "block_counts": [1] * 9, "exp_r": 1},
                     "loss": {
                         "losses": [
                             {
@@ -490,7 +487,7 @@ class TestMultiTask:
         module = ConnectomicsModule(cfg)
 
         # Forward pass
-        batch = torch.randn(1, 1, 16, 16, 16)
+        batch = torch.randn(1, 1, 16, 16, 32)
         output = module.model(batch)
 
         # Check output has 3 channels
@@ -515,8 +512,8 @@ class TestIntegration:
 
         # Step 3: Simulate training step
         batch = {
-            "image": torch.randn(1, 1, 16, 16, 16),
-            "label": torch.randint(0, 2, (1, 1, 16, 16, 16)).float(),
+            "image": torch.randn(1, 1, 16, 16, 32),
+            "label": torch.randint(0, 2, (1, 1, 16, 16, 32)).float(),
         }
 
         loss = module.training_step(batch, batch_idx=0)

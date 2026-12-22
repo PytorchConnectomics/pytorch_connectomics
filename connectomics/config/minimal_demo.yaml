@@ -6,23 +6,23 @@ save_path: outputs/minimal
 default:
   model:
     arch:
-      type: monai_unet
+      type: mednext_custom
     in_channels: 1
     out_channels: 1
     input_size: [32, 64, 64]
     output_size: [32, 64, 64]
-    monai:
-      filters: [16, 32, 64]
-      num_res_units: 1
-      kernel_size: 3
-      dropout: 0.0
+    mednext:
+      base_channels: 4
+      exp_r: 1
+      block_counts: [1, 1, 1, 1, 1, 1, 1, 1, 1]
     loss:
       losses:
-        - function: DiceLoss
-          weight: 1.0
-          pred_slice: "0:1"
-          target_slice: "0:1"
+        - function: PerChannelBCEWithLogitsLoss
   data:
+    augmentation:
+      backend: native
+    label_transform:
+      targets: [{name: binary}]
     train:
       image: random://minimal/train_image
       label: random://minimal/train_label
@@ -48,5 +48,5 @@ train:
   system:
     accelerator: cpu
     num_gpus: 0
-    num_workers: 2
+    num_workers: 0
     seed: 42

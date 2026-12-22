@@ -68,7 +68,7 @@ def test_nerl_only_evaluation_skips_unrequested_label_metric_groups(monkeypatch)
         metrics_dict["nerl"] = 1.0
 
     monkeypatch.setattr(
-        "connectomics.evaluation.report.compute_nerl_metrics",
+        "connectomics.evaluation.nerl.compute_nerl_metrics",
         _fake_compute_nerl_metrics,
     )
     monkeypatch.setattr(

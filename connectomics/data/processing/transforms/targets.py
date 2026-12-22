@@ -9,7 +9,8 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple, Union
 import numpy as np
 import torch
 
-from connectomics.utils.monai_compat import KeysCollection, MapTransform, require_optional_packages
+from connectomics.utils.dependencies import require_optional_packages
+from connectomics.utils.transforms import KeysCollection, MapTransform
 
 from ..target import (
     AffinityTarget,
@@ -46,12 +47,12 @@ def _require_target(name: str, module: str) -> None:
 
 
 class SegToAffinityMapd(MapTransform):
-    """Convert segmentation to affinity map using MONAI MapTransform."""
+    """Convert segmentation to affinity map using MapTransform."""
 
     def __init__(
         self,
         keys: KeysCollection,
-        offsets: Sequence[str] = ("1-1-0", "1-0-0", "0-1-0", "0-0-1"),
+        offsets: Optional[Sequence[str]] = None,
         affinity_mode: str = "deepem",
         allow_missing_keys: bool = False,
     ) -> None:
@@ -80,7 +81,7 @@ class SegToAffinityMapd(MapTransform):
 
 
 class SegToInstanceEDTd(MapTransform):
-    """Convert segmentation to instance EDT using MONAI MapTransform.
+    """Convert segmentation to instance EDT using MapTransform.
 
     Args:
         keys: Keys to transform
@@ -112,7 +113,7 @@ class SegToInstanceEDTd(MapTransform):
 
 
 class SegToSkeletonAwareEDTd(MapTransform):
-    """Convert segmentation to skeleton-aware distance transform using MONAI MapTransform.
+    """Convert segmentation to skeleton-aware distance transform using MapTransform.
 
     This transform implements the skeleton-based distance transform from:
     Lin, Zudi, et al. "Structure-Preserving Instance Segmentation via Skeleton-Aware
@@ -202,7 +203,7 @@ class SegToSkeletonAwareEDTd(MapTransform):
 
 
 class SegToSemanticEDTd(MapTransform):
-    """Convert segmentation to semantic EDT using MONAI MapTransform.
+    """Convert segmentation to semantic EDT using MapTransform.
 
     Args:
         keys: Keys to transform
@@ -239,7 +240,7 @@ class SegToSemanticEDTd(MapTransform):
 
 
 class SegToFlowFieldd(MapTransform):
-    """Convert segmentation to flow field using MONAI MapTransform.
+    """Convert segmentation to flow field using MapTransform.
 
     Computes gradient flow fields from instance segmentation labels using
     diffusion from instance centers (adapted from Cellpose).
@@ -265,7 +266,7 @@ class SegToFlowFieldd(MapTransform):
 
 
 class SegToSynapticPolarityd(MapTransform):
-    """Convert segmentation to synaptic polarity using MONAI MapTransform.
+    """Convert segmentation to synaptic polarity using MapTransform.
 
     Args:
         keys: Keys to transform
@@ -292,7 +293,7 @@ class SegToSynapticPolarityd(MapTransform):
 
 
 class SegToSmallObjectd(MapTransform):
-    """Convert segmentation to small object mask using MONAI MapTransform.
+    """Convert segmentation to small object mask using MapTransform.
 
     Args:
         keys: Keys to transform
@@ -364,7 +365,7 @@ class SegToLocalShapeDescriptord(MapTransform):
             label = d[key]
             if isinstance(label, torch.Tensor):
                 label = label.detach().cpu().numpy()
-            # Handle the leading singleton channel that MONAI commonly inserts.
+            # Handle the leading singleton channel added by the loader.
             if label.ndim == 4 and label.shape[0] == 1:
                 label = label[0]
             d[key] = seg_to_lsd(
@@ -379,7 +380,7 @@ class SegToLocalShapeDescriptord(MapTransform):
 
 
 class EnergyQuantized(MapTransform):
-    """Quantize continuous energy maps using MONAI MapTransform.
+    """Quantize continuous energy maps using MapTransform.
 
     This transform converts continuous energy values to discrete quantized levels,
     useful for training neural networks on energy-based targets.
@@ -412,7 +413,7 @@ class EnergyQuantized(MapTransform):
 
 
 class DecodeQuantized(MapTransform):
-    """Decode quantized energy maps back to continuous values using MONAI MapTransform.
+    """Decode quantized energy maps back to continuous values using MapTransform.
 
     This transform converts quantized discrete levels back to continuous energy values,
     typically used for inference or evaluation.
@@ -511,14 +512,8 @@ class MultiTaskLabelTransformd(MapTransform):
     _TASK_DEFAULTS: Dict[str, Dict[str, Any]] = {
         "binary": {},
         "eroded_foreground": {"tsz_h": 2},
-        "affinity": {
-            "offsets": ["1-0-0", "0-1-0", "0-0-1"]
-        },  # Default: 3 short-range affinities (z, y, x)
-        # Per-edge loss weight paired with an affinity target; offsets/
-        # affinity_mode MUST match that target so channel c weights the same edge.
+        "affinity": {},
         "thin_affinity_weight": {
-            "offsets": ["1-0-0", "0-1-0", "0-0-1"],
-            "affinity_mode": "banis",
             "resolution": (1.0, 1.0, 1.0),
             "radius_ref": 8.0,
             "max_weight": 4.0,
@@ -643,10 +638,6 @@ class MultiTaskLabelTransformd(MapTransform):
             # Requires the global label_transform.erosion to be 0 (erosion is
             # destructive; the global path would pre-erode all targets).
             task_erosion = int(config_kwargs.pop("erosion", 0))
-            if name == "affinity" and "affinity_mode" not in config_kwargs:
-                raise ValueError(
-                    "Affinity target requires kwargs.affinity_mode: 'deepem' or 'banis'."
-                )
             if name == "lsd" and config_kwargs.get("sigma") is None:
                 raise ValueError(
                     "LSD target requires kwargs.sigma (scalar or per-axis tuple "

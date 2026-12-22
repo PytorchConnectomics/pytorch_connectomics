@@ -3,7 +3,7 @@ I/O utilities for PyTorch Connectomics.
 
 Organization:
     io.py              - Format-specific I/O (HDF5, TIFF, PNG, ND2, NIfTI)
-    transforms.py      - MONAI-compatible data loading transforms
+    transforms.py      - data loading transforms
     tiles.py           - Tile-based operations for large datasets
     utils.py           - RGB/seg conversion, mask splitting
 """
@@ -24,7 +24,7 @@ from .utils import (
     rgb_to_seg,
 )
 
-# LoadVolumed is a MONAI transform; everything else here is plain numpy/h5py I/O.
+# LoadVolumed is a transform; everything else here is plain numpy/h5py I/O.
 _LAZY_EXPORTS = {"LoadVolumed": "connectomics.data.io.transforms"}
 
 

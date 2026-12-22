@@ -35,7 +35,7 @@ def seg_to_flows(label: np.ndarray) -> np.ndarray:
     Returns:
         (2, y, x) for 2D or (2, z, y, x) for 3D (channel first)
     """
-    from connectomics.utils.monai_compat import require_optional_packages
+    from connectomics.utils.dependencies import require_optional_packages
 
     require_optional_packages("seg_to_flows", [("scipy", "scipy")])
     from .flow import seg2d_to_flows
@@ -140,7 +140,7 @@ def seg_to_instance_bd(
         Binary boundary map (uint8) of same shape as seg.
     """
     if thickness != 1:
-        from connectomics.utils.monai_compat import require_optional_packages
+        from connectomics.utils.dependencies import require_optional_packages
 
         require_optional_packages("seg_to_instance_bd", [("scipy", "scipy")])
         from scipy.ndimage import grey_dilation, grey_erosion
@@ -245,7 +245,7 @@ def seg_to_polarity(label: np.ndarray, exclusive: bool = False) -> np.ndarray:
 
 def seg_to_synapse_instance(label: np.ndarray):
     """Convert semantic polarity annotation to instance annotation."""
-    from connectomics.utils.monai_compat import require_optional_packages
+    from connectomics.utils.dependencies import require_optional_packages
 
     require_optional_packages("seg_to_synapse_instance", [("skimage", "scikit-image")])
     from skimage.morphology import binary_dilation, disk
@@ -300,7 +300,7 @@ def seg_erosion_dilation(
         operation: 'erosion', 'dilation', or 'both'
         kernel_size: Kernel size for morphological operation
     """
-    from connectomics.utils.monai_compat import require_optional_packages
+    from connectomics.utils.dependencies import require_optional_packages
 
     require_optional_packages("seg_erosion_dilation", [("skimage", "scikit-image")])
     from skimage.morphology import dilation, disk, erosion

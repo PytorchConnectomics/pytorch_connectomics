@@ -266,7 +266,7 @@ class AutoConfigPlanner:
     """
     Automatic configuration planner based on GPU capabilities and dataset properties.
 
-    Similar to nnUNet's experiment planning but adapted for PyTorch Lightning + MONAI.
+    Similar to nnUNet's experiment planning but adapted for PyTorch Lightning.
     """
 
     def __init__(
@@ -292,40 +292,6 @@ class AutoConfigPlanner:
 
         # Get GPU info
         self.gpu_info = get_gpu_info()
-
-        # Architecture-specific defaults
-        self.arch_defaults = self._get_architecture_defaults()
-
-    def _get_architecture_defaults(self) -> Dict[str, Any]:
-        """Get architecture-specific default parameters."""
-        defaults = {
-            "mednext": {
-                "base_features": 32,
-                "max_features": 320,
-                "lr": 1e-3,  # MedNeXt paper recommends 1e-3
-                "use_scheduler": False,  # MedNeXt uses constant LR
-            },
-            "mednext_custom": {
-                "base_features": 32,
-                "max_features": 320,
-                "lr": 1e-3,
-                "use_scheduler": False,
-            },
-            "monai_basic_unet3d": {
-                "base_features": 32,
-                "max_features": 512,
-                "lr": 1e-4,
-                "use_scheduler": True,
-            },
-            "monai_unet": {
-                "base_features": 32,
-                "max_features": 512,
-                "lr": 1e-4,
-                "use_scheduler": True,
-            },
-        }
-
-        return defaults.get(self.architecture, defaults["monai_basic_unet3d"])
 
     def plan(
         self,
@@ -354,14 +320,10 @@ class AutoConfigPlanner:
         result.patch_size = patch_size
         result.planning_notes.append(f"Patch size: {patch_size}")
 
-        # Step 2: Get model parameters
-        result.base_features = self.arch_defaults["base_features"]
-        result.max_features = self.arch_defaults["max_features"]
-
-        # Step 3: Determine precision
+        # Step 2: Determine precision
         result.precision = "16-mixed" if use_mixed_precision else "32"
 
-        # Step 4: Estimate memory and determine batch size
+        # Step 3: Estimate memory and determine batch size
         accelerator = self.gpu_info.get(
             "accelerator", "cuda" if self.gpu_info.get("cuda_available") else "cpu"
         )
@@ -423,16 +385,15 @@ class AutoConfigPlanner:
                     "Using gradient accumulation (4 batches) for effective batch_size=4"
                 )
 
-        # Step 5: Determine num_workers
+        # Step 4: Determine num_workers
         num_gpus = self.gpu_info["num_gpus"] if accelerator != "cpu" else 0
         result.num_workers = get_optimal_num_workers(num_gpus)
         result.planning_notes.append(f"Num workers: {result.num_workers}")
 
-        # Step 6: Learning rate
-        result.lr = self.arch_defaults["lr"]
+        # Step 5: Learning rate
         result.planning_notes.append(f"Learning rate: {result.lr}")
 
-        # Step 7: Apply manual overrides
+        # Step 6: Apply manual overrides
         if self.manual_overrides:
             result.planning_notes.append("Manual overrides applied:")
             for key, value in self.manual_overrides.items():

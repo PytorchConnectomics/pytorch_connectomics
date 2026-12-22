@@ -116,16 +116,16 @@ def test_main_exports_2d_model_with_config_ema_weights(monkeypatch, tmp_path):
         "default:\n"
         "  model:\n"
         "    arch:\n"
-        "      type: monai_unet\n"
+        "      type: mednext_custom\n"
         "    in_channels: 1\n"
         "    out_channels: 1\n"
-        "    input_size: [16, 16]\n"
-        "    output_size: [16, 16]\n"
-        "    monai:\n"
-        "      filters: [4, 8]\n"
-        "      num_res_units: 1\n"
-        "      kernel_size: 3\n"
-        "      dropout: 0.0\n"
+        "    input_size: [16, 32]\n"
+        "    output_size: [16, 32]\n"
+        "    mednext:\n"
+        "      base_channels: 4\n"
+        "      dim: 2d\n"
+        "      exp_r: 1\n"
+        "      block_counts: [1,1,1,1,1,1,1,1,1]\n"
         "  inference:\n"
         "    checkpoint_weights: ema\n"
     )
@@ -167,7 +167,7 @@ def test_main_exports_2d_model_with_config_ema_weights(monkeypatch, tmp_path):
     )
 
     assert out_path.is_file()
-    assert captured["input_shape"] == (1, 1, 16, 16)
+    assert captured["input_shape"] == (1, 1, 16, 32)
     assert captured["dynamo"] is False
     exported_model = captured["model"]
     assert isinstance(exported_model, torch.nn.Module)
@@ -175,5 +175,88 @@ def test_main_exports_2d_model_with_config_ema_weights(monkeypatch, tmp_path):
     assert torch.allclose(first_param, torch.full_like(first_param, 0.25))
 
     ref = np.load(ref_path)
-    assert ref["image"].shape == (1, 1, 16, 16)
-    assert ref["logits"].shape == (1, 1, 16, 16)
+    assert ref["image"].shape == (1, 1, 16, 32)
+    assert ref["logits"].shape == (1, 1, 16, 32)
+
+
+def test_verification_fails_closed():
+    ref = np.ones((1, 2, 3))
+    export_onnx.verify_logits(ref.copy(), ref, 0.0)
+    for bad in (ref[0], ref * np.nan, ref * np.inf, ref * 2):
+        with pytest.raises(SystemExit):
+            export_onnx.verify_logits(bad, ref, 1e-4)
+    with pytest.raises(ValueError):
+        export_onnx.verify_logits(ref, ref, np.nan)
+
+
+def test_export_prunes_and_reorders_head(monkeypatch, tmp_path):
+    model = nn.Conv3d(1, 4, 1).eval()
+    cfg = SimpleNamespace(
+        model=SimpleNamespace(
+            arch=SimpleNamespace(type="conv"),
+            input_size=[2, 3, 4],
+            in_channels=1,
+            out_channels=4,
+            mednext_depthwise_impl="shift_sum",
+        )
+    )
+    monkeypatch.setattr(export_onnx, "load_config", lambda _: cfg)
+    monkeypatch.setattr(export_onnx, "resolve_default_profiles", lambda cfg, mode: cfg)
+    monkeypatch.setattr(export_onnx, "build_model", lambda _: model)
+    monkeypatch.setattr(export_onnx, "load_checkpoint_into", lambda *a, **kw: None)
+
+    def check_head(head, dummy, output, opset):
+        assert head.out_channels == 2
+        torch.testing.assert_close(head(dummy), model(dummy)[:, [3, 1]])
+        output.write_bytes(b"example")
+
+    monkeypatch.setattr(export_onnx, "export_onnx_model", check_head)
+    argv = [
+        "--config",
+        "cfg",
+        "--checkpoint",
+        "ckpt",
+        "--output",
+        str(tmp_path / "out.onnx"),
+        "--weights",
+        "raw",
+        "--channels",
+    ]
+    export_onnx.main([*argv, "3", "1"])
+    assert cfg.model.mednext_depthwise_impl == "native"
+    assert model.out_channels == 4
+    with pytest.raises(ValueError, match="distinct"):
+        export_onnx.main([*argv, "0", "0"])
+
+
+def test_abiss_preset_rejects_banis_and_non_xyz():
+    path = Path(__file__).resolve().parents[2] / "deploy/train/affinity.yaml"
+    cfg = resolve_default_profiles(load_config(path), mode="test")
+    assert export_onnx.abiss_channels(cfg) is None
+    cfg.model.out_channels = 12
+    assert export_onnx.abiss_channels(cfg) == [0, 1, 2]
+    kwargs = cfg.data.label_transform.targets[0]["kwargs"]
+    kwargs["affinity_mode"] = "banis"
+    with pytest.raises(ValueError, match="ABISS|abiss"):
+        export_onnx.abiss_channels(cfg)
+    kwargs["affinity_mode"] = "deepem"
+    kwargs["offsets"] = ["1-0-0", "0-1-0", "0-0-1"]
+    with pytest.raises(ValueError, match="ABISS|abiss"):
+        export_onnx.abiss_channels(cfg)
+
+
+def test_half_precision_keeps_float32_interface():
+    seen = []
+
+    class Probe(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.scale = torch.nn.Parameter(torch.tensor(2.0))
+
+        def forward(self, x):
+            seen.append((x.dtype, self.scale.dtype))
+            return x * self.scale
+
+    out = export_onnx.HalfPrecision(Probe())(torch.ones(1, 1, 4, 4))
+    assert seen == [(torch.float16, torch.float16)]
+    assert out.dtype == torch.float32 and out.unique().tolist() == [2.0]

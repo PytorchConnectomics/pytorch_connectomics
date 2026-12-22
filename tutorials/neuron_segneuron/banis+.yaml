@@ -92,7 +92,6 @@ default:
         rotate_range: [0.0, 0.0, 0.0]
         scale_range: [0.0, 0.2, 0.2]
         shear_range: [0.0, 0.0, 0.0]
-        fast_resample: true
   inference:
     # Predict with the EMA weights the recipe trains and validates.
     checkpoint_weights: ema

@@ -1,7 +1,7 @@
 """
-MONAI-native EM artifact simulation transforms for connectomics augmentation.
+PyTorch EM artifact simulation transforms for connectomics augmentation.
 
-Each transform is a thin MONAI wrapper that delegates business logic
+Each transform is a thin wrapper that delegates business logic
 to pure functions in augment_ops.py.
 """
 
@@ -11,8 +11,8 @@ from typing import Any, Dict, List, Optional, Tuple, Union
 
 import numpy as np
 import torch
-from monai.config import KeysCollection
-from monai.transforms import MapTransform, RandomizableTransform
+
+from connectomics.utils.transforms import KeysCollection, MapTransform, RandomizableTransform
 
 from . import augment_ops
 from .transform_utils import from_numpy as _from_numpy

@@ -1,7 +1,7 @@
 """
-MONAI transforms for connectomics I/O operations.
+transforms for connectomics I/O operations.
 
-This module provides MONAI-compatible transforms for:
+This module provides transforms for:
 - Volume loading (HDF5, TIFF, PNG, ND2, NIfTI, Zarr)
 - Volume saving
 - Tile-based loading for large datasets
@@ -14,14 +14,34 @@ from typing import Any, Dict, Sequence, Tuple
 
 import numpy as np
 
-from connectomics.utils.monai_compat import KeysCollection, MapTransform
+from connectomics.utils.transforms import KeysCollection, MapTransform
 
 from .io import read_volume, save_volume
 from .tiles import reconstruct_volume_from_tiles
 
 
+class LoadImaged(MapTransform):
+    """Read grayscale or color image tiles into channel-first arrays."""
+
+    def __call__(self, data):
+        from imageio.v3 import imread
+
+        result = dict(data)
+        for key in self.key_iterator(data):
+            path = data[key]
+            image = imread(path)
+            if image.ndim not in (2, 3):
+                raise ValueError(f"Expected a 2D tile, got {image.shape} in {path}")
+            result[key] = image[None] if image.ndim == 2 else np.moveaxis(image, -1, 0)
+            result[f"{key}_meta_dict"] = {
+                "filename_or_obj": str(path),
+                "spatial_shape": image.shape[:2],
+            }
+        return result
+
+
 class LoadVolumed(MapTransform):
-    """MONAI loader for connectomics volume data.
+    """loader for connectomics volume data.
 
     Loads HDF5, TIFF, PNG, ND2, NIfTI, and Zarr files and ensures
     channel-first format with a channel dimension.
@@ -80,7 +100,7 @@ class LoadVolumed(MapTransform):
 
 
 class SaveVolumed(MapTransform):
-    """MONAI transform for saving volume data.
+    """transform for saving volume data.
 
     Args:
         keys: Keys to save from the data dictionary.
@@ -118,7 +138,7 @@ class SaveVolumed(MapTransform):
 
 
 class TileLoaderd(MapTransform):
-    """MONAI transform for loading tile-based data.
+    """transform for loading tile-based data.
 
     Reconstructs volumes from tiles based on chunk
     coordinates and metadata.

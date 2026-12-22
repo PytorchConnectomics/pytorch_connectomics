@@ -1,0 +1,39 @@
+default:
+  model:
+    arch: {type: mednext}
+    input_size: [32, 160, 160]
+    output_size: [32, 160, 160]
+    in_channels: 1
+    out_channels: 3
+    mednext: {size: S, kernel_size: 3, checkpoint_style: null}
+    mednext_freeze_dummy_tensor: true
+    channels_last_3d: true
+    compile: true
+    mednext_depthwise_impl: shift_sum
+    loss:
+      losses:
+        - function: PerChannelBCEWithLogitsLoss
+          kwargs: {auto_pos_weight: true, max_pos_weight: 10.0}
+  data:
+    image_transform: {normalize: divide-255}
+    dataloader: {patch_size: [32, 160, 160], batch_size: 2}
+    label_transform:
+      erosion: 0
+      targets:
+        - name: affinity
+          kwargs:
+            affinity_mode: deepem
+            # ABISS stores each edge at its destination. XYZ compare x-1, y-1, z-1.
+            offsets: ["0-0-1", "0-1-0", "1-0-0"]
+    augmentation:
+      backend: native
+      flip: {enabled: true, prob: 0.5}
+      rotate: {enabled: true, prob: 0.5}
+  optimization:
+    max_epochs: 80
+    n_steps_per_epoch: 200
+    precision: bf16-mixed
+    benchmark: false
+    optimizer: {name: AdamW, lr: 0.0003, merge_param_groups: true, fused: true}
+    scheduler: {name: WarmupCosineLR, warmup_epochs: 3, warmup_start_lr: 0.00001, min_lr: 0.000001}
+    ema: {enabled: true, decay: 0.999, warmup_steps: 500}

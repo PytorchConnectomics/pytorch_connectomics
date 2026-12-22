@@ -1,19 +1,19 @@
 """
-Build MONAI transform pipelines from OmegaConf configuration.
+Build transform pipelines from OmegaConf configuration.
 
-Modern replacement for monai_compose.py that works with the new OmegaConf config system.
 """
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from functools import partial
 
 import numpy as np
 import torch
 
 # Import custom loader for HDF5/TIFF volumes
-from connectomics.data.io.transforms import LoadVolumed
-from connectomics.utils.monai_compat import (
+from connectomics.data.io.transforms import LoadImaged, LoadVolumed
+from connectomics.utils.transforms import (
     BorderPadd,
     CenterSpatialCropd,
     Compose,
@@ -24,7 +24,6 @@ from connectomics.utils.monai_compat import (
     Resized,
     SpatialPadd,
     ToTensord,
-    require_monai,
 )
 
 from ...config.schema import Config
@@ -55,7 +54,7 @@ def build_train_transforms(
         skip_loading: Skip LoadVolumed (for pre-cached datasets)
 
     Returns:
-        Composed MONAI transforms
+        Composed transforms
     """
     if keys is None:
         keys = ["image", "label"]
@@ -64,7 +63,7 @@ def build_train_transforms(
         if cfg.data.train.mask is not None:
             keys.append("mask")
 
-    transforms = []
+    transforms: list[Callable] = []
 
     # Load images first (unless using pre-cached dataset)
     if not skip_loading:
@@ -76,13 +75,7 @@ def build_train_transforms(
         )
 
         if dataset_type == "filename":
-            require_monai("dataset_type='filename'")
-            from monai.transforms import EnsureChannelFirstd, LoadImaged
-
-            # For filename-based datasets (PNG, JPG, etc.), use MONAI's LoadImaged
-            transforms.append(LoadImaged(keys=keys, image_only=False))
-            # Ensure channel-first format [C, H, W] or [C, D, H, W]
-            transforms.append(EnsureChannelFirstd(keys=keys))
+            transforms.append(LoadImaged(keys))
         else:
             # For volume-based datasets (HDF5, TIFF volumes), use custom LoadVolumed
             train_transpose = (
@@ -168,7 +161,6 @@ def build_train_transforms(
 
     # Add augmentations if enabled
     if cfg.data.augmentation is not None:
-        require_monai("data.augmentation.backend='monai' (switch to 'native' for native loaders)")
         from .build_augmentations import _build_augmentations
 
         # Pass do_2d flag to augmentation builder
@@ -231,7 +223,7 @@ def _build_eval_transforms_impl(
         skip_loading: Skip LoadVolumed (for pre-cached datasets)
 
     Returns:
-        Composed MONAI transforms (no augmentation)
+        Composed transforms (no augmentation)
     """
     data_cfg = cfg.data
 
@@ -274,7 +266,7 @@ def _build_eval_transforms_impl(
             if eval_split.mask is not None:
                 keys.append("mask")
 
-    transforms = []
+    transforms: list[Callable] = []
 
     # Load images first - use appropriate loader based on dataset type
     # Skip loading if using pre-cached datasets
@@ -287,13 +279,7 @@ def _build_eval_transforms_impl(
         )
 
         if dataset_type == "filename":
-            require_monai("dataset_type='filename'")
-            from monai.transforms import EnsureChannelFirstd, LoadImaged
-
-            # For filename-based datasets (PNG, JPG, etc.), use MONAI's LoadImaged
-            transforms.append(LoadImaged(keys=keys, image_only=False))
-            # Ensure channel-first format [C, H, W] or [C, D, H, W]
-            transforms.append(EnsureChannelFirstd(keys=keys))
+            transforms.append(LoadImaged(keys))
         else:
             # For volume-based datasets (HDF5, TIFF volumes), use custom LoadVolumed
             transpose_axes = (
@@ -577,7 +563,7 @@ def build_val_transforms(
         skip_loading: Skip LoadVolumed (for pre-cached datasets)
 
     Returns:
-        Composed MONAI transforms (no augmentation, center cropping)
+        Composed transforms (no augmentation, center cropping)
     """
     return _build_eval_transforms_impl(cfg, mode="val", keys=keys, skip_loading=skip_loading)
 
@@ -597,7 +583,7 @@ def build_test_transforms(
         mode: 'test' or 'tune' to choose the correct eval split
 
     Returns:
-        Composed MONAI transforms (no augmentation, no cropping)
+        Composed transforms (no augmentation, no cropping)
     """
     return _build_eval_transforms_impl(cfg, mode=mode, keys=keys)
 

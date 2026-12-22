@@ -1,4 +1,4 @@
-"""Shared helpers for constructing MONAI-style dataset dictionaries."""
+"""Shared helpers for constructing dataset dictionaries."""
 
 from __future__ import annotations
 
@@ -16,7 +16,7 @@ def create_data_dicts_from_paths(
     mask_paths: Optional[List[str]] = None,
 ) -> List[Dict[str, object]]:
     """
-    Create MONAI-style data dictionaries from file paths.
+    Create data dictionaries from file paths.
 
     Args:
         image_paths: List of image file paths

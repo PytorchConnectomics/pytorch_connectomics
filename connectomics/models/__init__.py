@@ -1,7 +1,7 @@
 """
 PyTorch Connectomics models module.
 
-Clean, modern interface using MONAI and nnUNet models.
+Clean, modern interface using MedNeXt and pretrained nnUNet models.
 """
 
 from .build import build_model

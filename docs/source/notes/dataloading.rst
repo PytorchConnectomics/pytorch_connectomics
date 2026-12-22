@@ -4,7 +4,7 @@ Data Loading
 Data Augmentation
 ------------------
 
-PyTorch Connectomics uses MONAI dictionary transforms for augmentation. The common path is to
+PyTorch Connectomics uses dictionary transforms for augmentation. The common path is to
 configure augmentations in YAML and let the Lightning data factory build the transform pipeline:
 
 .. code-block:: python
@@ -18,12 +18,13 @@ configure augmentations in YAML and let the Lightning data factory build the tra
     sample = {"image": image, "label": label}
     augmented = transforms(sample)
 
-For custom pipelines, compose MONAI transforms with the connectomics-specific ``*d``
+For custom pipelines, compose the ``*d``
 dictionary transforms:
 
 .. code-block:: python
 
-    from monai.transforms import Compose, RandFlipd
+    from connectomics.utils.transforms import Compose
+    from connectomics.data.augmentation._fast_transforms import RandFlipd
     from connectomics.data.augmentation import RandCutBlurd, RandMisAlignmentd
 
     transforms = Compose([
@@ -104,7 +105,7 @@ current dataset implementations exported from :mod:`connectomics.data.datasets`:
 - :class:`connectomics.data.datasets.LazyH5VolumeDataset` and
   :class:`connectomics.data.datasets.LazyZarrVolumeDataset` for crop-on-read HDF5/Zarr
   training without preloading the full volume.
-- :class:`connectomics.data.datasets.MonaiFilenameDataset` for pre-tiled PNG/TIFF-style
+- :class:`connectomics.data.datasets.FilenameDataset` for pre-tiled PNG/TIFF-style
   file lists.
 
 For filename-based datasets, prepare a JSON file with image and label paths:

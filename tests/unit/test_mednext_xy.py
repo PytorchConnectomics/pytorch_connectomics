@@ -8,8 +8,6 @@ from connectomics.config.pipeline import from_dict
 from connectomics.models.architectures.dual_view_mednext import build_dual_view_mednext
 from connectomics.models.architectures.mednext_models import build_mednext, build_mednext_custom
 
-pytest.importorskip("nnunet_mednext")
-
 
 def test_default_mednext_keeps_3d_checkpoint_layout():
     cfg = from_dict({"model": {"mednext": {"size": "S"}}})
@@ -74,3 +72,37 @@ def test_other_mednext_builders_do_not_silently_ignore_xy_levels(builder):
     cfg = from_dict({"model": {"mednext": {"xy_levels": 2}}})
     with pytest.raises(ValueError, match="xy_levels"):
         builder(cfg)
+
+
+def test_batch_norm_pools_samples_and_sections():
+    options = {"mednext": {"xy_levels": 2, "norm": "batch"}, "out_channels": 12}
+    net = build_mednext(from_dict({"model": options}))
+    assert not any(isinstance(m, nn.GroupNorm) for m in net.modules())
+    norm = net.model.enc_block_0[0].block.norm
+    assert isinstance(norm, nn.BatchNorm2d)
+    assert isinstance(net.model.bottleneck[0].norm, nn.BatchNorm3d)
+    seen = []
+    norm.register_forward_hook(lambda _, args, out: seen.append((args[0], out)))
+    net.train()(torch.randn(2, 1, 4, 16, 16)).mean().backward()
+    source, out = seen[0]
+    assert source.shape[0] == 2 * 4
+    torch.testing.assert_close(out.mean((0, 2, 3)), torch.zeros(32), atol=1e-5, rtol=0)
+    torch.testing.assert_close(norm.running_mean, 0.1 * source.mean((0, 2, 3)).detach())
+
+
+def test_checkpointing_updates_batch_statistics_once():
+    options = {"mednext": {"xy_levels": 2, "norm": "batch"}, "out_channels": 12}
+    plain = build_mednext(from_dict({"model": options})).train()
+    options["mednext"]["checkpoint_style"] = "outside_block"
+    checkpointed = build_mednext(from_dict({"model": options})).train()
+    checkpointed.load_state_dict(plain.state_dict())
+    image = torch.randn(2, 1, 4, 16, 16)
+    for net in (plain, checkpointed):
+        net(image).square().mean().backward()
+    for (name, a), b in zip(plain.named_buffers(), checkpointed.buffers()):
+        if "num_batches" not in name:
+            torch.testing.assert_close(a, b)
+    for a, b in zip(plain.parameters(), checkpointed.parameters()):
+        if a.grad is not None:
+            torch.testing.assert_close(a.grad, b.grad)
+    assert checkpointed.model.bottleneck[0].norm.momentum == 0.1

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import subprocess
 import tempfile
 from collections import defaultdict
@@ -118,7 +119,7 @@ def _reconnect(seg: np.ndarray, affinities: np.ndarray) -> np.ndarray:
             border[seg.take([0, -1], axis=axis)] = True
         edges = _contacts(seg, affinities)
         remap: np.ndarray = np.arange(len(size), dtype=np.uint32)
-        for child in np.flatnonzero(~border & (size >= 200) & (size <= 200_000)):
+        for child in np.flatnonzero(~border & (size >= 200) & (size <= 200_000)).tolist():
             if child == 0 or child not in edges:
                 continue
             # Rank all contacts before checking the best neighbor's eligibility.
@@ -138,6 +139,35 @@ def _reconnect(seg: np.ndarray, affinities: np.ndarray) -> np.ndarray:
             break
         seg = remap[seg]
     return seg
+
+
+def reconnect_snemi(segmentation: np.ndarray, *, affinities: np.ndarray) -> np.ndarray:
+    """Apply SNEMI R6 to a ZYX decode and destination-indexed XYZ edge probabilities."""
+    labels = np.asarray(segmentation)
+    if labels.ndim != 3 or labels.dtype.kind not in "iu" or not labels.size or labels.min() < 0:
+        raise ValueError("Expected nonnegative integer ZYX segmentation")
+    aff = np.asarray(affinities)
+    if aff.shape != (3, *labels.shape) or aff.dtype.kind not in "fiu":
+        raise ValueError("Expected three XYZ affinity channels on the segmentation grid")
+    if not np.isfinite(aff).all() or aff.min() < 0 or aff.max() > 1:
+        raise ValueError("Expected finite affinity probabilities in [0, 1]")
+
+    # ABISS IDs can be sparse uint64. Reserve dense index zero for background,
+    # even when every voxel in this crop belongs to a segment.
+    ids, first, inverse = np.unique(labels, return_index=True, return_inverse=True)
+    dense = inverse.reshape(labels.shape).astype(np.uint32)
+    if ids[0] != 0:
+        ids = np.insert(ids, 0, 0)
+        dense += 1
+    corrected = _reconnect(dense, np.asarray(aff, dtype=np.float32))
+    if corrected is dense:
+        return labels.copy()
+    before = dense.ravel()[first]
+    after = corrected.ravel()[first]
+    logger = logging.getLogger(__name__)
+    for child, parent in zip(before[before != after], after[before != after]):
+        logger.info("SNEMI R6 joined segment %d to %d", ids[child], ids[parent])
+    return ids[corrected]
 
 
 def decode_snemi(

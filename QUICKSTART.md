@@ -69,7 +69,7 @@ python scripts/main.py --config tutorials/mito_lucchi++/mito_lucchi++.yaml
 
 ```bash
 # Launch TensorBoard (in a separate terminal)
-tensorboard --logdir outputs/lucchi++_monai_unet
+tensorboard --logdir outputs/mito_lucchi++
 
 # Open browser to http://localhost:6006
 ```
@@ -112,13 +112,17 @@ python scripts/main.py --config tutorials/mito_lucchi++/mito_lucchi++.yaml data.
 python scripts/main.py --config my_config.yaml
 ```
 
-**Use different models:**
+**Choose a MedNeXt size**
+
 ```yaml
-# In your config file:
-model:
-  architecture: mednext  # Try MedNeXt (state-of-the-art)
-  mednext_size: S        # S, B, M, or L
-  deep_supervision: true
+default:
+  model:
+    arch:
+      type: mednext
+    mednext:
+      size: S  # S, B, M, or L
+    loss:
+      deep_supervision: true
 ```
 
 **Distributed training:**
@@ -143,7 +147,7 @@ system:
 
 Now that you're set up, explore:
 
-1. **Different architectures:** MONAI models, MedNeXt
+1. **Model size** — MedNeXt-S, B, M or L
 2. **Advanced features:** Mixed precision, deep supervision
 3. **Custom data:** HDF5, TIFF, Zarr formats
 4. **Deployment:** Docker/Singularity containers

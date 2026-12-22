@@ -372,22 +372,8 @@ class TestAutoConfigPlanner:
         from connectomics.config.hardware.auto_config import AutoConfigPlanner
 
         planner = AutoConfigPlanner(architecture="mednext")
-        defaults = planner._get_architecture_defaults()
-
-        assert defaults["base_features"] == 32
-        assert defaults["lr"] == 1e-3
-        assert defaults["use_scheduler"] is False
-
-    def test_architecture_defaults_unet(self):
-        """Test U-Net architecture defaults."""
-        from connectomics.config.hardware.auto_config import AutoConfigPlanner
-
-        planner = AutoConfigPlanner(architecture="monai_basic_unet3d")
-        defaults = planner._get_architecture_defaults()
-
-        assert defaults["base_features"] == 32
-        assert defaults["lr"] == 1e-4
-        assert defaults["use_scheduler"] is True
+        plan = planner.plan()
+        assert (plan.base_features, plan.max_features, plan.lr) == (32, 320, 1e-3)
 
     def test_plan_basic(self):
         """Test basic planning."""

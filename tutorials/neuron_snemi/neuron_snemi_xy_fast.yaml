@@ -1,0 +1,9 @@
+# XY E1 inference for scripts/infer_affinity.py: 16 views at overlap 0.25, compiled bf16.
+# Use neuron_snemi.yaml with scripts/reproduce_snemi.py for the recorded 0.0273 result.
+_base_: neuron_snemi.yaml
+
+default:
+  inference:
+    window:
+      overlap: 0.25
+      sw_batch_size: 8

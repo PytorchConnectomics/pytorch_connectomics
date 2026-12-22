@@ -17,7 +17,7 @@ from typing import Any, Dict, List, Optional, Sequence
 
 import numpy as np
 
-from connectomics.utils.monai_compat import KeysCollection, MapTransform
+from connectomics.utils.transforms import KeysCollection, MapTransform
 
 logger = logging.getLogger(__name__)
 
@@ -176,7 +176,7 @@ class NNUNetPreprocessd(MapTransform):
         super().__init__(keys, allow_missing_keys)
         self.image_key = image_key
         if enabled:
-            from ...utils.monai_compat import require_optional_packages
+            from ...utils.dependencies import require_optional_packages
 
             require_optional_packages("NNUNetPreprocessd", [("scipy", "scipy")])
         self.enabled = enabled

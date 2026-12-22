@@ -5,9 +5,8 @@ from typing import Any, Dict, List, Optional
 
 from .model_dual_view_mednext import DualViewMedNeXtConfig
 from .model_mednext import MedNeXtConfig
-from .model_monai import MonaiConfig, TransformerConfig
 from .model_nnunet import NNUNetConfig
-from .model_rsunet import RSUNetConfig
+from .model_retino2d_mednext import Retino2DMedNeXtConfig
 
 
 @dataclass
@@ -43,7 +42,7 @@ class LossConfig:
     #   such as 0, -1, ":", "0:3", or ":-1".
     # - apply_deep_supervision: bool
     # When None, defaults to [DiceLoss + BCEWithLogitsLoss] applied to all channels.
-    # Deep supervision (supported by MedNeXt, RSUNet, and some MONAI models)
+    # Deep supervision (supported by MedNeXt)
     deep_supervision: bool = False
     deep_supervision_weights: Optional[List[float]] = (
         None  # None = auto: [1.0, 0.5, 0.25, 0.125, 0.0625]
@@ -60,7 +59,7 @@ class ModelArchConfig:
     """Architecture profile spec for extensible OOP arch resolution."""
 
     profile: Optional[str] = None
-    type: str = "monai_basic_unet3d"
+    type: str = "mednext"
     variant: Optional[str] = None
     params: Dict[str, Any] = field(default_factory=dict)
 
@@ -81,10 +80,9 @@ class ModelConfig:
 
     Comprehensive configuration for neural network architectures, loss functions,
     and multi-task learning setups. Supports multiple architectures including
-    UNet variants, MedNeXt, RSUNet, and transformer-based models.
+    MedNeXt and pretrained nnUNet models.
 
     Key Features:
-    - Multiple architecture support (UNet, MedNeXt, RSUNet, UNETR, etc.)
     - Configurable loss functions with weighting
     - Multi-task learning capabilities
     - Architecture-specific parameter tuning
@@ -114,11 +112,9 @@ class ModelConfig:
     heads: Dict[str, ModelHeadConfig] = field(default_factory=dict)
 
     # Architecture-specific nested blocks
-    monai: MonaiConfig = field(default_factory=MonaiConfig)
-    transformer: TransformerConfig = field(default_factory=TransformerConfig)
     mednext: MedNeXtConfig = field(default_factory=MedNeXtConfig)
     dual_view: DualViewMedNeXtConfig = field(default_factory=DualViewMedNeXtConfig)
-    rsunet: RSUNetConfig = field(default_factory=RSUNetConfig)
+    retino2d_mednext: Retino2DMedNeXtConfig = field(default_factory=Retino2DMedNeXtConfig)
     nnunet: NNUNetConfig = field(default_factory=NNUNetConfig)
 
     # Structured loss configuration (preferred for new configs)

@@ -5,7 +5,6 @@ from __future__ import annotations
 import pytest
 import torch
 import torch.nn.functional as F
-from monai.losses import DiceCELoss
 
 from connectomics.models.architectures.dual_view_mednext import ReliabilityGate3d
 from connectomics.models.losses import (
@@ -21,6 +20,7 @@ from connectomics.models.losses import (
     stable_softmax,
 )
 from connectomics.models.losses.losses import CrossEntropyLossWrapper
+from connectomics.models.losses.overlap import DiceCELoss
 
 
 @pytest.mark.parametrize(
@@ -334,7 +334,7 @@ def test_wired_loss_modules_and_dual_view_fusion():
     assert logits_3d.grad is not None
     assert (logits_3d.grad[:, 0] < 0.0).all()
 
-    # 2. DiceCELoss via registry keeps MONAI DiceCELoss isinstance & uses stable CE + softmax
+    # 2. DiceCELoss via registry keeps DiceCELoss isinstance & uses stable CE + softmax
     dice_ce = create_loss("DiceCELoss", to_onehot_y=True, softmax=True)
     assert isinstance(dice_ce, DiceCELoss)
     assert isinstance(dice_ce.cross_entropy, CrossEntropyLossWrapper)

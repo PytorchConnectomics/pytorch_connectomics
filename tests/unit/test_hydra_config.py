@@ -40,7 +40,7 @@ def test_default_config_creation():
     """Test creating default config."""
     cfg = Config()
 
-    assert cfg.model.arch.type == "monai_basic_unet3d"
+    assert cfg.model.arch.type == "mednext"
     assert cfg.data.dataloader.batch_size == 4
     assert cfg.optimization.optimizer.name == "AdamW"
     assert cfg.optimization.max_epochs == 200
@@ -168,14 +168,10 @@ def test_cross_section_validation_rejects_invalid_tta_channel_range():
         validate_runtime_coherence(cfg)
 
 
-def test_cross_section_validation_rejects_incompatible_deep_supervision_arch():
-    """deep_supervision requires an architecture that supports it."""
+def test_deep_supervision_enabled_for_default_model():
     cfg = Config()
-    cfg.model.arch.type = "monai_unet"
     cfg.model.loss.deep_supervision = True
-
-    with pytest.raises(ValueError, match="does not support deep supervision"):
-        validate_runtime_coherence(cfg)
+    validate_runtime_coherence(cfg)
 
 
 def test_config_dict_conversion():
@@ -240,7 +236,7 @@ def test_config_save_load(tmp_path):
     """Test saving and loading config."""
     cfg = Config()
     cfg.experiment_name = "save_test"
-    cfg.model.monai.filters = (16, 32, 64)
+    cfg.model.mednext.block_counts = (16, 32, 64)
 
     # Save
     config_path = tmp_path / "test_config.yaml"
@@ -251,7 +247,7 @@ def test_config_save_load(tmp_path):
     # Load
     loaded_cfg = load_config(config_path)
     assert loaded_cfg.experiment_name == "save_test"
-    assert tuple(loaded_cfg.model.monai.filters) == (16, 32, 64)
+    assert tuple(loaded_cfg.model.mednext.block_counts) == (16, 32, 64)
     print("[OK]Config load works")
 
 
@@ -556,8 +552,7 @@ arch_profiles:
       type: mednext
     mednext:
       size: S
-    monai:
-      dropout: 0.4
+      kernel_size: 7
 """.strip()
     )
 
@@ -570,14 +565,14 @@ default:
     arch:
       profile: mednext
 model:
-  monai:
-    dropout: 0.1
+  mednext:
+    kernel_size: 5
 """.strip()
     )
 
     cfg = load_config(config_yaml)
-    assert cfg.model.arch.type == "monai_basic_unet3d"
-    assert cfg.model.monai.dropout == 0.1
+    assert cfg.model.arch.type == "mednext"
+    assert cfg.model.mednext.kernel_size == 5
     print("[OK]Arch profile precedence works (explicit model field wins)")
 
 
@@ -648,21 +643,21 @@ def test_runtime_merge_shared_then_mode_for_train_sections():
     """Runtime section precedence: defaults < shared < train."""
     cfg = Config()
     cfg.default.model.arch.type = "mednext"
-    cfg.default.model.monai.dropout = 0.4
+    cfg.default.model.mednext.kernel_size = 7
     cfg.default.monitor.detect_anomaly = True
-    cfg.train.model.monai.dropout = 0.2
+    cfg.train.model.mednext.kernel_size = 5
     cfg.train.monitor.detect_anomaly = False
     cfg._merge_context.explicit_field_paths = {
         "default.model.arch.type",
-        "default.model.monai.dropout",
+        "default.model.mednext.kernel_size",
         "default.monitor.detect_anomaly",
-        "train.model.monai.dropout",
+        "train.model.mednext.kernel_size",
         "train.monitor.detect_anomaly",
     }
 
     cfg = resolve_default_profiles(cfg, mode="train")
     assert cfg.model.arch.type == "mednext"
-    assert cfg.model.monai.dropout == 0.2
+    assert cfg.model.mednext.kernel_size == 5
     assert cfg.monitor.detect_anomaly is False
     print("[OK]Generic runtime merge precedence works for train mode")
 
@@ -673,14 +668,14 @@ def test_runtime_merge_and_inference_profile_for_test_mode():
     cfg.test = HydraTestConfig()
 
     cfg.default.model.arch.type = "mednext"
-    cfg.test.model.monai.dropout = 0.15
+    cfg.test.model.mednext.kernel_size = 7
     cfg.default.inference.test_time_augmentation.enabled = False
     cfg.default.inference.window.overlap = 0.3
     test_inference_cfg = cfg.test.inference
     test_inference_cfg.window.overlap = 0.4
     cfg._merge_context.explicit_field_paths = {
         "default.model.arch.type",
-        "test.model.monai.dropout",
+        "test.model.mednext.kernel_size",
         "default.inference.test_time_augmentation.enabled",
         "default.inference.window.overlap",
         "test.inference.window.overlap",
@@ -688,7 +683,7 @@ def test_runtime_merge_and_inference_profile_for_test_mode():
 
     cfg = resolve_default_profiles(cfg, mode="test")
     assert cfg.model.arch.type == "mednext"
-    assert cfg.model.monai.dropout == 0.15
+    assert cfg.model.mednext.kernel_size == 7
     assert cfg.inference.test_time_augmentation.enabled is False
     assert cfg.inference.window.overlap == 0.4
     print("[OK]Test mode runtime + inference profile merge works")

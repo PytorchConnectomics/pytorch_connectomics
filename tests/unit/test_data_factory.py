@@ -5,7 +5,6 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 import torch
-from monai.transforms import Compose, CopyItemsd, Resized
 
 from connectomics.config import Config
 from connectomics.config.pipeline.config_io import resolve_data_paths
@@ -17,6 +16,24 @@ from connectomics.data.augmentation.build import (
 from connectomics.data.augmentation.spatial import ResizeByFactord
 from connectomics.data.processing.transforms import SegErosionInstanced
 from connectomics.training.lightning.data_factory import create_datamodule
+from connectomics.utils.transforms import Compose, CopyItemsd, Resized
+
+
+def test_load_image_keeps_tile_channels_and_metadata(tmp_path):
+    from imageio.v3 import imwrite
+
+    from connectomics.data.io.transforms import LoadImaged
+
+    labels = np.arange(24, dtype=np.uint16).reshape(4, 6) * 513
+    rgb = np.arange(72, dtype=np.uint8).reshape(4, 6, 3)
+    paths = {"image": tmp_path / "image.png", "label": tmp_path / "label.png"}
+    imwrite(paths["image"], rgb)
+    imwrite(paths["label"], labels)
+    result = LoadImaged(keys=("image", "label"))(paths)
+    np.testing.assert_array_equal(result["image"], rgb.transpose(2, 0, 1))
+    np.testing.assert_array_equal(result["label"], labels[None])
+    assert result["image_meta_dict"]["spatial_shape"] == labels.shape
+    assert result["label_meta_dict"]["filename_or_obj"] == str(paths["label"])
 
 
 def test_create_datamodule_tune_requires_val_image(monkeypatch):

@@ -12,9 +12,12 @@ from typing import Any, Dict, List, Sequence, Tuple, Union
 
 import torch
 
-from .spec import BatchSample
-
+BatchSample = Dict[str, Any]
 Offset3D = Tuple[int, int, int]
+
+# Positive ZYX distances with destination storage compare to the preceding voxel.
+ABISS_OFFSETS = ((0, 0, 1), (0, 1, 0), (1, 0, 0))
+ABISS_AFFINITY = "X-1,Y-1,Z-1"
 
 
 def _reflect_pad_scipy_1d(x: torch.Tensor, pad: int, dim: int) -> torch.Tensor:
@@ -164,7 +167,7 @@ def _offset_slices(offset: Offset3D) -> Tuple[Tuple[slice, ...], Tuple[slice, ..
 
 def seg_to_affinity_gpu(
     seg: torch.Tensor,
-    offsets: Sequence[Union[str, Sequence[int]]],
+    offsets: Sequence[Union[str, Sequence[int]]] = ABISS_OFFSETS,
     *,
     affinity_mode: str = "deepem",
     semantic: bool = False,
@@ -228,8 +231,10 @@ def seg_to_affinity_gpu(
         src_idx = (slice(None),) + src_s
         dst_idx = (slice(None),) + dst_s
         store_idx = dst_idx if mode == "deepem" else src_idx
-        values[:, i][store_idx] = (s[src_idx] == s[dst_idx]) & fg[store_idx]
-        mask[:, i][store_idx] = labeled[src_idx] & labeled[dst_idx]
+        edges = values[:, i][store_idx]
+        torch.eq(s[src_idx], s[dst_idx], out=edges)
+        edges.logical_and_(fg[store_idx])
+        torch.logical_and(labeled[src_idx], labeled[dst_idx], out=mask[:, i][store_idx])
 
     out_values = values if output_dtype == torch.bool else values.to(dtype=output_dtype)
     return out_values, mask
@@ -336,12 +341,13 @@ class GPUTargetGenerator:
                 seg_for_task = seg_erosion_instance_gpu(seg, per_target_erosion)
 
             if name == "affinity":
+                offsets: Sequence[Union[str, Sequence[int]]]
                 long_range = kwargs.get("long_range", None)
                 if long_range is not None:
                     lr = int(long_range)
                     offsets = [(1, 0, 0), (0, 1, 0), (0, 0, 1), (lr, 0, 0), (0, lr, 0), (0, 0, lr)]
                 else:
-                    offsets = kwargs.get("offsets") or ["1-0-0", "0-1-0", "0-0-1"]
+                    offsets = kwargs.get("offsets") or ABISS_OFFSETS
                 vals, msk = seg_to_affinity_gpu(
                     seg_for_task,
                     offsets=offsets,

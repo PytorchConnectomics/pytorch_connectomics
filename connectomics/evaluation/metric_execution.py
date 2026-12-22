@@ -51,7 +51,7 @@ def compute_instance_metrics(
     metrics_dict: Dict[str, Any],
     instance_iou_threshold: float,
 ) -> None:
-    from connectomics.utils.monai_compat import require_optional_packages
+    from connectomics.utils.dependencies import require_optional_packages
 
     if context.requested_metrics & {
         "adapted_rand",
@@ -61,7 +61,6 @@ def compute_instance_metrics(
     }:
         require_optional_packages("compute_instance_metrics", [("scipy", "scipy")])
     from ..metrics.segmentation_numpy import (
-        adapted_rand,
         adapted_rand_and_voi,
         instance_matching,
         instance_matching_simple,
@@ -75,6 +74,8 @@ def compute_instance_metrics(
         if want_are and want_voi:
             are_raw, prec_raw, rec_raw, split, merge = adapted_rand_and_voi(pred, labels)
         elif want_are:
+            from ..metrics.segmentation_numpy import adapted_rand
+
             are_raw, prec_raw, rec_raw = adapted_rand(pred, labels, all_stats=True)
         else:
             split, merge = voi(pred, labels)
@@ -171,7 +172,7 @@ def compute_binary_metrics(
     if float(pred.min()) >= 0.0 and float(pred.max()) <= 1.0:
         pred_binary = pred > prediction_threshold
     else:
-        from ..utils.monai_compat import is_package_available
+        from ..utils.dependencies import is_package_available
 
         logits: np.ndarray = pred.astype(np.float32, copy=False)
         if is_package_available("scipy"):

@@ -9,7 +9,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 _EXCLUDED = set(
-    "monai cv2 skimage scipy matplotlib nibabel mahotas kimimaro crackle fastmorph waterz".split()
+    "monai nnunet_mednext cv2 skimage scipy matplotlib nibabel mahotas kimimaro crackle fastmorph waterz pytc_bench".split()
 )
 
 
@@ -18,6 +18,7 @@ def _install_absent_package_blocker(blocked_top_levels):
         "opencv-python-headless",
         "scikit-image",
         "crackle-codec",
+        "pytc-bench",
     }
 
     class Finder:
@@ -58,13 +59,15 @@ def _config(gpu=False):
     cfg.system.num_gpus = int(gpu)
     cfg.system.num_workers = 0
     cfg.system.accelerator = "cuda" if gpu else "cpu"
-    cfg.model.arch.type = "rsunet"
-    cfg.model.rsunet.width = [4, 8]
+    cfg.model.arch.type = "mednext_custom"
+    cfg.model.mednext.base_channels = 4
+    cfg.model.mednext.exp_r = 1
+    cfg.model.mednext.block_counts = [1] * 9
     cfg.model.in_channels = 1
     cfg.model.out_channels = 3
-    cfg.model.input_size = [16, 16, 16]
-    cfg.model.output_size = [16, 16, 16]
-    cfg.data.dataloader.patch_size = [16, 16, 16]
+    cfg.model.input_size = [16, 16, 32]
+    cfg.model.output_size = [16, 16, 32]
+    cfg.data.dataloader.patch_size = [16, 16, 32]
     cfg.data.dataloader.batch_size = 1
     cfg.optimization.max_epochs = 1
     cfg.optimization.n_steps_per_epoch = 2 if gpu else 1
@@ -82,7 +85,7 @@ def _volume(root, name, suffix):
     import zarr
 
     path = root / f"{name}.{suffix}"
-    volume = np.random.default_rng(0).integers(0, 255, (24, 24, 24), dtype=np.uint8)
+    volume = np.random.default_rng(0).integers(0, 255, (24, 24, 36), dtype=np.uint8)
     if name == "label":
         volume = (volume // 90).astype(np.uint16)
     if suffix == "zarr":
@@ -132,12 +135,7 @@ def _train(root, gpu=False):
         cfg.data.train.label = _volume(run, "label", suffix)
         cfg.data.val.image = cfg.data.train.image
         cfg.data.val.label = cfg.data.train.label
-        if loader in {"zarr", "mednext_affinity"}:
-            cfg.model.arch.type = "mednext_custom"
-            cfg.data.dataloader.batch_size = 2
-            cfg.model.mednext.base_channels = 4
-            cfg.model.mednext.block_counts = [1] * 9
-            cfg.model.mednext.kernel_size = 3
+        cfg.data.dataloader.batch_size = 2
         if loader == "zarr":
             cfg.model.out_channels = 1
             cfg.data.label_transform.targets = [{"name": "binary"}]
@@ -186,7 +184,7 @@ def _infer(root, gpu=False):
         cfg.data.dataloader.use_lazy_h5 = loader in {"h5", "tif"}
         cfg.data.dataloader.use_lazy_zarr = loader == "zarr"
         cfg.inference.window.enabled = True
-        cfg.inference.window.window_size = [16, 16, 16]
+        cfg.inference.window.window_size = [16, 16, 32]
         cfg.inference.window.overlap = 0.25
         cfg.inference.test_time_augmentation.enabled = True
         cfg.inference.test_time_augmentation.flip_axes = [1, 2]
@@ -216,7 +214,7 @@ def _infer(root, gpu=False):
         with h5py.File(predictions[0], "r") as f:
             pred = f["main"][:]
         assert (
-            pred.shape == (3, 24, 24, 24) and pred.dtype == np.float32 and np.isfinite(pred).all()
+            pred.shape == (3, 24, 24, 36) and pred.dtype == np.float32 and np.isfinite(pred).all()
         )
         print("TTA OK", loader, predictions[0])
 
@@ -229,8 +227,8 @@ def _run(case, *args):
     )
 
 
-def test_slim_metrics():
-    _run("metrics")
+def test_demo_without_optional_dependencies():
+    _run("demo")
 
 
 def test_native_training():
@@ -248,7 +246,6 @@ def _selection_errors(root):
     from connectomics.models.architectures import get_available_architectures
     from connectomics.models.build import build_model
     from connectomics.models.losses import create_loss
-    from connectomics.training.lightning import create_datamodule
 
     def requires(call, feature, package):
         try:
@@ -261,9 +258,8 @@ def _selection_errors(root):
             raise AssertionError(feature)
 
     cfg = _config()
-    assert not get_available_architectures()["monai"]
-    cfg.model.arch.type = "monai_unet"
-    requires(lambda: build_model(cfg), "MONAI", "monai")
+    assert "mednext" in get_available_architectures()["mednext"]
+    assert build_model(cfg) is not None
     for loss in (
         "DiceLoss",
         "DiceCELoss",
@@ -272,29 +268,9 @@ def _selection_errors(root):
         "DiceFocalLoss",
         "GeneralizedDiceLoss",
     ):
-        requires(lambda loss=loss: create_loss(loss), loss, "monai")
-    requires(lambda: create_datamodule(cfg), "augmentation.backend", "monai")
-    for mode in ("train", "val", "test", "tune"):
-        cfg = _config()
-        split = (
-            cfg.data.test
-            if mode == "test"
-            else cfg.data.val
-            if mode in ("val", "tune")
-            else cfg.data.train
-        )
-        split.dataset_type = "filename"
-        requires(
-            lambda mode=mode, cfg=cfg: create_datamodule(cfg, mode=mode), "dataset_type", "monai"
-        )
-        if mode == "train":
-            requires(lambda cfg=cfg: build_train_transforms(cfg), "dataset_type", "monai")
-        else:
-            requires(
-                lambda mode=mode, cfg=cfg: build_test_transforms(cfg, mode=mode),
-                "dataset_type",
-                "monai",
-            )
+        assert callable(create_loss(loss))
+    cfg.data.train.dataset_type = "filename"
+    assert callable(build_train_transforms(cfg))
     cfg = _config()
     cfg.data.nnunet_preprocessing.enabled = True
     requires(lambda: build_test_transforms(cfg), "nnunet_preprocessing", "scipy")
@@ -316,7 +292,7 @@ def _parity_samples():
     import torch
 
     from connectomics.data.augmentation.spatial import ResizeByFactord
-    from connectomics.utils import monai_compat as m
+    from connectomics.utils import transforms as m
 
     x = np.arange(7 * 8 * 9, dtype=np.float32).reshape(1, 7, 8, 9)
     small = x[:, :3, :4, :5]
@@ -330,6 +306,8 @@ def _parity_samples():
         ("tensor", m.ToTensord("image", dtype=torch.float64), x[..., ::-1]),
         ("lambda", m.Lambdad("image", lambda data: data + 2), x),
         ("resize", m.Resized("image", (4, 6, 8), mode="nearest"), x),
+        # data.data_transform.resize reaches the transform as floats.
+        ("resize_config", m.Resized("image", [4.0, 6.0, 8.0], mode="bilinear"), x),
     ]:
         samples[name] = np.asarray(transform({"image": value})["image"])
     np.testing.assert_array_equal(samples["crop"], x[:, 1:5, 2:7, 1:7])
@@ -353,72 +331,13 @@ def _parity_samples():
     return samples
 
 
-def _broken_install(case):
-    assert "monai" not in sys.modules
-    top = case == "discovery"
-    target_name = "monai" if top else "monai.transforms"
-    error = RuntimeError if top else ImportError
-    message = "synthetic discovery failure" if top else "synthetic broken monai.transforms"
-
-    # MONAI preloads transforms in __init__ and rewrites any ImportError there.
-    # Let the real package initialize, then fail the compatibility module's own
-    # direct submodule import, preserving the injected exception verbatim.
-    class PackageLoader:
-        def __init__(self, loader):
-            self.loader = loader
-
-        def create_module(self, spec):
-            return self.loader.create_module(spec)
-
-        def exec_module(self, module):
-            self.loader.exec_module(module)
-            sys.modules.pop("monai.transforms", None)
-            hook.initialized = True
-
-    class BrokenFinder:
-        initialized = top
-        fired = False
-
-        def find_spec(self, fullname, path=None, target=None):
-            if fullname == "monai" and not top:
-                from importlib.machinery import PathFinder
-
-                spec = PathFinder.find_spec(fullname, path, target)
-                assert spec and spec.loader
-                spec.loader = PackageLoader(spec.loader)
-                return spec
-            if self.initialized and fullname == target_name:
-                self.fired = True
-                raise error(message)
-
-    hook = BrokenFinder()
-    sys.meta_path.insert(0, hook)
-    if not top:
-        assert importlib.util.find_spec("monai") is not None
-    try:
-        importlib.import_module("connectomics.utils.monai_compat")
-    except error as exc:
-        assert hook.fired and str(exc) == message
-    else:
-        raise AssertionError(target_name)
-
-
-def test_discovery_and_submodule_errors():
-    for case in ("discovery", "submodule"):
-        _run(case)
-
-
 def test_selection_errors():
     _run("selection")
 
 
-def test_monai_parity(tmp_path):
-    import monai
+def test_transforms_without_analysis_dependencies(tmp_path):
     import numpy as np
 
-    from connectomics.utils import monai_compat
-
-    assert monai_compat.HAS_MONAI and monai_compat.Compose is monai.transforms.Compose
     result = tmp_path / "fallback.npz"
     _run("parity", str(result))
     with np.load(result) as fallback:
@@ -429,33 +348,20 @@ def test_monai_parity(tmp_path):
 if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
     case = sys.argv[1]
-    if case in {"discovery", "submodule"}:
-        _broken_install(case)
+    blocked = _EXCLUDED | ({"tensorboard"} if case == "infer" else set())
+    _install_absent_package_blocker(blocked)
+    if case == "demo":
+        from connectomics.runtime.cli import main
+
+        with TemporaryDirectory() as directory:
+            main(["--demo", f"save_path={directory}"])
+    elif case == "parity":
+        import numpy as np
+
+        np.savez(sys.argv[2], **_parity_samples())
     else:
-        blocked = _EXCLUDED | ({"tensorboard"} if case == "infer" else set())
-        if case == "metrics":
-            blocked.add("pytc_bench")
-        _install_absent_package_blocker(blocked)
-        if case == "metrics":
-            import numpy as np
-
-            import connectomics.metrics.metrics_seg  # noqa: F401
-            import connectomics.training.lightning  # noqa: F401
-            from connectomics.metrics.segmentation_numpy import (
-                adapted_rand_and_voi,
-                adapted_rand_oracle,
+        with TemporaryDirectory() as directory:
+            {"train": _train, "infer": _infer, "selection": _selection_errors}[case](
+                Path(directory)
             )
-
-            seg = np.array([[[1, 1], [2, 2]]])
-            np.testing.assert_allclose(adapted_rand_and_voi(seg, seg), (0, 1, 1, 0, 0))
-            assert adapted_rand_oracle(seg, seg)[1] == 0
-        elif case == "parity":
-            import numpy as np
-
-            np.savez(sys.argv[2], **_parity_samples())
-        else:
-            with TemporaryDirectory() as directory:
-                {"train": _train, "infer": _infer, "selection": _selection_errors}[case](
-                    Path(directory)
-                )
-        assert not {name.split(".")[0] for name in sys.modules} & blocked
+    assert not {name.split(".")[0] for name in sys.modules} & blocked

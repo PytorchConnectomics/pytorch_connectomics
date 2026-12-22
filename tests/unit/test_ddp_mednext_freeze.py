@@ -8,7 +8,7 @@ import torch.distributed as dist
 import torch.multiprocessing as mp
 
 from connectomics.config.pipeline import from_dict
-from connectomics.models.architectures.mednext_models import MEDNEXT_AVAILABLE, build_mednext_custom
+from connectomics.models.architectures.mednext_models import build_mednext_custom
 from connectomics.training.lightning.trainer import _select_ddp_strategy_kwargs
 
 
@@ -58,7 +58,6 @@ def _worker(rank, port, checkpoint, static):
 
 
 @pytest.mark.slow
-@pytest.mark.skipif(not MEDNEXT_AVAILABLE, reason="nnunet_mednext unavailable")
 @pytest.mark.skipif(not dist.is_gloo_available(), reason="gloo unavailable")
 @pytest.mark.parametrize("checkpoint", [None, "outside_block"])
 @pytest.mark.parametrize("static", [False, True])

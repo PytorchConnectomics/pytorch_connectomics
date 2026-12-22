@@ -41,7 +41,7 @@ def estimate_noise_model(planes: list[np.ndarray]) -> tuple[float, float]:
     Returns ``(gain, offset)`` in raw intensity units. Raises when the planes
     hold too little flat signal to fit, or the fit is not shot-noise-like.
     """
-    from connectomics.utils.monai_compat import require_optional_packages
+    from connectomics.utils.dependencies import require_optional_packages
 
     require_optional_packages("estimate_noise_model", [("scipy", "scipy")])
     from scipy import ndimage

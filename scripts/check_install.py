@@ -35,21 +35,20 @@ CORE_MODULES = [
     "torchvision",
     "numpy",
     "pytorch_lightning",
-    "monai",
     "omegaconf",
     "h5py",
     "zarr",
-    "cv2",
     "cc3d",
     "fastremap",
-    "kimimaro",
-    "mahotas",
-    "skimage",
     "connectomics",
     "connectomics.augment",
+    "connectomics.models.architectures.mednext",
 ]
-_SLIM_EXCLUDED_MODULES = {"monai", "cv2", "skimage", "scipy", "kimimaro", "mahotas"}
 OPTIONAL_MODULES = [
+    ("cv2", "opencv-python-headless [analysis]"),
+    ("skimage", "scikit-image [analysis]"),
+    ("kimimaro", "kimimaro [analysis]"),
+    ("mahotas", "mahotas [analysis]"),
     ("tifffile", "tifffile [full]"),
     ("wandb", "wandb [full]"),
     ("optuna", "optuna [full]"),
@@ -80,16 +79,30 @@ def check_imports(*, gpu: bool = False, profile: str | None = None) -> list[dict
     if resolved in {"gpu", "train", "infer"}:
         # GPU workers run the source checkout, as scripts/main.py does.
         sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-        modules = [name for name in CORE_MODULES if name not in _SLIM_EXCLUDED_MODULES]
+        modules = CORE_MODULES.copy()
         modules += [
-            "nnunet_mednext",
             "tifffile",
             "connectomics.runtime.cli",
             "connectomics.training.lightning.model",
             "connectomics.inference.manager",
         ]
         if resolved in {"gpu", "train"}:
-            modules.append("tensorboard")
+            modules += [
+                "tensorboard",
+                "scipy",
+                "skimage",
+                "cv2",
+                "kimimaro",
+                "edt",
+                "fill_voids",
+                "fastmorph",
+                "crackle",
+                "mahotas",
+                "pytc_bench",
+                "matplotlib",
+                "nibabel",
+                "optuna",
+            ]
     for module in modules:
         entry = {"check": f"import {module}", "required": True}
         try:

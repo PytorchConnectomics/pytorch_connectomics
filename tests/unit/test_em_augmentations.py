@@ -1,8 +1,8 @@
 """
 Tests for EM-specific augmentations.
 
-Tests all transforms in connectomics/data/augmentation/monai_transforms.py
-to ensure they work correctly with Lightning and MONAI.
+Tests all transforms in connectomics/data/augmentation/build_augmentations.py
+to ensure they work correctly with Lightning.
 """
 
 import pytest
@@ -29,6 +29,31 @@ from connectomics.data.augmentation.spatial import (
     RandCopyPasted,
     RandRotate90Alld,
 )
+
+
+def test_2d_warps_keep_large_label_ids_aligned():
+    from connectomics.data.augmentation._fast_transforms import RandAffined
+    from connectomics.data.augmentation.spatial import RandElasticd
+
+    pixels = torch.arange(20 * 24).reshape(1, 20, 24)
+    offset = 1 << 40
+    data = {"image": pixels.float(), "label": pixels + offset}
+    for warp in (
+        RandAffined(("label", "image"), prob=1, mode="nearest", rotate_range=(0.5,)),
+        RandElasticd(
+            ("label", "image"),
+            do_2d=True,
+            prob=1,
+            mode="nearest",
+            sigma_range=(2, 2),
+            magnitude_range=(8, 8),
+        ),
+    ):
+        warped = warp.set_random_state(seed=4)(data)
+        assert not torch.equal(warped["image"], data["image"])
+        torch.testing.assert_close(warped["label"] - offset, warped["image"].long())
+        again = warp.set_random_state(seed=4)(data)
+        torch.testing.assert_close(again["label"], warped["label"])
 
 
 @pytest.fixture
@@ -771,7 +796,7 @@ class TestRandCopyPasted:
 
 def test_defect_mutex_wraps_in_oneof():
     """When defect_mutex=True, defect transforms are wrapped in OneOf."""
-    from monai.transforms import OneOf
+    from connectomics.data.augmentation._fast_transforms import OneOf
 
     cfg = AugmentationConfig()
     cfg.defect_mutex = True
@@ -802,7 +827,7 @@ def test_defect_mutex_wraps_in_oneof():
 
 def test_defect_mutex_false_keeps_independent():
     """When defect_mutex=False, defect transforms remain independent."""
-    from monai.transforms import OneOf
+    from connectomics.data.augmentation._fast_transforms import OneOf
 
     cfg = AugmentationConfig()
     cfg.defect_mutex = False
@@ -827,7 +852,7 @@ def test_defect_mutex_false_keeps_independent():
 
 def test_banis_slice_defects_ignore_mutex():
     """BANIS slice_drop/slice_shift stay independent even when defect_mutex=True."""
-    from monai.transforms import OneOf
+    from connectomics.data.augmentation._fast_transforms import OneOf
 
     cfg = AugmentationConfig()
     cfg.defect_mutex = True
@@ -862,9 +887,12 @@ class TestIntegration:
 
         assert "image" in data
 
-    def test_with_monai_transforms(self, sample_data_dict):
-        """Test compatibility with MONAI transforms."""
-        from monai.transforms import RandGaussianNoised, RandShiftIntensityd
+    def test_with_intensity_transforms(self, sample_data_dict):
+        """Test compatibility with transforms."""
+        from connectomics.data.augmentation._fast_transforms import (
+            RandGaussianNoised,
+            RandShiftIntensityd,
+        )
 
         transforms = [
             RandMissingSectiond(keys=["image"], prob=1.0, num_sections=1),

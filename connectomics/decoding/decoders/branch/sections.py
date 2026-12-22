@@ -1,10 +1,7 @@
 """Build volume-unique 2D sections from three-channel affinities.
 
-This is the packaged form of the validated strong-section seed:
-``decode_axon.build_strong_sections(..., small=0)`` and the exact reachable
-``decode_lib.waterz_2d_spacefill`` watershed/agglomeration path.  The cache and
-filesystem handling from the research script intentionally stay outside this
-pure graph op.
+Each z-slice runs 2D watershed seeding followed by greedy mean-affinity
+agglomeration without requiring ``waterz``.
 """
 
 from __future__ import annotations
@@ -16,28 +13,14 @@ import fastremap
 import mahotas
 import numpy as np
 
+from ..affinity_agglomeration import agglomerate_mean_affinity
+
 __all__ = ["seg_2d"]
 
 
 AFF_LOW = 0.01
 AFF_BG = 0.66
 RG_ZERO = False
-SCORE_NAME = "aff30_his256_ran255"
-
-
-def _get_score_func(score_name: str) -> Optional[str]:
-    """Return the legacy waterz scoring type for *score_name*."""
-    config = {x[:3]: x[3:] for x in score_name.split("_")}
-    if "aff" in config:
-        if "his" in config and config["his"] != "0":
-            return (
-                f"OneMinus<HistogramQuantileAffinity<RegionGraphType, {config['aff']}, "
-                f"ScoreValue, {config['his']}>>"
-            )
-        return "OneMinus<QuantileAffinity<RegionGraphType, " + config["aff"] + ", ScoreValue>>"
-    if "max" in config:
-        return "OneMinus<MeanMaxKAffinity<RegionGraphType, " + config["max"] + ", ScoreValue>>"
-    return None
 
 
 def _maxima_distance_seeds(boundary: np.ndarray, next_id: int = 1) -> tuple[np.ndarray, int]:
@@ -51,7 +34,7 @@ def _maxima_distance_seeds(boundary: np.ndarray, next_id: int = 1) -> tuple[np.n
 
 
 def _watershed_concat(affs: np.ndarray) -> np.ndarray:
-    """Exact reachable one-slice-at-a-time legacy waterz watershed path."""
+    """One-slice-at-a-time 2D watershed seeding via mahotas."""
     fragments = np.zeros(affs[0].shape).astype(np.uint64)
     next_id = 1
     for z in range(affs.shape[1]):
@@ -70,17 +53,9 @@ def _section_slice(
     small_size: int,
     aff_low: float,
     rg_zero: bool,
-    score: Optional[str],
     aff_bg: float,
 ) -> np.ndarray:
-    """Section one z-slice, returning locally renumbered ids (0 = background).
-
-    Slices are independent: the watershed seeds restart at 1 for every slice, so
-    nothing here depends on any other z. Only the volume-unique id offset is
-    sequential, and that is applied by the caller.
-    """
-    from waterz import agglomerate
-
+    """Section one z-slice, returning locally renumbered ids (0 = background)."""
     a2: np.ndarray = aff_slice.astype(np.float32).copy()
     a2 *= mask_slice[None, None]
     tissue = mask_slice > 0
@@ -90,30 +65,20 @@ def _section_slice(
     if frags.max() == 0:
         return np.zeros(mask_slice.shape, np.uint32)
     a_rg = a2.copy()
-    if rg_zero:
-        a_rg[a_rg < aff_bg] = 0
-    seg = np.asarray(
-        next(
-            iter(
-                agglomerate(
-                    a_rg,
-                    thresholds=[thr],
-                    fragments=frags.copy(),
-                    scoring_function=score,
-                    discretize_queue=256,
-                    aff_threshold_low=float(aff_low),
-                    aff_threshold_high=0.98,
-                )
-            )
-        )
-    )[0]
+    floor = aff_bg if rg_zero else aff_low
+    a_rg[a_rg < floor] = 0.0
+    # Convert (z, y, x) slice affinities to ABISS (x, y, z) order for 2D agglomeration.
+    aff_xyz = np.stack([a_rg[2], a_rg[1], np.zeros_like(a_rg[0])], axis=0)
+    # Historical thr uses OneMinus distance (merge when 1 - aff <= thr <=> aff >= 1 - thr).
+    seg = agglomerate_mean_affinity(frags, aff_xyz, threshold=max(0.0, 1.0 - float(thr)))[0]
     fg = tissue & (a2.max(axis=0)[0] > aff_bg)
     seg[~fg] = 0
     seg = seg.astype(np.uint32)
-    sizes = np.bincount(seg.ravel())
-    small = np.where(sizes < small_size)[0]
-    if small.size:
-        seg[np.isin(seg, small)] = 0
+    if small_size > 0:
+        sizes = np.bincount(seg.ravel())
+        small = np.where(sizes < small_size)[0]
+        if small.size:
+            seg[np.isin(seg, small)] = 0
     seg, _ = fastremap.renumber(seg, in_place=True)
     return seg.astype(np.uint32)
 
@@ -144,7 +109,7 @@ def _resolve_workers(num_workers: int) -> int:
         return max(1, os.cpu_count() or 1)
 
 
-def _waterz_2d_spacefill(
+def _section_2d_slices(
     aff_chunk: np.ndarray,
     mask_zyx: np.ndarray,
     thr: float,
@@ -152,25 +117,15 @@ def _waterz_2d_spacefill(
     aff_low: float,
     *,
     rg_zero: bool = True,
-    score: Optional[str] = None,
     aff_bg: Optional[float] = None,
     num_workers: int = 1,
 ) -> np.ndarray:
-    """Exact ``decode_lib.waterz_2d_spacefill`` algorithm, optionally over N processes."""
-    try:
-        import waterz  # noqa: F401
-    except ImportError as exc:  # pragma: no cover - environment/dependency error.
-        raise ImportError(
-            "seg_2d requires the repository's waterz package to be installed"
-        ) from exc
-
-    if score is None:
-        score = _get_score_func(SCORE_NAME)
+    """Run independent 2D slice watershed + mean-affinity agglomeration across workers."""
     if aff_bg is None:
         aff_bg = aff_low
     z_size = aff_chunk.shape[1]
     seg_out = np.zeros(aff_chunk.shape[1:], np.uint32)
-    params = (thr, small_size, aff_low, rg_zero, score, aff_bg)
+    params = (thr, small_size, aff_low, rg_zero, aff_bg)
 
     workers = min(_resolve_workers(num_workers), z_size)
     local: Iterable[tuple[int, np.ndarray]]
@@ -218,21 +173,19 @@ def seg_2d(
 ) -> np.ndarray:
     """Decode each z-slice independently and assign volume-unique section IDs.
 
-    The validated recipe is the default of every argument below, with the
-    ``aff30_his256_ran255`` waterz score.
+    Runs 2D watershed followed by greedy mean-affinity agglomeration on each
+    slice.
 
     Args:
-        thr: waterz agglomeration threshold within a slice.
+        thr: agglomeration threshold on ``1 - mean_affinity`` within a slice.
         aff_bg: foreground band -- a voxel is section material only where the
             maximum affinity exceeds this. Lowering it admits the weak
             0.30-0.66 shell, which bridges touching parallel tubes; the
             weak-gap stage of :func:`branch_merge` crosses that band locally
             instead, which is measurably safer.
-        aff_low: waterz ``aff_threshold_low``.
-        small: waterz internal small-segment removal. The validated value is 0
-            (keep every above-``aff_bg`` supervoxel): waterz's own default of
-            150 silently removed 4.2% of confident skeleton coverage, whole
-            thin tubes included.
+        aff_low: minimum edge affinity kept in the 2D region graph.
+        small: internal small-segment removal in voxels. The validated value is
+            0 (keep every above-``aff_bg`` supervoxel).
         num_workers: processes to section slices with. Slices are independent,
             and the volume-unique id offset stays sequential, so any worker
             count gives bit-identical output. ``-1`` uses every available CPU.
@@ -242,14 +195,13 @@ def seg_2d(
         raise ValueError(f"affinity must be CZYX with 3 channels, got {aff.shape}")
 
     expected = aff.shape[1:]
-    sections = _waterz_2d_spacefill(
+    sections = _section_2d_slices(
         aff,
         np.ones(expected, bool),
         thr,
         small,
         aff_low,
         rg_zero=RG_ZERO,
-        score=_get_score_func(SCORE_NAME),
         aff_bg=aff_bg,
         num_workers=num_workers,
     )

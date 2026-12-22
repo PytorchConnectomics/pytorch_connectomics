@@ -148,6 +148,8 @@ def __getattr__(name: str):
 # bound the scratch memory of _gt_seg_counts whatever the volume size.
 _COUNT_PIECE_VOXELS = 1 << 21
 _COUNT_PENDING_PAIRS = 1 << 21
+# Volumes up to this size are counted in one dense pass with 16 bytes of scratch per voxel.
+_DENSE_COUNT_VOXELS = 1 << 23
 
 
 def _label_slab(labels):
@@ -192,6 +194,32 @@ def _gt_seg_counts(seg, gt):
     n = int(np.prod(gt.shape, dtype=np.int64))
     if n == 0:
         raise ValueError("seg and gt must not be empty.")
+
+    if (
+        isinstance(gt, np.ndarray)
+        and isinstance(seg, np.ndarray)
+        and np.issubdtype(gt.dtype, np.integer)
+        and np.issubdtype(seg.dtype, np.integer)
+        and n <= _DENSE_COUNT_VOXELS
+    ):
+        gt_min = int(gt.min())
+        seg_min = int(seg.min())
+        if gt_min < 0 or seg_min < 0:
+            raise ValueError("seg and gt labels must be non-negative.")
+        nx = 1 + int(gt.max())
+        ny = 1 + int(seg.max())
+        if nx * ny <= (1 << 20):
+            flat_idx = gt.reshape(-1).astype(np.int64, copy=False) * ny + seg.reshape(-1).astype(
+                np.int64, copy=False
+            )
+            counts = np.bincount(flat_idx, minlength=nx * ny)
+            nz = np.flatnonzero(counts)
+            return (
+                (nz // ny).astype(gt.dtype, copy=False),
+                (nz % ny).astype(seg.dtype, copy=False),
+                counts[nz].astype(np.int64, copy=False),
+                n,
+            )
 
     piece = _COUNT_PIECE_VOXELS
     slab_depth = max(1, piece // (n // gt.shape[0]))

@@ -1,8 +1,12 @@
 """Greedy mean-affinity agglomeration: boundary means are recomputed after each merge."""
 
 import numpy as np
+import pytest
 
-from connectomics.decoding.decoders.affinity_agglomeration import agglomerate_mean_affinity
+from connectomics.decoding.decoders.affinity_agglomeration import (
+    agglomerate_guarded,
+    agglomerate_mean_affinity,
+)
 
 
 def test_recomputed_mean_blocks_a_thin_strong_contact():
@@ -79,3 +83,69 @@ def test_zero_prior_matches_plain_mean_on_random_basins():
         np.testing.assert_array_equal(a, b)
         c = agglomerate_mean_affinity(seg, aff, t, contact_prior=2.0)
         assert len(np.unique(c)) >= len(np.unique(a))  # a prior never merges more
+
+
+def _guard_case(rival_affinity, rival_width=4):
+    """Two 512-voxel tubes in line (affinity 0.5) and a third segment beside the first."""
+    seg = np.zeros((8, 12, 16), np.uint64)
+    seg[:, :8, :8], seg[:, :8, 8:] = 2**40, 7
+    seg[:, 8 : 8 + rival_width, :8] = 9
+    aff = np.zeros((3, *seg.shape), np.float32)
+    aff[0, :, :8, 8] = 0.5
+    aff[1, :, 8, :8] = rival_affinity
+    return seg, aff
+
+
+_GUARD = {"threshold": 0.45, "large_size": 500, "rival_size": 200, "margin": 0.06}
+
+
+def test_guard_blocks_contested_large_pair_and_allows_clear_one():
+    seg, aff = _guard_case(0.0)
+    out = agglomerate_guarded(seg, affinities=aff, **_GUARD)
+    assert out[0, 0, 0] == out[0, 0, 15] != out[0, 9, 0] and out.dtype == seg.dtype
+    # A rival just below the threshold never merges, yet makes the pair ambiguous.
+    seg, aff = _guard_case(0.449)
+    np.testing.assert_array_equal(agglomerate_guarded(seg, affinities=aff, **_GUARD), seg)
+    plain = agglomerate_mean_affinity(seg, aff, 0.45)
+    assert plain[0, 0, 0] == plain[0, 0, 15]
+
+
+def test_guard_ignores_crumbs_and_leaves_small_children_free():
+    seg, aff = _guard_case(0.449, rival_width=1)  # 64 voxels: too small to be a rival
+    out = agglomerate_guarded(seg, affinities=aff, **_GUARD)
+    assert out[0, 0, 0] == out[0, 0, 15]
+    seg, aff = _guard_case(0.449)
+    out = agglomerate_guarded(seg, affinities=aff, **{**_GUARD, "large_size": 513})
+    assert out[0, 0, 0] == out[0, 0, 15]
+
+
+def test_guard_rejects_invalid_input():
+    seg, aff = _guard_case(0.0)
+    with pytest.raises(ValueError):
+        agglomerate_guarded(seg, affinities=aff, margin=-0.1)
+    aff[0, 0, 0, 0] = np.nan
+    with pytest.raises(ValueError):
+        agglomerate_guarded(seg, affinities=aff)
+
+
+def test_guarded_tutorial_runs_registered_step_on_original_affinities():
+    from pathlib import Path
+
+    from connectomics.config import load_config, resolve_default_profiles
+    from connectomics.decoding.pipeline import apply_decode_pipeline
+    from connectomics.decoding.registry import DecoderRegistry, get_decoder
+    from connectomics.utils.decode_spec import resolve_decode_modes_from_cfg
+
+    root = Path(__file__).resolve().parents[2] / "tutorials/neuron_segneuron"
+    cfg = resolve_default_profiles(load_config(root / "neuron_segneuron.yaml"), mode="test")
+    steps = resolve_decode_modes_from_cfg(cfg)
+    names = ["decode_abiss", "reconnect_snemi", "reconnect_orphans", "agglomerate_guarded"]
+    assert [s.name for s in steps] == names
+    assert not cfg.evaluation.enabled
+    seg, aff = _guard_case(0.0)
+    registry = DecoderRegistry()
+    registry.register("decode_abiss", lambda data, **kwargs: seg)
+    for name in names[1:]:
+        registry.register_graph_op(name, get_decoder(name))
+    out = np.squeeze(apply_decode_pipeline(aff, steps, registry))
+    assert out[0, 0, 0] == out[0, 0, 15] != out[0, 9, 0]

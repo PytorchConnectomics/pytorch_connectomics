@@ -78,3 +78,13 @@ def test_single_channel_probability_input_ignores_edge_storage(script):
 def test_unknown_edge_storage_raises(script):
     with pytest.raises(ValueError, match="edge_storage"):
         script._to_abiss_affinity(_ramp_czyx(), channels=None, edge_storage="banis")
+
+
+def test_probability_edges_do_not_wrap_and_two_channels_require_selection(script):
+    prob = np.ones((1, 3, 4, 5), dtype=np.float32)
+    affinity = script._to_abiss_affinity(prob, None)
+    for axis in range(3):
+        assert not np.take(affinity[..., axis], 0, axis=axis).any()
+        assert np.take(affinity[..., axis], 1, axis=axis).all()
+    with pytest.raises(ValueError, match="ambiguous"):
+        script._to_abiss_affinity(np.repeat(prob, 2, axis=0), None)

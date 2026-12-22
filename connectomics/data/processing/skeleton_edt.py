@@ -4,14 +4,75 @@ import logging
 from typing import Dict, Optional, Tuple
 
 import cc3d
+import fastremap
 import numpy as np
-from scipy.ndimage import distance_transform_edt, zoom
-from skimage.morphology import remove_small_holes
+from scipy.ndimage import zoom
 
 from .bbox_processor import BBoxInstanceProcessor, BBoxProcessorConfig
-from .edt import smooth_edge
+from .edt import _fast_edt, smooth_edge
 
 logger = logging.getLogger(__name__)
+
+
+def _remove_small_holes(mask: np.ndarray, max_hole_size: int = 15) -> np.ndarray:
+    """Fill face-connected False components with size <= ``max_hole_size`` in C++."""
+    if not mask.any() or mask.all():
+        return mask
+    conn = 4 if mask.ndim == 2 else 6
+    hc = cc3d.connected_components(~mask, connectivity=conn)
+    vc = np.bincount(hc.ravel())
+    small = (vc > 0) & (vc <= max_hole_size)
+    small[0] = False
+    return mask | small[hc] if small.any() else mask
+
+
+def _compute_instance_energy_and_boost(
+    mask: np.ndarray,
+    skeleton_mask: Optional[np.ndarray],
+    resolution: Tuple[float, ...],
+    alpha: float,
+    weight_param: float,
+    eps: float,
+) -> Tuple[Optional[np.ndarray], Optional[np.ndarray]]:
+    """Compute per-instance skeleton-aware energy and optional thin-centerline boost."""
+    boundary_edt = _fast_edt(mask, resolution, black_border=False, parallel=1)
+    if skeleton_mask is None or not skeleton_mask.any():
+        edt_max = float(boundary_edt.max())
+        if edt_max <= eps:
+            return None, None
+        boost = (
+            _thin_centerline_weight_boost(boundary_edt, mask, resolution, weight_param, eps)
+            if weight_param > 0
+            else None
+        )
+        energy = ((boundary_edt / np.float32(edt_max + eps)) ** alpha) * mask.astype(np.float32)
+        return energy, boost
+
+    skeleton_edt = _fast_edt(~skeleton_mask, resolution, black_border=False, parallel=1)
+    radius = skeleton_edt + boundary_edt
+    boost = (
+        _thin_centerline_weight_boost(radius, mask, resolution, weight_param, eps)
+        if weight_param > 0
+        else None
+    )
+    energy = ((boundary_edt / (radius + eps)) ** alpha) * mask.astype(np.float32)
+    return energy, boost
+
+
+def _write_boost_crop(
+    boost_out: Optional[np.ndarray],
+    boost_lock,
+    bbox: Tuple[slice, ...],
+    boost_crop: Optional[np.ndarray],
+) -> None:
+    if boost_out is None or boost_crop is None:
+        return
+    if boost_lock is not None:
+        with boost_lock:
+            np.maximum(boost_out[bbox], boost_crop, out=boost_out[bbox])
+    else:
+        np.maximum(boost_out[bbox], boost_crop, out=boost_out[bbox])
+
 
 __all__ = [
     "skeleton_aware_distance_transform",
@@ -89,9 +150,7 @@ def skeleton_aware_distance_transform(
     if relabel:
         label = cc3d.connected_components(label, connectivity=6)
 
-    # 2. Batch skeletonize all instances in one call (parallel across instances).
-    #    The resulting skeleton_vertices are reused by both the energy pass and
-    #    optional weight pass below; weighting does not re-skeletonize.
+    # 2. Batch skeletonize all instances in one call; energy and optional boost share one pass.
     skeleton_vertices = _batch_skeletonize(label, resolution, max_parallel=max_parallel)
     print(f"  Skeletonization done: {len(skeleton_vertices)} skeletons extracted")
 
@@ -110,70 +169,28 @@ def skeleton_aware_distance_transform(
         combine_mode="max",
     )
 
+    boost_out = None
+    boost_lock = None
+    if weight_param > 0:
+        import threading
+
+        padded_shape = tuple(s + 2 * pad_offset for s in label.shape)
+        boost_out = np.zeros(padded_shape, dtype=np.float32)
+        if max_parallel > 0:
+            boost_lock = threading.Lock()
+
     def compute_skeleton_edt(
         label_crop: np.ndarray, instance_id: int, bbox: Tuple[slice, ...], context: Dict
     ) -> Optional[np.ndarray]:
-        """Compute skeleton-aware EDT for a single instance within bbox."""
-        temp2 = remove_small_holes(label_crop == instance_id, 16, connectivity=1)
+        """Compute skeleton-aware EDT (and optional thin-centerline boost) in one pass."""
+        temp2 = _remove_small_holes(label_crop == instance_id, 15)
         if not temp2.any():
             return None
 
-        binary = temp2
-
-        # Smooth if requested
-        if context["smooth"]:
-            binary_smooth = smooth_edge(binary.astype(np.uint8))
+        if context["smooth"] and not context["smooth_skeleton_only"]:
+            binary_smooth = smooth_edge(temp2.astype(np.uint8))
             if binary_smooth.astype(int).sum() > 32:
-                if context["smooth_skeleton_only"]:
-                    binary = binary_smooth.astype(bool) & temp2
-                else:
-                    binary = binary_smooth.astype(bool)
-                    temp2 = binary
-
-        # Look up pre-computed skeleton and translate to bbox-local coordinates.
-        skeleton_mask = _skeleton_vertices_to_mask(
-            context["skeleton_vertices"].get(instance_id),
-            label_crop.shape,
-            bbox,
-            context["pad_offset"],
-        )
-
-        # Fallback to regular EDT if skeletonization failed for this instance.
-        if skeleton_mask is None or not skeleton_mask.any():
-            boundary_edt = distance_transform_edt(temp2, context["resolution"])
-            edt_max = boundary_edt.max()
-            if edt_max > eps:
-                energy = (boundary_edt / (edt_max + eps)) ** context["alpha"]
-                return energy * temp2.astype(np.float32)
-            return None
-
-        # Compute skeleton-aware EDT
-        skeleton_edt = distance_transform_edt(~skeleton_mask, context["resolution"])
-        boundary_edt = distance_transform_edt(temp2, context["resolution"])
-
-        energy = boundary_edt / (skeleton_edt + boundary_edt + eps)
-        energy = energy ** context["alpha"]
-
-        return energy * temp2.astype(np.float32)
-
-    def compute_skeleton_boost(
-        label_crop: np.ndarray, instance_id: int, bbox: Tuple[slice, ...], context: Dict
-    ) -> Optional[np.ndarray]:
-        """Compute the optional thin-centerline boost for a single instance."""
-        temp2 = remove_small_holes(label_crop == instance_id, 16, connectivity=1)
-        if not temp2.any():
-            return None
-
-        binary = temp2
-
-        if context["smooth"]:
-            binary_smooth = smooth_edge(binary.astype(np.uint8))
-            if binary_smooth.astype(int).sum() > 32:
-                if context["smooth_skeleton_only"]:
-                    binary = binary_smooth.astype(bool) & temp2
-                else:
-                    binary = binary_smooth.astype(bool)
-                    temp2 = binary
+                temp2 = binary_smooth.astype(bool)
 
         skeleton_mask = _skeleton_vertices_to_mask(
             context["skeleton_vertices"].get(instance_id),
@@ -181,28 +198,16 @@ def skeleton_aware_distance_transform(
             bbox,
             context["pad_offset"],
         )
-
-        if skeleton_mask is None or not skeleton_mask.any():
-            boundary_edt = distance_transform_edt(temp2, context["resolution"])
-            if boundary_edt.max() > eps:
-                return _thin_centerline_weight_boost(
-                    boundary_edt,
-                    temp2,
-                    context["resolution"],
-                    context["weight_param"],
-                    eps,
-                )
-            return None
-
-        skeleton_edt = distance_transform_edt(~skeleton_mask, context["resolution"])
-        boundary_edt = distance_transform_edt(temp2, context["resolution"])
-        return _thin_centerline_weight_boost(
-            skeleton_edt + boundary_edt,
+        energy, boost = _compute_instance_energy_and_boost(
             temp2,
+            skeleton_mask,
             context["resolution"],
+            context["alpha"],
             context["weight_param"],
             eps,
         )
+        _write_boost_crop(boost_out, boost_lock, bbox, boost)
+        return energy
 
     processor = BBoxInstanceProcessor(config)
     energy = processor.process(
@@ -213,33 +218,17 @@ def skeleton_aware_distance_transform(
         pad_offset=pad_offset,
         resolution=resolution,
         alpha=alpha,
-        smooth=smooth,
-        smooth_skeleton_only=smooth_skeleton_only,
-    )
-    if weight_param <= 0:
-        return energy
-
-    weight_config = BBoxProcessorConfig(
-        bg_value=0.0,
-        relabel=False,
-        padding=padding,
-        pad_size=2,
-        bbox_relax=2,
-        combine_mode="max",
-    )
-    weight_processor = BBoxInstanceProcessor(weight_config)
-    boost = weight_processor.process(
-        label,
-        compute_skeleton_boost,
-        num_workers=max_parallel,
-        skeleton_vertices=skeleton_vertices,
-        pad_offset=pad_offset,
-        resolution=resolution,
         weight_param=weight_param,
         smooth=smooth,
         smooth_skeleton_only=smooth_skeleton_only,
     )
-    weight = w_base + boost
+    if weight_param <= 0 or boost_out is None:
+        return energy
+
+    if padding:
+        slices = tuple(slice(pad_offset, s - pad_offset) for s in boost_out.shape)
+        boost_out = boost_out[slices]
+    weight = w_base + boost_out
     return np.stack([energy, weight.astype(np.float32, copy=False)], axis=0)
 
 
@@ -265,7 +254,7 @@ def kimimaro_config(label: np.ndarray, resolution: Tuple[float, ...]) -> dict:
     max_res = float(max(resolution))
     min_res = float(min(resolution))
     aniso_ratio = max_res / min_res if min_res > 0 else 1.0
-    n_instances = len(np.unique(label)) - 1  # exclude background
+    n_instances = len(fastremap.unique(label)) - 1  # exclude background
 
     # --- TEASAR params ---
     # const: minimum invalidation radius.  ~10 voxels at the coarsest axis
@@ -672,7 +661,7 @@ def _downsampled_skeleton_aware_edt(
     """Approximate giant-instance SDT from coarse EDTs and a full-res foreground mask.
 
     For a giant crop with V voxels and downsampling factor f on two axes, coarse
-    EDTs are roughly ``2 * 8 * V / f**2`` bytes. The full-res phase keeps the
+    float32 EDTs are roughly ``2 * 4 * V / f**2`` bytes. The full-res phase keeps the
     upsampled ratio as float32 and applies the power/mask in-place, so the
     dominant temporary is roughly one float32 full-res buffer plus ``temp2``.
     """
@@ -687,9 +676,9 @@ def _downsampled_skeleton_aware_edt(
         res_ds[axis] *= factor
     res_ds_tuple = tuple(res_ds)
 
-    boundary_edt = distance_transform_edt(fg, res_ds_tuple)
+    boundary_edt = _fast_edt(fg, res_ds_tuple, black_border=False, parallel=1)
     if sk.any():
-        skeleton_edt = distance_transform_edt(~sk, res_ds_tuple)
+        skeleton_edt = _fast_edt(~sk, res_ds_tuple, black_border=False, parallel=1)
         np.add(skeleton_edt, boundary_edt, out=skeleton_edt)
         skeleton_edt += eps
         np.divide(boundary_edt, skeleton_edt, out=boundary_edt)
@@ -744,7 +733,7 @@ def skeleton_aware_edt_from_skeleton_vol(
             giant neurons (full-slab bbox) otherwise serialize the whole band.
         edt_downsample_threshold: Crop-size threshold in voxels for approximate
             giant-instance EDT downsampling. ``0`` disables downsampling and keeps
-            the exact float64 path.
+            the exact full-resolution EDT path.
         edt_downsample_factor: Downsample factor applied to two axes for giant
             instances.
         downsample_axes: Optional pair of axes to downsample. When omitted, the
@@ -789,14 +778,20 @@ def skeleton_aware_edt_from_skeleton_vol(
         combine_mode="max",
     )
 
+    boost_out = np.zeros(label.shape, dtype=np.float32) if weight_param > 0 else None
+    boost_lock = None
+    if boost_out is not None and max_parallel > 0:
+        import threading
+
+        boost_lock = threading.Lock()
+
     def compute_edt_with_skeleton(
         label_crop: np.ndarray, instance_id: int, bbox: Tuple[slice, ...], context: Dict
     ) -> Optional[np.ndarray]:
-        temp2 = remove_small_holes(label_crop == instance_id, 16, connectivity=1)
+        temp2 = _remove_small_holes(label_crop == instance_id, 15)
         if not temp2.any():
             return None
 
-        # Extract skeleton mask from precomputed skeleton volume crop.
         skel_crop = context["skeleton_vol"][bbox]
         skeleton_mask = skel_crop == instance_id
 
@@ -830,53 +825,16 @@ def skeleton_aware_edt_from_skeleton_vol(
                     context["downsample_axes"],
                 )
 
-        if not skeleton_mask.any():
-            # Fallback: regular EDT without skeleton.
-            boundary_edt = distance_transform_edt(temp2, context["resolution"])
-            edt_max = boundary_edt.max()
-            if edt_max > eps:
-                energy = (boundary_edt / (edt_max + eps)) ** context["alpha"]
-                return energy * temp2.astype(np.float32)
-            return None
-
-        skeleton_edt = distance_transform_edt(~skeleton_mask, context["resolution"])
-        boundary_edt = distance_transform_edt(temp2, context["resolution"])
-
-        energy = boundary_edt / (skeleton_edt + boundary_edt + eps)
-        energy = energy ** context["alpha"]
-        return energy * temp2.astype(np.float32)
-
-    def compute_skeleton_boost(
-        label_crop: np.ndarray, instance_id: int, bbox: Tuple[slice, ...], context: Dict
-    ) -> Optional[np.ndarray]:
-        temp2 = remove_small_holes(label_crop == instance_id, 16, connectivity=1)
-        if not temp2.any():
-            return None
-
-        skel_crop = context["skeleton_vol"][bbox]
-        skeleton_mask = skel_crop == instance_id
-
-        if not skeleton_mask.any():
-            boundary_edt = distance_transform_edt(temp2, context["resolution"])
-            if boundary_edt.max() > eps:
-                return _thin_centerline_weight_boost(
-                    boundary_edt,
-                    temp2,
-                    context["resolution"],
-                    context["weight_param"],
-                    eps,
-                )
-            return None
-
-        skeleton_edt = distance_transform_edt(~skeleton_mask, context["resolution"])
-        boundary_edt = distance_transform_edt(temp2, context["resolution"])
-        return _thin_centerline_weight_boost(
-            skeleton_edt + boundary_edt,
+        energy, boost = _compute_instance_energy_and_boost(
             temp2,
+            skeleton_mask,
             context["resolution"],
+            context["alpha"],
             context["weight_param"],
             eps,
         )
+        _write_boost_crop(boost_out, boost_lock, bbox, boost)
+        return energy
 
     downsampled_ids: list[int] = []
     downsampled_lock = None
@@ -896,6 +854,7 @@ def skeleton_aware_edt_from_skeleton_vol(
         skeleton_vol=skeleton_vol,
         resolution=resolution,
         alpha=alpha,
+        weight_param=weight_param,
         edt_downsample_threshold=int(edt_downsample_threshold),
         edt_downsample_factor=int(edt_downsample_factor),
         downsample_axes=resolved_downsample_axes,
@@ -923,27 +882,10 @@ def skeleton_aware_edt_from_skeleton_vol(
             f"max_concurrent_giants={int(max_concurrent_giants)}",
             flush=True,
         )
-    if weight_param <= 0:
+    if weight_param <= 0 or boost_out is None:
         return energy
 
-    weight_config = BBoxProcessorConfig(
-        bg_value=0.0,
-        relabel=False,
-        padding=False,
-        pad_size=2,
-        bbox_relax=2,
-        combine_mode="max",
-    )
-    weight_processor = BBoxInstanceProcessor(weight_config)
-    boost = weight_processor.process(
-        label,
-        compute_skeleton_boost,
-        num_workers=max_parallel,
-        skeleton_vol=skeleton_vol,
-        resolution=resolution,
-        weight_param=weight_param,
-    )
-    weight = w_base + boost
+    weight = w_base + boost_out
     return np.stack([energy, weight.astype(np.float32, copy=False)], axis=0)
 
 

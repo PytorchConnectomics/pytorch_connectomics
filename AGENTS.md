@@ -5,7 +5,7 @@ Execution contract for PyTorch Connectomics (PyTC). `CLAUDE.md` is a quick comma
 ## Project & Stack
 
 Public EM segmentation library and public workflows.
-- **Lightning** (training, DDP, precision, callbacks, checkpoints), **MONAI** (transforms, models, losses, metrics), **Hydra/OmegaConf** strict dataclass schemas.
+- **Lightning** (training, DDP, precision, callbacks, checkpoints), **Hydra/OmegaConf** strict dataclass schemas.
 - **CLIs**: `pytc-demo`, `pytc` (`connectomics/cli.py`), `pytc-download` (`connectomics/data/download.py`); `scripts/main.py` is a thin shim; dispatch lives in `connectomics/runtime/`.
 
 ## Refactor Contract

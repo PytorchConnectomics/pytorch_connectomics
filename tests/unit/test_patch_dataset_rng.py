@@ -1,4 +1,4 @@
-"""Regression tests for MONAI Compose RNG preservation and per-worker seeding."""
+"""Regression tests for transform RNG preservation and per-worker seeding."""
 
 from __future__ import annotations
 
@@ -9,9 +9,6 @@ import h5py
 import numpy as np
 import pytest
 import torch
-from monai.data import Dataset as MonaiDataset
-from monai.transforms import Compose, MapTransform, OneOf, RandomizableTransform
-from monai.utils import set_determinism
 from torch.utils.data import ConcatDataset, DataLoader, Subset
 
 from connectomics.config import Config
@@ -19,9 +16,15 @@ from connectomics.data.datasets.base import PatchDataset
 from connectomics.training.lightning.data import (
     _IterNumDataset,
     connectomics_worker_init_fn,
-    monai_set_rnd,
 )
 from connectomics.training.lightning.data_factory import create_datamodule
+from connectomics.utils.transforms import (
+    Compose,
+    Dataset,
+    MapTransform,
+    RandomizableTransform,
+    set_rnd,
+)
 
 
 class _RecordRandomDrawd(RandomizableTransform, MapTransform):
@@ -64,43 +67,19 @@ class _ConstantPatchDataset(PatchDataset):
         return False
 
 
-def test_patch_dataset_getitem_preserves_monai_compose_rng_state():
-    """PatchDataset.__getitem__ must not call bool(Compose), which resets RNG state."""
-    try:
-        set_determinism(seed=1234)
+def test_patch_dataset_getitem_preserves_transform_rng_state():
+    """Reading samples advances the seeded stream and never resets it."""
+    reference = Compose([_RecordRandomDrawd(keys=["image"])])
+    reference.set_random_state(seed=777)
+    image = {"image": np.zeros((1, 4, 4, 4), dtype=np.float32)}
+    expected_draws = [float(reference(image)["draw"]) for _ in range(5)]
 
-        # Confirm MONAI Compose.__len__ / bool(Compose) really resets RNG under determinism.
-        probe = Compose([_RecordRandomDrawd(keys=["image"])])
-        probe.set_random_state(seed=777)
-        first_before_bool = float(
-            probe({"image": np.zeros((1, 4, 4, 4), dtype=np.float32)})["draw"]
-        )
-        _ = bool(probe)
-        after_bool = float(probe({"image": np.zeros((1, 4, 4, 4), dtype=np.float32)})["draw"])
-        _ = bool(probe)
-        after_second_bool = float(
-            probe({"image": np.zeros((1, 4, 4, 4), dtype=np.float32)})["draw"]
-        )
-        assert after_bool == after_second_bool
-        assert after_bool != first_before_bool
-
-        # PatchDataset.__getitem__ must preserve the seeded RNG stream without wiping it.
-        reference = Compose([_RecordRandomDrawd(keys=["image"])])
-        reference.set_random_state(seed=777)
-        expected_draws = [
-            float(reference({"image": np.zeros((1, 4, 4, 4), dtype=np.float32)})["draw"])
-            for _ in range(5)
-        ]
-
-        transforms = Compose([_RecordRandomDrawd(keys=["image"])])
-        transforms.set_random_state(seed=777)
-        dataset = _ConstantPatchDataset(transforms=transforms, iter_num=5)
-
-        actual_draws = [float(dataset[i]["draw"]) for i in range(5)]
-        assert actual_draws == expected_draws
-        assert len(set(actual_draws)) == 5
-    finally:
-        set_determinism(seed=None)
+    transforms = Compose([_RecordRandomDrawd(keys=["image"])])
+    transforms.set_random_state(seed=777)
+    dataset = _ConstantPatchDataset(transforms=transforms, iter_num=5)
+    actual_draws = [float(dataset[i]["draw"]) for i in range(5)]
+    assert actual_draws == expected_draws
+    assert len(set(actual_draws)) == 5
 
 
 def test_patch_dataset_handles_none_and_empty_compose():
@@ -113,18 +92,18 @@ def test_patch_dataset_handles_none_and_empty_compose():
     assert sample_empty["image"].shape == (1, 4, 4, 4)
 
 
-def test_seed_monai_transform_tree_nested_containers_and_wrappers():
+def test_seed_transform_tree_nested_containers():
     t1 = _RecordRandomDrawd(keys=["image"])
     t2 = _RecordRandomDrawd(keys=["image"])
     t3 = _RecordRandomDrawd(keys=["image"])
-    tree = Compose([t1, OneOf([t2]), Compose([t3])])
-    monai_set_rnd(tree, seed=12345)
+    tree = Compose([t1, Compose([t2, Compose([t3])])])
+    set_rnd(tree, seed=12345)
     draws_a = (t1.R.random(), t2.R.random(), t3.R.random())
-    monai_set_rnd(tree, seed=12345)
+    set_rnd(tree, seed=12345)
     draws_b = (t1.R.random(), t2.R.random(), t3.R.random())
     assert draws_a == draws_b
 
-    monai_set_rnd(tree, seed=54321)
+    set_rnd(tree, seed=54321)
     draws_c = (t1.R.random(), t2.R.random(), t3.R.random())
     assert draws_c != draws_a
 
@@ -132,13 +111,13 @@ def test_seed_monai_transform_tree_nested_containers_and_wrappers():
 def test_seed_dataset_transforms_walks_nested_dataset_wrappers():
     leaf_a = _RecordRandomDrawd(keys=["image"])
     leaf_b = _RecordRandomDrawd(keys=["image"])
-    monai_ds = MonaiDataset(data=[{"image": np.zeros((1, 2, 2, 2))}], transform=Compose([leaf_a]))
+    volume_ds = Dataset(data=[{"image": np.zeros((1, 2, 2, 2))}], transform=Compose([leaf_a]))
     patch_ds = _ConstantPatchDataset(transforms=Compose([leaf_b]), iter_num=2)
-    wrapped = ConcatDataset([_IterNumDataset(monai_ds, 2), Subset(patch_ds, [0, 1])])
+    wrapped = ConcatDataset([_IterNumDataset(volume_ds, 2), Subset(patch_ds, [0, 1])])
 
-    monai_set_rnd(wrapped, seed=99)
+    set_rnd(wrapped, seed=99)
     pair_1 = (leaf_a.R.random(), leaf_b.R.random())
-    monai_set_rnd(wrapped, seed=99)
+    set_rnd(wrapped, seed=99)
     pair_2 = (leaf_a.R.random(), leaf_b.R.random())
     assert pair_1 == pair_2
 

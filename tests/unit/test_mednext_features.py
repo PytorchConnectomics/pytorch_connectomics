@@ -1,8 +1,17 @@
 import pytest
 import torch
 
-nnunet_mednext = pytest.importorskip("nnunet_mednext")
-from nnunet_mednext import MedNeXt  # noqa: E402
+from connectomics.models.architectures.mednext import MedNeXt, create_mednext_v1
+
+
+@pytest.mark.parametrize(
+    "size,count", [("S", 5550948), ("B", 10526340), ("M", 17548996), ("L", 61779300)]
+)
+def test_mednext_preset_matches_fork(size, count):
+    with torch.device("meta"):
+        model = create_mednext_v1(1, 3, size)
+    assert sum(p.numel() for p in model.parameters()) == count
+    assert list(model.state_dict())[:3] == ["dummy_tensor", "stem.weight", "stem.bias"]
 
 
 def _build_tiny_mednext(deep_supervision: bool = False) -> MedNeXt:

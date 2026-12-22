@@ -6,7 +6,7 @@ These losses encourage specific properties in the predictions, such as:
 - Consistency between related prediction tasks
 - Non-overlapping predictions
 
-All losses are implemented as nn.Module for consistency with MONAI.
+All losses are implemented as nn.Module.
 """
 
 from __future__ import annotations

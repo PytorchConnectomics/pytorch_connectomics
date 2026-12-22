@@ -5,7 +5,7 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
-from connectomics.models.losses.losses import PerChannelBCEWithLogitsLoss
+from connectomics.models.losses.per_channel_bce import PerChannelBCEWithLogitsLoss
 
 
 def _reduce_weighted_tensor(
@@ -160,7 +160,8 @@ def test_reference_value_and_gradient(device, autocast, dtype, case):
         w = torch.tensor([[1, 0], [0, 1]], device=device, dtype=dtype)
     a, b = [x.detach().clone().requires_grad_() for _ in range(2)]
     with torch.autocast(device, dtype=torch.bfloat16, enabled=autocast):
-        old = OldLoss()(a, y, w)
+        # The original channel loop slices dimension 1. Make its spatial mask explicit.
+        old = OldLoss()(a, y, w.expand_as(x) if case == "lower_rank" else w)
         new = PerChannelBCEWithLogitsLoss()(b, y, w)
     assert new.dtype == old.dtype
     torch.testing.assert_close(new, old)
@@ -226,3 +227,19 @@ def test_vectorized_mean_has_no_host_sync(case):
     if case == "empty":
         torch.testing.assert_close(result, torch.zeros_like(result))
         torch.testing.assert_close(x.grad, torch.zeros_like(x))
+
+
+@pytest.mark.parametrize("reduction", ["mean", "sum", "none"])
+@pytest.mark.parametrize("auto", [True, False])
+def test_spatial_mask_broadcasts_across_batch_and_channels(reduction, auto):
+    x = torch.randn(2, 3, 4, 5, requires_grad=True)
+    y = torch.randint(0, 2, x.shape).float()
+    w = torch.rand(4, 5)
+    w[0] = 0
+    loss = PerChannelBCEWithLogitsLoss(reduction=reduction, auto_pos_weight=auto)
+    expected = OldLoss(reduction=reduction, auto_pos_weight=auto)(x, y, w.expand_as(x))
+    actual = loss(x, y, w)
+    torch.testing.assert_close(actual, expected)
+    torch.testing.assert_close(
+        torch.autograd.grad(actual.sum(), x)[0], torch.autograd.grad(expected.sum(), x)[0]
+    )

@@ -113,10 +113,10 @@ ConnectomicsDataModule
 
    Lightning data module for connectomics datasets.
 
-   Handles data loading with MONAI transforms:
+   Handles data loading with dictionary transforms:
 
    - Train/val/test splits
-   - MONAI CacheDataset for fast loading
+   - CacheDataset for fast loading
    - Automatic augmentation pipeline
    - Persistent workers for efficiency
 
@@ -433,4 +433,3 @@ See Also
 - :ref:`Configuration Guide <Configuration System>`
 - :ref:`Installation Guide <Installation>`
 - `PyTorch Lightning Documentation <https://lightning.ai/docs/pytorch/stable/>`_
-- `MONAI Documentation <https://docs.monai.io/>`_

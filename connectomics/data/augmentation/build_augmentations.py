@@ -4,19 +4,17 @@ Build the augmentation transform list from ``AugmentationConfig``.
 
 from __future__ import annotations
 
-import torch
-from monai.transforms import (
-    OneOf,
-    RandRotate90d,
-    RandShiftIntensityd,
-)
+from collections.abc import Callable
 
 from ...config.schema import AugmentationConfig
 from ._fast_transforms import (
+    OneOf,
     RandAdjustContrastd,
     RandAffined,
     RandFlipd,
     RandGaussianNoised,
+    RandRotate90d,
+    RandShiftIntensityd,
 )
 from .artifact_sim import (
     RandCutBlurd,
@@ -56,9 +54,9 @@ def _build_augmentations(aug_cfg: AugmentationConfig, keys: list[str], do_2d: bo
         do_2d: Whether data is 2D (True) or 3D (False)
 
     Returns:
-        List of MONAI transforms
+        List of transforms
     """
-    transforms = []
+    transforms: list[Callable] = []
 
     # Standard geometric augmentations
     if aug_cfg.axis_permute.enabled and not do_2d:
@@ -171,14 +169,6 @@ def _build_augmentations(aug_cfg: AugmentationConfig, keys: list[str], do_2d: bo
             mode=affine_modes,
             padding_mode="reflection",
         )
-        if aug_cfg.affine.fast_resample:
-            from .fast_resample import NUMBA_AVAILABLE, NumbaAffineResample
-
-            if not NUMBA_AVAILABLE:
-                raise ImportError(
-                    "data.augmentation.affine.fast_resample requires a working numba installation"
-                )
-            rand_affine.rand_affine.resampler = NumbaAffineResample(dtype=torch.float32)
         transforms.append(rand_affine)
 
     if aug_cfg.elastic.enabled:
@@ -311,7 +301,7 @@ def _build_augmentations(aug_cfg: AugmentationConfig, keys: list[str], do_2d: bo
 
     # EM-specific defect augmentations.
     # When defect_mutex is True, at most one defect fires per sample.
-    defect_transforms = []
+    defect_transforms: list[Callable] = []
 
     if aug_cfg.slice_shift_z.enabled:
         defect_transforms.append(

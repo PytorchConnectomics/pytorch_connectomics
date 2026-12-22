@@ -13,7 +13,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple, cast
 
 import numpy as np
 
-from connectomics.utils.monai_compat import Compose
+from connectomics.utils.transforms import Compose
 
 from ..io import read_volume
 from .base import PatchDataset
@@ -129,7 +129,7 @@ class CachedVolumeDataset(PatchDataset):
         mask_paths: List of mask volume paths (None entries OK).
         patch_size: Size of random crops (z, y, x) or (y, x).
         iter_num: Number of iterations per epoch.
-        transforms: MONAI transforms applied after cropping.
+        transforms: transforms applied after cropping.
         pre_cache_transforms: One-time transforms applied before caching.
         mode: 'train' or 'val'.
         pad_size: Padding to apply to each spatial dimension.

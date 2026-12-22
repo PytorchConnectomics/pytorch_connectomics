@@ -7,7 +7,7 @@ from .iou import seg_to_iou, segs_to_iou
 # Utility functions used by decoding
 from .misc import get_seg_type
 
-# MONAI transforms and the pipeline builder need torch; the numpy kernels above are
+# transforms and the pipeline builder need torch; the numpy kernels above are
 # also used by decoding and error correction, which must import without it.
 _LAZY_EXPORTS = {
     "BBoxInstanceProcessor": "connectomics.data.processing.bbox_processor",
@@ -58,7 +58,7 @@ __all__ = [
     "bbox_ND",
     "crop_ND",
     "replace_ND",
-    # MONAI transforms
+    # transforms
     "SegToBinaryMaskd",
     "SegToAffinityMapd",
     "SegToInstanceBoundaryMaskd",

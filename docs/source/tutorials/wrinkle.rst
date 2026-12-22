@@ -6,14 +6,9 @@ structures from EM images using ``tutorials/wrinkle/common.yaml``. The
 recipe is the v2 port of the v1 ``misc/Wrinkle-Deeplab-Binary-2D.yaml``
 config.
 
-    .. note::
-        The v1 config used DeepLabv3c with a ResNet-101 backbone. The
-        modern PyTC v2 architecture registry does not ship a DeepLab
-        wrapper, so this port substitutes a 2D MONAI BasicUNet at the
-        same input size (1 × 385 × 385). Loss, augmentation, and
-        schedule are otherwise faithful. If wrinkle structures benefit
-        from atrous-conv-style capacity, swap in a different backbone
-        rather than tuning here.
+.. note::
+    This archived recipe used a different backbone. For a new 2D run, use
+    ``mednext_custom`` with ``mednext.dim: 2d`` and patch sizes divisible by 16.
 
 Goal
 ----
@@ -23,8 +18,7 @@ The pipeline pins the following setup (encoded in
 
 - **Input** ``[1, 385, 385]`` patches; 2D segmentation served through
   the 3D pipeline with depth 1.
-- **Model** MONAI BasicUNet, filters ``[32, 64, 128, 256, 512]``, group
-  normalization. Single-channel output.
+- **Model** Single-channel binary output.
 - **Label** ``binary`` target with ``dilation: 3`` — the wrinkle
   annotations are single-voxel thin, so they are widened before being
   used as a target.

@@ -7,11 +7,11 @@ from typing import Any, Dict, List, Optional, Sequence, Union
 import numpy as np
 import torch
 
-from connectomics.utils.monai_compat import (
+from connectomics.utils.dependencies import require_optional_packages
+from connectomics.utils.transforms import (
     KeysCollection,
     MapTransform,
     ensure_tuple_rep,
-    require_optional_packages,
 )
 
 from ..segment import seg_selection
@@ -30,7 +30,7 @@ __all__ = [
 
 
 class SegToBinaryMaskd(MapTransform):
-    """Convert segmentation to binary mask using MONAI MapTransform.
+    """Convert segmentation to binary mask using MapTransform.
 
     Args:
         keys: Keys to transform
@@ -58,7 +58,7 @@ class SegToBinaryMaskd(MapTransform):
 
 
 class SegToInstanceBoundaryMaskd(MapTransform):
-    """Convert segmentation to instance boundary mask using MONAI MapTransform.
+    """Convert segmentation to instance boundary mask using MapTransform.
 
     Args:
         keys: Keys to transform
@@ -95,7 +95,7 @@ class SegToInstanceBoundaryMaskd(MapTransform):
 
 
 class SegErosiond(MapTransform):
-    """Apply morphological erosion to segmentation using MONAI MapTransform."""
+    """Apply morphological erosion to segmentation using MapTransform."""
 
     def __init__(
         self,
@@ -116,7 +116,7 @@ class SegErosiond(MapTransform):
 
 
 class SegDilationd(MapTransform):
-    """Apply morphological dilation to segmentation using MONAI MapTransform."""
+    """Apply morphological dilation to segmentation using MapTransform."""
 
     def __init__(
         self,
@@ -273,7 +273,7 @@ class LeadingSpatialCropd:
 
 
 class SegSelectiond(MapTransform):
-    """Select specific segmentation indices using MONAI MapTransform.
+    """Select specific segmentation indices using MapTransform.
 
     This transform selects only the specified label indices from a segmentation,
     renumbering them consecutively starting from 1.

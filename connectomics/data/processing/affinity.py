@@ -167,7 +167,8 @@ def resolve_affinity_offsets_from_kwargs(kwargs: dict[str, Any]) -> list[tuple[i
 
     offsets = kwargs.get("offsets", None)
     if offsets is None or len(offsets) == 0:
-        offsets = ["1-0-0", "0-1-0", "0-0-1"]
+        # ABISS channels compare a ZYX array to its X-1, Y-1, Z-1 neighbors.
+        return [(0, 0, 1), (0, 1, 0), (1, 0, 0)]
     return parse_affinity_offsets(offsets)
 
 
@@ -183,7 +184,7 @@ def resolve_affinity_mode_from_cfg(cfg: Any) -> Optional[str]:
         if _task_name(task) != "affinity":
             continue
         kwargs = _task_kwargs(task)
-        modes.append(normalize_affinity_mode(kwargs.get("affinity_mode")))
+        modes.append(normalize_affinity_mode(kwargs.get("affinity_mode", "deepem")))
 
     if not modes:
         return None
@@ -208,7 +209,7 @@ def _resolve_stacked_label_layout(
     stack_outputs = bool(getattr(label_cfg, "stack_outputs", True))
 
     def _task_channels(name: Optional[str], kwargs: dict[str, Any]) -> int:
-        if name == "affinity":
+        if name in ("affinity", "thin_affinity_weight"):
             return len(resolve_affinity_offsets_from_kwargs(kwargs))
         if name == "polarity":
             return 1 if bool(kwargs.get("exclusive", False)) else 3
@@ -418,7 +419,7 @@ def compute_affinity_valid_mask(
 
 def seg_to_affinity(
     seg: np.ndarray,
-    offsets: Optional[Sequence[str | tuple[int, int, int]]] = None,
+    offsets: Optional[Sequence[str | Sequence[int]]] = None,
     long_range: Optional[int] = None,
     affinity_mode: str = "deepem",
     semantic: bool = False,
@@ -431,13 +432,8 @@ def seg_to_affinity(
     Edges outside the valid source/destination region, or touching ``seg == -1``
     unlabeled voxels, are marked invalid in the returned mask.
 
-    Axis convention: this function operates positionally on the input array's
-    spatial dimensions — offset ``(a, b, c)`` shifts along ``seg`` axes 0, 1, 2
-    in that order, regardless of whether callers label them ZYX or XYZ. The
-    user is responsible for keeping the disk layout, label-target generation,
-    and decoder expectations on the same axis convention. Your ``lib/banis``
-    setup stores zarr volumes XYZ and reads them without a spatial transpose,
-    so axis 0 = X here, matching BANIS's ``comp_affinities``.
+    By default a ZYX volume produces three ABISS channels comparing each
+    voxel with X-1, Y-1 and Z-1. Custom offsets follow the input axis order.
 
     Args:
         seg: Segmentation array, ``0`` is background. Spatial shape ``(A0, A1, A2)``
@@ -578,9 +574,9 @@ def local_caliber(
 
 def seg_to_thin_affinity_weight(
     seg: np.ndarray,
-    offsets: Optional[Sequence[str | tuple[int, int, int]]] = None,
+    offsets: Optional[Sequence[str | Sequence[int]]] = None,
     long_range: Optional[int] = None,
-    affinity_mode: str = "banis",
+    affinity_mode: str = "deepem",
     resolution: Sequence[float] = (1.0, 1.0, 1.0),
     radius_ref: float = 8.0,
     max_weight: float = 4.0,

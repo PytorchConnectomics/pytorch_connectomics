@@ -21,7 +21,11 @@ spatial extent and the forward pass is window-size dependent. A dynamic spatial 
 export cleanly and then return silently wrong output at any other size.
 
 ``--check`` verifies the export by running onnxruntime against PyTorch on the same input and
-reporting the difference; it is skipped with a warning when onnxruntime is not installed.
+reporting the difference. Verification requires onnxruntime. Use ``--abiss`` to validate
+destination-stored XYZ edges, drop auxiliary channels and tag the graph for inference.
+
+``--fp16`` runs the network in half precision for faster CUDA inference. Input and output stay
+float32, so the graph works in the same worker. Check segmentation quality before switching.
 
 Neither ``onnx`` nor ``onnxruntime`` is a dependency of this project, and ``torch.onnx.export``
 needs ``onnx`` to serialize. Rather than adding them to a shared training environment, layer a
@@ -37,6 +41,7 @@ from __future__ import annotations
 import argparse
 import inspect
 import logging
+import math
 import sys
 from pathlib import Path
 from typing import Any
@@ -50,6 +55,7 @@ logging.basicConfig(level=logging.INFO, format="%(message)s", stream=sys.stdout)
 REPO_ROOT = Path(__file__).parent.parent
 sys.path.insert(0, str(REPO_ROOT))
 
+from connectomics.augment.targets import ABISS_AFFINITY, ABISS_OFFSETS  # noqa: E402
 from connectomics.config import load_config  # noqa: E402
 from connectomics.config.pipeline.stage_resolver import resolve_default_profiles  # noqa: E402
 from connectomics.models import build_model  # noqa: E402
@@ -77,6 +83,18 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="fixed spatial input size (H W for 2D or D H W for 3D); defaults to model.input_size",
     )
     parser.add_argument("--opset", type=int, default=17, help="ONNX opset version")
+    selection = parser.add_mutually_exclusive_group()
+    selection.add_argument(
+        "--channels",
+        type=int,
+        nargs="+",
+        help="prune the final convolution to these output indices, in order",
+    )
+    selection.add_argument(
+        "--abiss",
+        action="store_true",
+        help="validate and mark X-1, Y-1, Z-1 destination affinities, dropping auxiliary channels",
+    )
     parser.add_argument(
         "--reference",
         default=None,
@@ -90,8 +108,13 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--tolerance",
         type=float,
-        default=1e-4,
-        help="max RELATIVE difference accepted by --check (|diff|max / |reference|max)",
+        help="max RELATIVE difference accepted by --check (|diff|max / |reference|max). "
+        "Default 1e-4, or 1e-2 with --fp16",
+    )
+    parser.add_argument(
+        "--fp16",
+        action="store_true",
+        help="run the network in half precision for faster CUDA inference (float32 input and output)",
     )
     return parser.parse_args(argv)
 
@@ -118,19 +141,9 @@ def resolve_window(cfg: Any, window_arg: list[int] | None) -> tuple[int, ...]:
     return window
 
 
-def _extract_ema_state_dict(checkpoint: dict[str, Any]) -> dict[str, torch.Tensor] | None:
-    # Matches EMAWeightsCallback.EMA_STATE_KEY without importing Lightning/evaluation stacks.
-    for key, state in (checkpoint.get("callbacks") or {}).items():
-        if isinstance(state, dict) and str(key).startswith("EMAWeightsCallback"):
-            ema = state.get("ema_state")
-            if ema:
-                return dict(ema)
-    return None
-
-
 def load_checkpoint_into(
     model: torch.nn.Module, checkpoint_path: str, weights: str = "raw"
-) -> None:
+) -> str | None:
     """Load a Lightning checkpoint's raw or EMA model weights, strictly.
 
     Lightning stores the module under ``model.``; the wrapper this function receives is that
@@ -143,15 +156,18 @@ def load_checkpoint_into(
     checkpoint = torch.load(checkpoint_path, map_location="cpu", weights_only=False)
     if not isinstance(checkpoint, dict):
         raise ValueError(f"{checkpoint_path} is not a checkpoint dictionary")
+    affinity = checkpoint.get("pytc.affinity")
     if weights == "ema":
-        ema_state = _extract_ema_state_dict(checkpoint)
+        from connectomics.training.lightning.callbacks.ema import load_ema_state_dict
+
+        ema_state = load_ema_state_dict(checkpoint)
         if ema_state is None:
             raise ValueError(
                 f"{checkpoint_path} has no saved EMA state; pass --weights raw to export "
                 "training weights"
             )
         model.load_state_dict(ema_state, strict=True)
-        return
+        return affinity
 
     state_dict = checkpoint.get("state_dict")
     if not isinstance(state_dict, dict):
@@ -160,6 +176,7 @@ def load_checkpoint_into(
     if not stripped:
         raise ValueError(f"{checkpoint_path} has no 'model.'-prefixed weights in its state_dict")
     model.load_state_dict(stripped, strict=True)
+    return affinity
 
 
 def disable_deep_supervision(model: torch.nn.Module) -> None:
@@ -180,6 +197,17 @@ def disable_deep_supervision(model: torch.nn.Module) -> None:
             module.do_checkpointing = False
 
 
+class HalfPrecision(torch.nn.Module):
+    """Run a network in fp16 behind the float32 image and logits that the worker expects."""
+
+    def __init__(self, network: torch.nn.Module):
+        super().__init__()
+        self.network = network.half()
+
+    def forward(self, image: torch.Tensor) -> torch.Tensor:
+        return self.network(image.half()).float()
+
+
 def export_onnx_model(
     model: torch.nn.Module, dummy: torch.Tensor, output: Path, opset: int
 ) -> None:
@@ -196,6 +224,38 @@ def export_onnx_model(
     torch.onnx.export(model, (dummy,), str(output), **export_kwargs)
 
 
+def verify_logits(actual: np.ndarray, expected: np.ndarray, tolerance: float) -> None:
+    if actual.shape != expected.shape:
+        raise SystemExit(f"ONNX shape {actual.shape} differs from PyTorch {expected.shape}")
+    if not math.isfinite(tolerance) or tolerance < 0:
+        raise ValueError("--tolerance must be finite and non-negative")
+    diff = float(np.abs(actual - expected).max())
+    relative = diff / max(float(np.abs(expected).max()), 1e-12)
+    print(f"onnxruntime vs torch: max |diff| = {diff:.3e}, relative = {relative:.3e}")
+    if not math.isfinite(relative) or relative > tolerance:
+        raise SystemExit(f"ONNX output differs from PyTorch by {relative:.3e} relative")
+
+
+def abiss_channels(cfg: Any) -> list[int] | None:
+    from connectomics.data.processing.affinity import (
+        resolve_affinity_channel_groups_from_cfg,
+        resolve_affinity_mode_from_cfg,
+    )
+
+    groups = resolve_affinity_channel_groups_from_cfg(cfg)
+    if (
+        resolve_affinity_mode_from_cfg(cfg) != "deepem"
+        or not groups
+        or groups[0][0][0] != 0
+        or tuple(groups[0][1][:3]) != ABISS_OFFSETS
+        or cfg.model.out_channels < 3
+    ):
+        raise ValueError(
+            "--abiss requires X-1, Y-1, Z-1 destination affinities at channels 0, 1, 2"
+        )
+    return [0, 1, 2] if cfg.model.out_channels > 3 else None
+
+
 def main(argv: list[str] | None = None) -> None:
     args = parse_args(argv)
     output = Path(args.output)
@@ -209,8 +269,16 @@ def main(argv: list[str] | None = None) -> None:
         f"out={cfg.model.out_channels} window={list(window)} weights={weights}"
     )
 
+    # The compiled shift-sum kernel has the same parameters as a depthwise Conv3d.
+    # Trace one ONNX Conv instead of expanding each kernel tap into a slice and add.
+    if getattr(cfg.model, "mednext_depthwise_impl", None) == "shift_sum":
+        cfg.model.mednext_depthwise_impl = "native"
     model = build_model(cfg)
-    load_checkpoint_into(model, args.checkpoint, weights=weights)
+    affinity = load_checkpoint_into(model, args.checkpoint, weights=weights)
+    if affinity is not None and (affinity != ABISS_AFFINITY or args.channels):
+        raise ValueError("Incompatible checkpoint affinity layout or channel override")
+    if args.abiss or affinity:
+        args.channels = abiss_channels(cfg)
     model.eval()
     disable_deep_supervision(model)
 
@@ -227,7 +295,27 @@ def main(argv: list[str] | None = None) -> None:
         f"range [{reference.min():.4f}, {reference.max():.4f}]"
     )
 
-    export_onnx_model(model, dummy, output, opset=args.opset)
+    if args.channels:
+        from connectomics.inference.channel_pruning import pruned_output_conv_context
+
+        if len(set(args.channels)) != len(args.channels) or any(
+            idx < 0 or idx >= reference.size(1) for idx in args.channels
+        ):
+            raise ValueError("--channels requires distinct in-range output indices")
+        reference = reference[:, args.channels]
+        with pruned_output_conv_context(model, args.channels) as pruned:
+            assert isinstance(pruned, torch.nn.Module)
+            network = HalfPrecision(pruned) if args.fp16 else pruned
+            export_onnx_model(network, dummy, output, opset=args.opset)
+    else:
+        network = HalfPrecision(model) if args.fp16 else model
+        export_onnx_model(network, dummy, output, opset=args.opset)
+    if args.abiss or affinity:
+        import onnx
+
+        graph = onnx.load(output)
+        graph.metadata_props.add(key="pytc.affinity", value=ABISS_AFFINITY)
+        onnx.save(graph, output)
     print(f"wrote {output} ({output.stat().st_size / 1e6:.1f} MB, opset {args.opset})")
 
     if args.reference:
@@ -237,22 +325,12 @@ def main(argv: list[str] | None = None) -> None:
     if args.check:
         try:
             import onnxruntime as ort  # noqa: PLC0415
-        except ImportError:
-            print("WARNING: onnxruntime is not installed; export NOT verified")
-            return
+        except ImportError as exc:
+            raise SystemExit("--check requires onnxruntime") from exc
         session = ort.InferenceSession(str(output), providers=["CPUExecutionProvider"])
         actual = session.run(["logits"], {"image": dummy.numpy()})[0]
-        expected = reference.numpy()
-        diff = float(np.abs(actual - expected).max())
-        # Relative, not absolute: two conv implementations differ by float32 accumulation
-        # noise proportional to the magnitude of the logits, which is unbounded.
-        relative = diff / max(float(np.abs(expected).max()), 1e-12)
-        print(
-            f"onnxruntime vs torch: max |diff| = {diff:.3e}, relative = {relative:.3e} "
-            f"(tolerance {args.tolerance:.0e})"
-        )
-        if relative > args.tolerance:
-            raise SystemExit(f"ONNX output differs from PyTorch by {relative:.3e} relative")
+        tolerance = args.tolerance if args.tolerance is not None else (1e-2 if args.fp16 else 1e-4)
+        verify_logits(actual, reference.numpy(), tolerance)
         print("export verified")
 
 

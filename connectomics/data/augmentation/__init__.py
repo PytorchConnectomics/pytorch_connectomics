@@ -1,11 +1,4 @@
-"""
-MONAI-native augmentation interface for PyTorch Connectomics.
-
-This module provides pure MONAI transforms for connectomics-specific
-data augmentation, enabling seamless integration with MONAI Compose pipelines.
-"""
-
-# MONAI-native augmentation interface
+"""Build and run paired image, label and mask transforms."""
 
 from importlib import import_module
 
@@ -45,7 +38,6 @@ __all__ = [
     "build_train_transforms",
     "build_val_transforms",
     "build_test_transforms",
-    # Connectomics-specific MONAI transforms (not in standard MONAI)
     "RandAxisPermuted",
     "RandRotate90Alld",
     "RandSliceDropd",

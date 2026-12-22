@@ -30,11 +30,11 @@ def test_seg_stats_matches_compute_bbox_all_and_collects_centroids(monkeypatch):
 
     monkeypatch.setattr(bbox_module.cc3d, "statistics", counted_statistics)
     bounds, sizes, centroids = seg_stats(seg, want_centroids=True)
+    assert calls == 1
 
     expected_rows = compute_bbox_all(seg, do_count=True)
     expected = {int(row[0]): tuple(int(value) for value in row[1:7]) for row in expected_rows}
     assert bounds == expected
-    assert calls == 1
     assert int(sizes[1]) == 18
     assert int(sizes[4]) == 1
     assert 2 not in bounds

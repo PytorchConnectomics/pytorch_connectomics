@@ -191,6 +191,12 @@ def test_relabel_patch_local_preserves_large_int64_and_ignore_sentinel():
     assert np.array_equal(small_r, small.astype(np.int32))
 
 
+def test_relabel_unsigned_ids_and_negative_only_patches():
+    seg = np.array([2**64 - 1, 0, 2**63, 2**64 - 1], dtype=np.uint64)
+    np.testing.assert_array_equal(relabel_patch_local(seg), [2, 0, 1, 2])
+    np.testing.assert_array_equal(relabel_patch_local(np.array([-7, -1, 0])), [-1, -1, 0])
+
+
 def _exact_kisuk_erosion_ref(seg_3d: np.ndarray, tsz_h) -> np.ndarray:
     """Independent brute-force Kisuk erosion reference (exact for int64 > 2^53)."""
     if isinstance(tsz_h, int):
@@ -357,7 +363,7 @@ def test_normalize_image_gpu_modes():
 )
 def test_pytc_native_backend_opt_in_end_to_end(rel_cfg, small_patch):
     cfg = resolve_default_profiles(load_config(str(REPO_ROOT / rel_cfg)), mode="train")
-    assert not is_native_augmentation_backend(cfg)  # default remains monai
+    assert not is_native_augmentation_backend(cfg)  # default uses CPU transforms
 
     cfg.data.augmentation.backend = "native"
     cfg.data.dataloader.patch_size = small_patch
@@ -1250,7 +1256,7 @@ def test_native_validator_listconfig_read_stride_precedence_and_defect_options(t
 
 def test_native_defect_geometry_intensity_slice_clipping_uint16_mask_and_const_norm():
     """Regressions for PR #24 P2/P3: missing_parts 64-vox hole, per-slice clip, uint16 mask, const norm, elastic amp."""
-    from connectomics.data.augmentation.native_adapter import _calibrate_monai_elastic
+    from connectomics.data.augmentation.native_adapter import _calibrate_elastic
 
     # 1) Single-section square-pixel missing_parts: 8px hole on 8x32x64 removes exactly 64 voxels
     mp = BoxOcclusion(prob=1.0, hole_ratio_range=(8.0, 8.0), single_section=True, fill_value=0.0)
@@ -1294,9 +1300,7 @@ def test_native_defect_geometry_intensity_slice_clipping_uint16_mask_and_const_n
 
     # 5) Elastic calibration empirical std at sigma=4, mag=100 matches ~1.0 voxel for coarse & simplex
     for el_mode in ("coarse", "simplex"):
-        gz, mag = _calibrate_monai_elastic(
-            (4.0, 4.0), (100.0, 100.0), (48, 48, 48), elastic_mode=el_mode
-        )
+        gz, mag = _calibrate_elastic((4.0, 4.0), (100.0, 100.0), (48, 48, 48), elastic_mode=el_mode)
         w = FusedSpatialWarp(
             elastic_prob=1.0,
             elastic_mode=el_mode,

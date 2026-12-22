@@ -19,9 +19,9 @@ def test_config_creation():
 
 def test_config_from_dict():
     """Test creating config from dict."""
-    cfg = from_dict({"system": {"num_gpus": 0}, "model": {"arch": {"type": "monai_basic_unet3d"}}})
+    cfg = from_dict({"system": {"num_gpus": 0}, "model": {"arch": {"type": "mednext"}}})
     assert cfg.system.num_gpus == 0
-    assert cfg.model.arch.type == "monai_basic_unet3d"
+    assert cfg.model.arch.type == "mednext"
 
 
 def test_config_from_yaml(tmp_path):
@@ -31,7 +31,7 @@ def test_config_from_yaml(tmp_path):
 experiment_name: sample
 model:
   arch:
-    type: monai_basic_unet3d
+    type: mednext
   in_channels: 1
   out_channels: 1
 system:
@@ -40,7 +40,7 @@ system:
 
     cfg = load_config(config_path)
     assert cfg is not None
-    assert cfg.model.arch.type == "monai_basic_unet3d"
+    assert cfg.model.arch.type == "mednext"
     assert cfg.system.num_gpus == 0
 
 
@@ -50,10 +50,10 @@ def test_lightning_module_creation():
         {
             "system": {"num_gpus": 0},
             "model": {
-                "arch": {"type": "monai_basic_unet3d"},
+                "arch": {"type": "mednext_custom"},
                 "in_channels": 1,
                 "out_channels": 2,
-                "monai": {"filters": [8, 16]},
+                "mednext": {"base_channels": 4, "block_counts": [1] * 9, "exp_r": 1},
                 "loss": {
                     "losses": [
                         {

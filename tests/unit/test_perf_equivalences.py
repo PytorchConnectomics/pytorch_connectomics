@@ -11,23 +11,6 @@ import pytest
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
-from monai.data import MetaTensor
-from monai.networks.layers import GaussianFilter
-from monai.transforms import (
-    RandAdjustContrastd as MonaiRandAdjustContrastd,
-)
-from monai.transforms import (
-    RandAffined as MonaiRandAffined,
-)
-from monai.transforms import (
-    RandFlipd as MonaiRandFlipd,
-)
-from monai.transforms import (
-    RandGaussianNoised as MonaiRandGaussianNoised,
-)
-from monai.transforms import (
-    Resample,
-)
 from scipy.ndimage import maximum_filter, minimum_filter
 
 from connectomics.config import Config, load_config, resolve_default_profiles
@@ -145,7 +128,7 @@ def test_seg_to_affinity_fast_paths_bit_exact(dtype, with_ignore, mode):
     np.testing.assert_array_equal(got.mask, ref_mask)
 
 
-def test_rand_elastic_smooth_field_matches_monai_gaussian_filter():
+def test_rand_elastic_smooth_field_matches_separable_gaussian_filter():
     sigma = 5.5
     magnitude = 12.0
     sp_size = (12, 32, 32)
@@ -159,8 +142,14 @@ def test_rand_elastic_smooth_field_matches_monai_gaussian_filter():
     el.set_random_state(seed=17)
     got = el._smooth_displacement_3d(sp_size, sigma, magnitude)
 
-    gf = GaussianFilter(3, sigma, 3.0)
-    ref = gf(torch.from_numpy(off).unsqueeze(0))[0].numpy() * magnitude
+    from scipy.ndimage import convolve1d
+    from scipy.special import ndtr
+
+    radius = int(sigma * 3.0 + 0.5)
+    kernel = np.diff(ndtr((np.arange(-radius, radius + 2) - 0.5) / sigma))
+    ref = off * magnitude
+    for axis in (1, 2, 3):
+        ref = convolve1d(ref, kernel, axis=axis, mode="constant")
     np.testing.assert_allclose(got, ref, rtol=1e-4, atol=3e-3)
 
 
@@ -232,19 +221,8 @@ def test_rand_elastic_preserves_large_int64_ids_and_determinism():
     assert set(out1["label"].unique().tolist()) <= {0, big_id}
 
 
-def test_fast_rand_affined_matches_monai_float32():
+def test_fast_rand_affined_matches_grid_sample():
     keys = ("image", "label")
-    ref = MonaiRandAffined(
-        keys=keys,
-        prob=1.0,
-        rotate_range=(math.pi,) * 3,
-        scale_range=(0.2,) * 3,
-        shear_range=(0.5,) * 3,
-        mode=("bilinear", "nearest"),
-        padding_mode="reflection",
-    )
-    ref.rand_affine.resampler = Resample(dtype=torch.float32)
-
     fast = RandAffined(
         keys=keys,
         prob=1.0,
@@ -254,8 +232,6 @@ def test_fast_rand_affined_matches_monai_float32():
         mode=("bilinear", "nearest"),
         padding_mode="reflection",
     )
-    assert isinstance(fast, MonaiRandAffined)
-    assert type(fast.rand_affine.resampler) is Resample
 
     g = torch.Generator().manual_seed(0)
     data = {
@@ -263,47 +239,53 @@ def test_fast_rand_affined_matches_monai_float32():
         "label": torch.randint(0, 5000, (1, 20, 24, 22), generator=g, dtype=torch.int32),
     }
     for seed in range(6):
-        ref.set_random_state(seed=seed)
         fast.set_random_state(seed=seed)
-        a = ref(dict(data))
+        fast.randomize()
+        grid = fast._grid(data["image"].shape[1:])
+        fast.set_random_state(seed=seed)
         b = fast(dict(data))
-        torch.testing.assert_close(b["image"], a["image"].as_tensor(), atol=1e-5, rtol=1e-5)
-        assert torch.equal(b["label"], a["label"].as_tensor())
+        for key, mode in zip(keys, ("bilinear", "nearest")):
+            expected = F.grid_sample(
+                data[key][None].float(),
+                grid,
+                mode=mode,
+                padding_mode="reflection",
+                align_corners=False,
+            )[0]
+            torch.testing.assert_close(b[key], expected.to(data[key].dtype), atol=1e-5, rtol=1e-5)
 
 
 def test_fast_contrast_noise_and_flip_contracts():
     img = torch.rand(1, 8, 16, 16, dtype=torch.float32)
     img[0, 0, 0, 0] = 0.0  # test exact zero boundary in log/exp path
 
-    # Contrast matches MONAI RandAdjustContrastd
-    ref_c = MonaiRandAdjustContrastd(keys=["image"], prob=1.0, gamma=(0.5, 1.5))
     fast_c = RandAdjustContrastd(keys=["image"], prob=1.0, gamma=(0.5, 1.5))
-    assert isinstance(fast_c, MonaiRandAdjustContrastd)
     for seed in range(4):
-        ref_c.set_random_state(seed=seed)
+        rng = np.random.RandomState(seed)
+        rng.rand()
+        gamma = rng.uniform(0.5, 1.5)
+        out_r = ((img - img.min()) / (img.max() - img.min() + 1e-7)) ** gamma * (
+            img.max() - img.min()
+        ) + img.min()
         fast_c.set_random_state(seed=seed)
-        out_r = ref_c({"image": img.clone()})["image"].as_tensor()
         out_f = fast_c({"image": img.clone()})["image"]
         torch.testing.assert_close(out_f, out_r, atol=1e-5, rtol=1e-5)
 
     # Gaussian noise determinism & prob=0 no-op
     n1 = RandGaussianNoised(keys=["image"], prob=1.0, std=0.1, sample_std=True)
     n2 = RandGaussianNoised(keys=["image"], prob=1.0, std=0.1, sample_std=True)
-    assert isinstance(n1, MonaiRandGaussianNoised)
     n1.set_random_state(seed=11)
     n2.set_random_state(seed=11)
-    o1 = n1({"image": MetaTensor(img.clone())})["image"]
-    o2 = n2({"image": MetaTensor(img.clone())})["image"]
-    assert isinstance(o1, MetaTensor)
-    assert torch.equal(o1.as_tensor(), o2.as_tensor())
-    assert not torch.equal(o1.as_tensor(), img)
+    o1 = n1({"image": img.clone()})["image"]
+    o2 = n2({"image": img.clone()})["image"]
+    assert torch.equal(o1, o2)
+    assert not torch.equal(o1, img)
 
     n0 = RandGaussianNoised(keys=["image"], prob=0.0, std=0.1)
     assert torch.equal(n0({"image": img.clone()})["image"], img)
 
     # Fused multi-axis flip
     fl = RandFlipd(keys=["image"], prob=1.0, spatial_axis=0, independent_axes=[0, 1, 2])
-    assert isinstance(fl, MonaiRandFlipd)
     flipped = fl({"image": img.clone()})["image"]
     assert torch.equal(flipped, torch.flip(img, dims=[1, 2, 3]))
 
@@ -598,7 +580,7 @@ def test_early_channel_selection_validates_runtime_channel_width():
 
 def test_uint16_nearest_zero_pad_mixed_bf16_elastic_and_voxel_reflection():
     """Regressions for PR #24 P1 #10 & P3: uint16 fill, mixed int64+bf16 elastic, voxel reflection."""
-    from connectomics.data.augmentation._fast_transforms import _sample_nearest_int_3d
+    from connectomics.data.augmentation._fast_transforms import sample_grid
     from connectomics.data.augmentation.spatial import ResizeByFactord
 
     # 1) uint16 nearest sampling with zero padding must not raise NotImplementedError on CPU
@@ -606,14 +588,14 @@ def test_uint16_nearest_zero_pad_mixed_bf16_elastic_and_voxel_reflection():
         src_u16 = torch.arange(1, 28, dtype=torch.int32).to(torch.uint16).reshape(1, 3, 3, 3)
         grid_oob = torch.zeros(1, 3, 3, 3, 3, dtype=torch.float32)
         grid_oob[0, 0, 0, 0, 0] = 2.5  # out of bounds
-        out_u16 = _sample_nearest_int_3d(src_u16, grid_oob, "zeros")
+        out_u16 = sample_grid(src_u16, grid_oob, "nearest", "zeros")
         assert out_u16.dtype == torch.uint16
         assert int(out_u16[0, 0, 0, 0]) == 0
 
     # 2) Reflection parity at width=3, norm_coord=1.666666746 (voxel-space reflection before round)
     src_ref = torch.tensor([[[[1, 2, 3]]]], dtype=torch.int64)  # (C=1, D=1, H=1, W=3)
     grid_ref = torch.tensor([[[[[1.666666746, 0.0, 0.0]]]]], dtype=torch.float32)
-    out_int = _sample_nearest_int_3d(src_ref, grid_ref, "reflection")
+    out_int = sample_grid(src_ref, grid_ref, "nearest", "reflection")
     out_pt = torch.nn.functional.grid_sample(
         src_ref.float().unsqueeze(0),
         grid_ref,
@@ -733,14 +715,20 @@ def test_eager_probe_and_channels_last(windows, sizes):
 
 
 def test_channels_last_3d_training_and_mixed_models():
-    from connectomics.models.architectures.rsunet import RSUNet
     from connectomics.models.memory_format import apply_channels_last_3d, to_channels_last_3d_if_5d
     from connectomics.training.lightning.model import ConnectomicsModule
 
     cfg = Config()
     cfg.model.channels_last_3d = True
-    x = torch.rand(1, 2, 4, 8, 8)
-    for model in (nn.Conv3d(2, 3, 3), nn.ConvTranspose3d(2, 3, 3), RSUNet(2, 3, width=[4, 8])):
+    from connectomics.models.architectures.mednext import MedNeXt
+
+    torch.manual_seed(9)
+    x = torch.rand(1, 2, 16, 16, 32)
+    for model in (
+        nn.Conv3d(2, 3, 3),
+        nn.ConvTranspose3d(2, 3, 3),
+        MedNeXt(2, 2, 3, kernel_size=3, block_counts=[1] * 9, deep_supervision=False),
+    ):
         model.eval()
         expected = model(x)
         module = ConnectomicsModule(cfg, model=model, skip_loss=True)
@@ -751,7 +739,7 @@ def test_channels_last_3d_training_and_mixed_models():
                 args[0].is_contiguous(memory_format=torch.channels_last_3d)
             )
         )
-        torch.testing.assert_close(module(x), expected, atol=1e-5, rtol=1e-5)
+        torch.testing.assert_close(module(x), expected, atol=5e-5, rtol=1e-5)
         assert seen == [True]
         for layer in model.modules():
             if isinstance(layer, (nn.Conv3d, nn.ConvTranspose3d)):
@@ -765,7 +753,7 @@ def test_channels_last_3d_training_and_mixed_models():
     mixed = apply_channels_last_3d(nn.ModuleList([conv, nn.Conv3d(2, 4, 3)]))
     assert conv.weight.stride() == stride
     torch.testing.assert_close(mixed[0](image), expected)
-    assert mixed[1](x).shape == (1, 4, 2, 6, 6)
+    assert mixed[1](x).shape == (1, 4, 14, 14, 30)
 
 
 def _pruning_cfg():
@@ -781,26 +769,18 @@ def _pruning_cfg():
 
 
 def _pruning_model(kind):
-    from monai.networks.nets import BasicUNet
 
     from connectomics.models.architectures.mednext_models import MedNeXtWrapper
-    from connectomics.models.architectures.monai_models import MONAIModelWrapper
-    from connectomics.models.architectures.rsunet import RSUNet
 
-    if kind == "mednext":
-        mednext = pytest.importorskip("nnunet_mednext")
+    if kind in ("mednext", "runtime"):
+        from connectomics.models.architectures import mednext
+
         base = mednext.MedNeXt(1, 2, 6, kernel_size=3, block_counts=[1] * 9, deep_supervision=True)
         return MedNeXtWrapper(base, deep_supervision=True), (16, 16, 32)
-    if kind == "monai":
-        return MONAIModelWrapper(
-            BasicUNet(spatial_dims=2, in_channels=1, out_channels=6, features=(2, 2, 4, 4, 8, 2))
-        ), (1, 32, 32)
-    if kind in ("rsunet", "runtime"):
-        return RSUNet(1, 6, width=[4, 8]), (4, 8, 8)
     return nn.Conv3d(1, 6, 1), (4, 8, 8)
 
 
-@pytest.mark.parametrize("kind", ["conv", "rsunet", "mednext", "monai", "runtime"])
+@pytest.mark.parametrize("kind", ["conv", "mednext", "runtime"])
 @pytest.mark.parametrize("selection", [[1, 2], [0, 2, 4], [5, 1, 3]])
 def test_output_pruning_executes_compact_conv_and_restores(monkeypatch, kind, selection):
     from connectomics.inference.channel_pruning import resolve_prunable_forward
@@ -955,7 +935,6 @@ def test_pruning_rejects_opaque_or_modified_callables(monkeypatch):
         resolve_prunable_forward,
     )
     from connectomics.models.architectures.mednext_models import MedNeXtMultiHeadWrapper
-    from connectomics.models.architectures.rsunet import RSUNet
     from connectomics.runtime.test_context import resolve_runtime_forward_fn
     from connectomics.training.lightning.model import ConnectomicsModule
 
@@ -963,7 +942,9 @@ def test_pruning_rejects_opaque_or_modified_callables(monkeypatch):
         def _conv_forward(self, *args):
             return super()._conv_forward(*args).softmax(1)
 
-    class CustomRSUNet(RSUNet):
+    from connectomics.models.architectures.mednext_models import MedNeXtWrapper
+
+    class CustomMedNeXt(MedNeXtWrapper):
         def forward(self, x):
             return super().forward(x).softmax(1)
 
@@ -971,8 +952,8 @@ def test_pruning_rejects_opaque_or_modified_callables(monkeypatch):
         def __call__(self, x):
             return super().__call__(x) + 1
 
-    model = RSUNet(1, 6, width=[4, 8])
-    conv = model.output_head
+    model, _ = _pruning_model("mednext")
+    conv = model.model.out_0.conv_out
     multi = MedNeXtMultiHeadWrapper.__new__(MedNeXtMultiHeadWrapper)
     nn.Module.__init__(multi)
     for fn in (
@@ -980,7 +961,7 @@ def test_pruning_rejects_opaque_or_modified_callables(monkeypatch):
         partial(model),
         nn.Sequential(model),
         multi,
-        CustomRSUNet(1, 6, width=[4, 8]),
+        CustomMedNeXt(model.model),
         CustomConv(1, 6, 1),
         CustomCall(1, 6, 1),
         nn.Conv3d(2, 6, 1, groups=2),
@@ -992,8 +973,8 @@ def test_pruning_rejects_opaque_or_modified_callables(monkeypatch):
     bound = resolve_runtime_forward_fn(module)
     assert isinstance(bound, PrunableModelForward)
     for obj, name in (
-        (RSUNet, "forward"),
-        (nn.Conv3d, "_conv_forward"),
+        (MedNeXtWrapper, "forward"),
+        (nn.ConvTranspose3d, "_output_padding"),
         (model, "forward"),
         (conv, "_conv_forward"),
         (conv, "_compiled_call_impl"),

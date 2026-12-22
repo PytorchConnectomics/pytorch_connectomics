@@ -34,7 +34,7 @@ Quick Start
     cfg = load_config("tutorials/minimal.yaml")
 
     # Access values
-    print(cfg.model.arch.type)             # 'monai_basic_unet3d'
+    print(cfg.model.arch.type)             # 'mednext'
     print(cfg.data.dataloader.batch_size)  # 1
 
     # Modify values
@@ -60,7 +60,7 @@ overrides such as ``train`` and ``test``:
         seed: 42
       model:
         arch:
-          type: monai_basic_unet3d
+          type: mednext
         in_channels: 1
         out_channels: 1
         input_size: [64, 128, 128]
@@ -119,12 +119,9 @@ Specifies model architecture and loss functions:
 
     model:
       arch:
-        type: monai_basic_unet3d         # Model architecture
+        type: mednext         # Model architecture
       in_channels: 1                     # Input channels
       out_channels: 2                    # Output channels
-      monai:
-        filters: [32, 64, 128, 256]      # Filter sizes per level
-        dropout: 0.1                     # Dropout rate
 
       # Loss functions
       loss:
@@ -141,10 +138,6 @@ Specifies model architecture and loss functions:
 
 **Available architectures:**
 
-- ``monai_basic_unet3d``: Simple and fast 3D U-Net
-- ``monai_unet``: U-Net with residual units
-- ``monai_unetr``: Transformer-based UNETR
-- ``monai_swin_unetr``: Swin Transformer U-Net
 - ``mednext``: MedNeXt with predefined sizes (S/B/M/L)
 - ``mednext_custom``: MedNeXt with custom parameters
 
@@ -260,7 +253,7 @@ Override any config value from the command line:
 
     # Override nested values
     python scripts/main.py --config tutorials/minimal.yaml \
-        default.model.monai.filters=[64,128,256,512]
+        default.model.mednext.size=B
 
     # Add new values
     python scripts/main.py --config tutorials/minimal.yaml \
@@ -488,7 +481,7 @@ Configuration in Python
     cfg = OmegaConf.create({
         "system": {"num_gpus": 1, "seed": 42},
         "model": {
-            "arch": {"type": "monai_unet"},
+            "arch": {"type": "mednext"},
             "in_channels": 1,
             "out_channels": 2
         },
@@ -510,7 +503,7 @@ Many training configs are reused for inference. Key differences:
     # inference_config.yaml
     model:
       arch:
-        type: monai_unet
+        type: mednext
       # ... same as training
 
     data:
@@ -542,7 +535,7 @@ Configuration Examples
 
 See the ``tutorials/`` directory for complete examples:
 
-- `tutorials/minimal.yaml <https://github.com/PytorchConnectomics/pytorch_connectomics/blob/master/tutorials/minimal.yaml>`_: minimal MONAI smoke config
+- `tutorials/minimal.yaml <https://github.com/PytorchConnectomics/pytorch_connectomics/blob/master/tutorials/minimal.yaml>`_: minimal MedNeXt smoke config
 - `tutorials/mito_lucchi++/mito_lucchi++.yaml <https://github.com/PytorchConnectomics/pytorch_connectomics/blob/master/tutorials/mito_lucchi%2B%2B/mito_lucchi%2B%2B.yaml>`_: mitochondria segmentation
 - `tutorials/neuron_snemi/neuron_snemi.yaml <https://github.com/PytorchConnectomics/pytorch_connectomics/blob/master/tutorials/neuron_snemi/neuron_snemi.yaml>`_: MedNeXt SNEMI config
 

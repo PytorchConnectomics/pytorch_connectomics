@@ -11,20 +11,9 @@ from typing import Any, Callable, Iterator, Sequence
 import torch
 from torch import nn
 
-from ..models.architectures.mednext_models import MedNeXtBase, MedNeXtWrapper
-from ..models.architectures.monai_models import MONAIModelWrapper
-from ..models.architectures.rsunet import RSUNet
+from ..models.architectures.mednext import MedNeXt, OutBlock
+from ..models.architectures.mednext_models import MedNeXtWrapper
 from ..models.memory_format import to_channels_last_3d_if_5d
-
-try:
-    from monai.networks.nets import BasicUNet
-except ImportError:
-    BasicUNet = None
-
-try:
-    from nnunet_mednext.network_architecture.mednextv1.blocks import OutBlock
-except ImportError:
-    OutBlock = None
 
 
 @dataclass(frozen=True)
@@ -52,12 +41,9 @@ _FORWARDS = {
     for cls in (
         *_CONVS,
         *_TRANSPOSED,
-        RSUNet,
         MedNeXtWrapper,
-        MedNeXtBase,
+        MedNeXt,
         OutBlock,
-        MONAIModelWrapper,
-        BasicUNet,
     )
     if cls is not None
 }
@@ -129,19 +115,13 @@ def resolve_prunable_forward(forward_fn) -> _Target | None:
     parent = None
     attr = ""
     allowed: tuple[type, ...]
-    if type(model) is RSUNet:
-        parent, attr, allowed = model, "output_head", (nn.Conv3d,)
-    elif type(model) is MedNeXtWrapper:
+    if type(model) is MedNeXtWrapper:
         base = model.model
-        if type(base) is not MedNeXtBase or not _canonical(base):
+        if type(base) is not MedNeXt or not _canonical(base):
             return None
         if type(base.out_0) is not OutBlock or not _canonical(base.out_0):
             return None
         parent, attr, allowed = base.out_0, "conv_out", _TRANSPOSED
-    elif type(model) is MONAIModelWrapper:
-        if type(model.model) is not BasicUNet or not _canonical(model.model):
-            return None
-        parent, attr, allowed = model.model, "final_conv", _CONVS
     else:
         allowed = _CONVS + _TRANSPOSED
 

@@ -26,7 +26,7 @@ The codebase touches volumes in two orders:
        CloudVolume / Neuroglancer precomputed output;
        ``scripts/h5_to_precomputed_cloud.py``.
    * - ``zyx`` — array indexed ``arr[z, y, x]``
-     - PyTorch / MONAI training tensors (``(C, Z, Y, X)``);
+     - PyTorch training tensors (``(C, Z, Y, X)``);
        ``waterz`` C++ kernel.
 
 Neither is "right." They are conventions of the respective ecosystems.

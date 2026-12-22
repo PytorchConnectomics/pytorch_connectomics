@@ -93,21 +93,13 @@ def test_missing_architecture():
 def test_list_architectures():
     """Test listing all architectures."""
 
-    # Should include MONAI models registered at import time
-    archs = list_architectures()
-    assert isinstance(archs, list)
-    assert len(archs) > 0  # Should have at least MONAI models
-
-    # Check that MONAI models are registered
-    monai_archs = [a for a in archs if a.startswith("monai_")]
-    assert len(monai_archs) > 0
+    assert {"mednext", "mednext_custom"}.issubset(list_architectures())
 
 
 def test_is_architecture_available():
     """Test checking architecture availability."""
 
-    # MONAI models should be available
-    assert is_architecture_available("monai_basic_unet3d")
+    assert is_architecture_available("mednext")
 
     # Non-existent model should not be available
     assert not is_architecture_available("fake_model_xyz")
@@ -213,22 +205,3 @@ def test_deep_supervision_model():
     assert "ds_1" in outputs
     assert outputs["output"].shape == (1, 2, 32, 32, 32)
     assert outputs["ds_1"].shape == (1, 2, 16, 16, 16)  # 2x downsampled
-
-
-def test_monai_models_registered():
-    """Test that MONAI models are registered at import."""
-
-    expected_monai_models = [
-        "monai_basic_unet3d",
-        "monai_unet",
-        "monai_unetr",
-        "monai_swin_unetr",
-    ]
-
-    for model_name in expected_monai_models:
-        assert is_architecture_available(model_name), f"{model_name} should be registered"
-
-    # Test we can get builders for them
-    for model_name in expected_monai_models:
-        builder = get_architecture_builder(model_name)
-        assert callable(builder)
