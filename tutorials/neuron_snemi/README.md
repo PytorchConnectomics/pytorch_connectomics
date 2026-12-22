@@ -1,5 +1,23 @@
 # SNEMI3D neuron segmentation
 
+## Results
+
+Adapted Rand error on the SNEMI3D test volume. Lower is better.
+
+| Method | Views averaged | Adapted Rand error |
+|---|---:|---:|
+| Lee et al. [1] | 16 | **0.02576** |
+| **This tutorial**, MedNeXt-S + ABISS + R6 | 16 | [0.02730](https://github.com/PytorchConnectomics/pytc-bench/blob/5648fc9a6130a7373943ee6ee894ea44840d46c4/README.md#recorded-snemi3d-result-2026-12-19) |
+| Lee et al. [1] | 1 | 0.03332 |
+| Human estimate, reported in [1] | – | 0.05998 |
+| DeepEM3D (DIVE) [2], reported in [1] | 16 × 3 models | 0.06015 |
+
+Our configuration was selected from several that were tested on this volume, so its score is
+retrospective. We scored the challenge crop `[25:75, 97:928, 97:928]` ourselves; the other rows
+are leaderboard scores published in [1].
+
+## Overview
+
 Use [neuron_snemi.yaml](neuron_snemi.yaml) to train MedNeXt-S XY E1 or
 test the [released EMA checkpoint](https://huggingface.co/pytc/tutorial/tree/d30a3e9b212a59fc219bf2a72e727f0c48365a7c/neuron_snemi).
 The model predicts which voxels belong to the same neuron. ABISS groups
@@ -10,7 +28,6 @@ them into segments, then two R6 passes reconnect fragments.
 | Data | `datasets/SNEMI/` contains `train-input.tif`, `train-labels.tif`, `test-input.tif` and `test-labels.h5`. |
 | Training | Two CUDA GPUs, 20 patches of 32 × 160 × 160 voxels per GPU, 80 epochs × 200 updates. The run uses all 100 training sections. |
 | Testing | One CUDA GPU and about 45 GB of host RAM in the reference run. Use the step 16,000 EMA checkpoint to compare with the recorded result. |
-| Result | [0.027302 adapted Rand error](https://github.com/PytorchConnectomics/pytc-bench/blob/5648fc9a6130a7373943ee6ee894ea44840d46c4/README.md#recorded-snemi3d-result-2026-12-19) on the challenge crop, selected retrospectively from several configurations tested on that volume. |
 
 Follow the [GPU installation guide](../../INSTALLATION.md#gpu-training-and-raw-inference)
 for prerequisites. Complete setup and download the data, then choose **A or B**.
@@ -109,3 +126,11 @@ To [use a coding agent](../README.md#print-a-command-or-an-agent-prompt), print 
 
 See the [method and ONNX notes](https://pytorchconnectomics.github.io/pytorch_connectomics/tutorials/neuron/snemi3d.html)
 for the window normalization, affinity stitching and network input format.
+
+## References
+
+1. Lee K, Zung J, Li P, Jain V, Seung HS. *Superhuman Accuracy on the SNEMI3D Connectomics Challenge.* 2017. [arXiv:1706.00120](https://arxiv.org/abs/1706.00120)
+2. Zeng T, Wu B, Ji S. *DeepEM3D: approaching human-level performance on 3D anisotropic EM image segmentation.* Bioinformatics 33(16), 2017. [doi:10.1093/bioinformatics/btx188](https://doi.org/10.1093/bioinformatics/btx188)
+3. Kasthuri N, et al. *Saturated Reconstruction of a Volume of Neocortex.* Cell 162(3), 2015. [doi:10.1016/j.cell.2015.06.054](https://doi.org/10.1016/j.cell.2015.06.054) (source of the SNEMI3D volume)
+4. Roy S, et al. *MedNeXt: Transformer-driven Scaling of ConvNets for Medical Image Segmentation.* 2023. [arXiv:2303.09975](https://arxiv.org/abs/2303.09975)
+5. Lu R, Zlateski A, Seung HS. *Large-scale image segmentation based on distributed clustering algorithms.* 2021. [arXiv:2106.10795](https://arxiv.org/abs/2106.10795) (ABISS)

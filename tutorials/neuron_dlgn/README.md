@@ -1,5 +1,40 @@
 # Mouse dLGN: decode an affinity prediction with ABISS and tune it without ground truth
 
+## Results
+
+**Reviewed tuning crops.** The supplied 20k-step checkpoint reaches a mean nERL of **0.71818**
+over eight crops at `t=0.6`, with zero sampled background. The threshold was chosen on these
+same crops. [Reproduce this score](#reproduce-the-20k-checkpoint-evaluation-on-the-dlgn-tuning-crops).
+
+**Without ground truth.** Merge and split proxies for two Kuan lab affinity versions on the
+[quick-start box](#quick-start). [How to read them](#choosing-thresholds-without-ground-truth).
+
+`v4` (`.../morgan/aff`) and `midaff` (`.../morgan/aff_midaff_o2_15`), the full default sweep,
+scored by `evaluate`. A few rows (suspicious volume in µm³; continuity at radius 0.2-0.35 /
+0.35-0.5 / 0.5-1 µm):
+
+| affinity | ws high | t | segments | suspicious n / µm³ | good axons | continuity |
+|---|---|---|---|---|---|---|
+| v4 | 0.99 | 0.3 | 10234 | 218 / 110.39 | 69 | 0.705 / 0.918 / 1.000 |
+| v4 | 0.99 | 0.4 | 9157 | 247 / 119.11 | 70 | 0.709 / 0.926 / 1.000 |
+| v4 | 0.999 | 0.5 | 7619 | 357 / 182.75 | 51 | 0.665 / 0.939 / 1.000 |
+| midaff | 0.999 | 0.3 | 18326 | 305 / 123.32 | 24 | 0.496 / 0.650 / 0.838 |
+| midaff | 0.999 | 0.5 | 14730 | 285 / 160.85 | 39 | 0.614 / 0.772 / 0.837 |
+
+v4 at ws high 0.99, t 0.3 had the fewest merge signs of all 20 settings and continuity at or
+above its 0.999 / 0.5 setting for processes of radius 0.2 µm and up; it was chosen and is
+published at `gs://yale-dlgn/c20_x09_y10_z07/seg_v4_h0.99_t0.3`. midaff got no better from ws
+high 0.99 (its largest segment grew from 13.05 to 22.77 µm³). These rows come from the lab's
+run of the same decoder. This script reproduces them: on the quick-start box, `seg_h0.99_t0.3.h5`
+and `seg_h0.99_t0.5.h5` have the same partition and background, voxel for voxel, as that run's
+files, and `evaluate` gives the same numbers (10234 segments, 218 suspicious, 110.39 µm³ at t 0.3;
+7327, 318, 178.67 µm³ at t 0.5).
+
+No prior-art scores are listed, because these crops and proxies are specific to this guide. The
+volume is from Morgan and Lichtman [1] and the watershed is ABISS [2].
+
+## Overview
+
 Turn a precomputed affinity layer of the Morgan et al. (2020) mouse LGN volume
 ([BossDB `morgan2020/lgn`](https://bossdb.org/project/morgan2020)) into a neuron segmentation,
 sweep the decoder thresholds, score each result with PyTC's no-ground-truth morphology metric,
@@ -99,29 +134,6 @@ can be fooled: two axons merged end to end can look like one clean axon, and a b
 way is a development set, so its numbers are optimistic. To compare two models, run the same
 sweep on each and compare each one's best row.
 
-## Example: two Kuan lab affinity versions on the quick-start box
-
-`v4` (`.../morgan/aff`) and `midaff` (`.../morgan/aff_midaff_o2_15`), the full default sweep,
-scored as above. A few rows (suspicious volume in µm³; continuity at radius 0.2-0.35 /
-0.35-0.5 / 0.5-1 µm):
-
-| affinity | ws high | t | segments | suspicious n / µm³ | good axons | continuity |
-|---|---|---|---|---|---|---|
-| v4 | 0.99 | 0.3 | 10234 | 218 / 110.39 | 69 | 0.705 / 0.918 / 1.000 |
-| v4 | 0.99 | 0.4 | 9157 | 247 / 119.11 | 70 | 0.709 / 0.926 / 1.000 |
-| v4 | 0.999 | 0.5 | 7619 | 357 / 182.75 | 51 | 0.665 / 0.939 / 1.000 |
-| midaff | 0.999 | 0.3 | 18326 | 305 / 123.32 | 24 | 0.496 / 0.650 / 0.838 |
-| midaff | 0.999 | 0.5 | 14730 | 285 / 160.85 | 39 | 0.614 / 0.772 / 0.837 |
-
-v4 at ws high 0.99, t 0.3 had the fewest merge signs of all 20 settings and continuity at or
-above its 0.999 / 0.5 setting for processes of radius 0.2 µm and up; it was chosen and is
-published at `gs://yale-dlgn/c20_x09_y10_z07/seg_v4_h0.99_t0.3`. midaff got no better from ws
-high 0.99 (its largest segment grew from 13.05 to 22.77 µm³). These rows come from the lab's
-run of the same decoder. This script reproduces them: on the quick-start box, `seg_h0.99_t0.3.h5`
-and `seg_h0.99_t0.5.h5` have the same partition and background, voxel for voxel, as that run's
-files, and `evaluate` gives the same numbers (10234 segments, 218 suspicious, 110.39 µm³ at t 0.3;
-7327, 318, 178.67 µm³ at t 0.5).
-
 ## Reproduce the 20k checkpoint evaluation on the dLGN tuning crops
 
 The eight shared tuning crops have ZYX shape `(128, 512, 512)` at 8×8×30 nm in XYZ.
@@ -180,3 +192,8 @@ done
 From the updated PyTC checkout, set `RUN` to that same output path and rerun the score command
 with `--decodes "$RUN/sweep"`. The sweep uses the XYZ destination-stored affinities emitted
 by `predict.sh`. Its `*_seg.h5` files are a separate ABISS decode.
+
+## References
+
+1. Morgan JL, Lichtman JW. *An Individual Interneuron Participates in Many Kinds of Inhibition and Innervates Much of the Mouse Visual Thalamus.* Neuron 106(3), 2020. [doi:10.1016/j.neuron.2020.02.001](https://doi.org/10.1016/j.neuron.2020.02.001) (EM volume)
+2. Lu R, Zlateski A, Seung HS. *Large-scale image segmentation based on distributed clustering algorithms.* 2021. [arXiv:2106.10795](https://arxiv.org/abs/2106.10795) (ABISS)

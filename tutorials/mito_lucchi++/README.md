@@ -1,5 +1,22 @@
 # Lucchi++ mitochondria segmentation
 
+## Results
+
+Foreground Jaccard (intersection over union) on the Lucchi++ test volume. Higher is better.
+
+| Method | Jaccard |
+|---|---:|
+| **This tutorial**, 3D MedNeXt-S, 8 views | **0.935** |
+| 3D Residual U-Net [1], best run (mean ± SD over runs) | 0.926 (0.919 ± 0.005) |
+| 2D U-Net + Z-filtering [2] | 0.900 |
+| 2D U-Net [2] | 0.888 |
+
+Our score is one released checkpoint, so compare it with the best run in [1]. Shifting the
+reference labels by one pixel gives only 0.898 (dilated) or 0.919 (eroded) [1], so small
+differences near the top may reflect label precision.
+
+## Overview
+
 [mito_lucchi++.yaml](mito_lucchi++.yaml) trains a 3D MedNeXt-S to predict
 mitochondria in 5 nm isotropic electron microscopy images. The test command
 reports Jaccard (intersection over union) for the foreground mask.
@@ -77,3 +94,10 @@ with `test_mito.h5`. Look for `test_jaccard` in the terminal and
 See the [Lucchi++ method notes](https://pytorchconnectomics.github.io/pytorch_connectomics/tutorials/mito/lucchi.html)
 for the dataset source, archive checksum, optimizer, GPU overrides and
 monitoring commands.
+
+## References
+
+1. Franco-Barranco D, Muñoz-Barrutia A, Arganda-Carreras I. *Stable Deep Neural Network Architectures for Mitochondria Segmentation on Electron Microscopy Volumes.* Neuroinformatics 20(2), 2021. [doi:10.1007/s12021-021-09556-1](https://doi.org/10.1007/s12021-021-09556-1)
+2. Casser V, Kang K, Pfister H, Haehn D. *Fast Mitochondria Detection for Connectomics.* MIDL 2020. [PMLR 121](https://proceedings.mlr.press/v121/casser20a.html) (Lucchi++ labels)
+3. Lucchi A, Smith K, Achanta R, Knott G, Fua P. *Supervoxel-Based Segmentation of Mitochondria in EM Image Stacks With Learned Shape Features.* IEEE TMI 31(2), 2012. [doi:10.1109/TMI.2011.2171705](https://doi.org/10.1109/TMI.2011.2171705) (original images)
+4. Roy S, et al. *MedNeXt: Transformer-driven Scaling of ConvNets for Medical Image Segmentation.* 2023. [arXiv:2303.09975](https://arxiv.org/abs/2303.09975)

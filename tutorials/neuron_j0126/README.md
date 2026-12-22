@@ -1,5 +1,32 @@
 # j0126: conservative segmentation, morphology-based reconnecting
 
+## Results
+
+Scores on the 50 test skeletons. The FFN row is our evaluation of the segmentation released
+with [1], using the same metric.
+
+The affinity source, conservative decoder, and optional correction steps are separated.
+The scratch rows use the supervised affinity; the synthetic row is a zero-shot NISB
+checkpoint on the same skeletons and metric. These numbers used an earlier exclusion mask
+(see [step 0](#step-0--data-and-exclusion-mask)) and have not been reproduced from scratch.
+
+| Affinity | Decoding | Error correction | NERL mt=0 ↑ | NERL mt=5 ↑ | VOI split ↓ | VOI merge ↓ | VOI ↓ |
+|---|---|---|---:|---:|---:|---:|---:|
+| **FFN** [1] | — | — | **0.526** | 0.538 | **1.729** | 0.127 | **1.856** |
+| scratch | ABISS, exclusion mask | — | 0.268 | 0.470 | 2.542 | 0.042 | 2.584 |
+| scratch | + nucleus instance certificate | — | 0.287 | 0.482 | 2.543 | 0.019 | 2.562 |
+| scratch | + nucleus instance certificate | morphology-guided branch linking | 0.301 | 0.539 | 2.355 | 0.019 | 2.374 |
+| scratch | + nucleus instance certificate | + 3×3×3 inter-object erosion | 0.441 | 0.528 | 2.312 | 0.128 | 2.440 |
+| synthetic | + nucleus instance certificate | — | 0.314 | 0.383 | 3.311 | 0.020 | 3.331 |
+
+`mt=5` is the five-node merge-tolerance NERL. The 3×3×3 erosion is a strict-mt=0 cleanup,
+not the best operating point for mt=5 NERL or VOI sum. On the synthetic affinity the
+nucleus certificate is **inert** — its scan finds 0 multi-nucleus watershed objects, so
+that row is also the exclusion-mask baseline; whether the certificate has anything to
+correct is a property of the watershed, not of the nucleus mask.
+
+## Overview
+
 Turns the j0126 EM volume into a neuron segmentation in four steps: train an affinity
 model, predict affinity, decode conservatively with ABISS, reconnect high-confidence
 branches. The decode deliberately under-merges — a split is cheap to repair, a merge
@@ -94,7 +121,7 @@ aligned EM. Because it comes from FFN's CNN it weakens a "we beat FFN" compariso
 The thresholds are FFN's published ones, per channel and not interchangeable: blood vessel
 ≥ 252, myelin ≥ 252, out-of-bounds ≥ 25. Verified against FFN's own `tissue_mask` layer —
 voxel-exact agreement on a 12.6 M-voxel sample — and it excludes 14.61% of the volume.
-**The numbers in the results table below predate that check**: they were measured with a
+**The numbers in the results table above predate that check**: they were measured with a
 uniform threshold of 128 on all three channels, which over-excludes (17.53% of the
 `tissue_classification` grid, 15.64% after the border ring), and that is also what the
 prebuilt mask published below contains. Rebuilding with the corrected recipe gives the mask
@@ -257,23 +284,9 @@ It shares the crop limitations above and installs build/runtime dependencies tog
 The nucleus asset and a full crop-to-score regression remain requirements before
 describing the bootstrap as a validated fresh-machine reproduction.
 
-## Results
+## References
 
-The affinity source, conservative decoder, and optional correction steps are separated.
-The scratch rows use the supervised affinity; the synthetic row is a zero-shot NISB
-checkpoint on the same skeletons and metric.
-
-| Affinity | Decoding | Error correction | NERL mt=0 ↑ | NERL mt=5 ↑ | VOI split ↓ | VOI merge ↓ | VOI ↓ |
-|---|---|---|---:|---:|---:|---:|---:|
-| **FFN reference** | — | — | **0.526** | 0.538 | **1.729** | 0.127 | **1.856** |
-| scratch | ABISS, exclusion mask | — | 0.268 | 0.470 | 2.542 | 0.042 | 2.584 |
-| scratch | + nucleus instance certificate | — | 0.287 | 0.482 | 2.543 | 0.019 | 2.562 |
-| scratch | + nucleus instance certificate | morphology-guided branch linking | 0.301 | 0.539 | 2.355 | 0.019 | 2.374 |
-| scratch | + nucleus instance certificate | + 3×3×3 inter-object erosion | 0.441 | 0.528 | 2.312 | 0.128 | 2.440 |
-| synthetic | + nucleus instance certificate | — | 0.314 | 0.383 | 3.311 | 0.020 | 3.331 |
-
-`mt=5` is the five-node merge-tolerance NERL. The 3×3×3 erosion is a strict-mt=0 cleanup,
-not the best operating point for mt=5 NERL or VOI sum. On the synthetic affinity the
-nucleus certificate is **inert** — its scan finds 0 multi-nucleus watershed objects, so
-that row is also the exclusion-mask baseline; whether the certificate has anything to
-correct is a property of the watershed, not of the nucleus mask.
+1. Januszewski M, et al. *High-precision automated reconstruction of neurons with flood-filling networks.* Nature Methods 15, 2018. [doi:10.1038/s41592-018-0049-4](https://doi.org/10.1038/s41592-018-0049-4)
+2. Sheridan A, et al. *Local shape descriptors for neuron segmentation.* Nature Methods 20, 2023. [doi:10.1038/s41592-022-01711-z](https://doi.org/10.1038/s41592-022-01711-z) (also evaluated on this volume; not scored here)
+3. Roy S, et al. *MedNeXt: Transformer-driven Scaling of ConvNets for Medical Image Segmentation.* 2023. [arXiv:2303.09975](https://arxiv.org/abs/2303.09975)
+4. Lu R, Zlateski A, Seung HS. *Large-scale image segmentation based on distributed clustering algorithms.* 2021. [arXiv:2106.10795](https://arxiv.org/abs/2106.10795) (ABISS)
