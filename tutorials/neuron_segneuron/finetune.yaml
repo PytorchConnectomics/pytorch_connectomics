@@ -1,0 +1,31 @@
+# Fine-tune the released model on your own labeled EM volumes. See README.md for the command.
+# Training stops at once if the checkpoint does not match the network.
+# The learning rate and step count are starting points, not tuned values.
+_base_: neuron_segneuron.yaml
+
+experiment_name: neuron_segneuron_finetune
+save_path: outputs/neuron_segneuron_finetune
+
+default:
+  model:
+    # Loads the weights into a fresh run: new optimizer, schedule and EMA.
+    external_weights_path: outputs/pretrained/neuron_segneuron.ckpt
+    external_weights_key_prefix: model.
+
+train:
+  data:  # paired <name>_img.h5 (uint8 ZYX) and <name>_seg.h5 (0 = background, -1 = ignore)
+    train:
+      path: /path/to/train
+    val:
+      path: /path/to/val
+  optimization:
+    max_steps: 20000
+    scheduler:
+      params:
+        t_max: 20000  # keep equal to max_steps
+    optimizer:
+      lr: 0.0002  # training from scratch used 0.001
+    val_check_interval: 1000
+  monitor:
+    checkpoint:
+      save_every_n_steps: 5000

@@ -132,6 +132,22 @@ To [use a coding agent](../README.md#print-a-command-or-an-agent-prompt), print 
 - If neurons merge on your volume, raise the `threshold` of `agglomerate_guarded`
   in the YAML (0.4). Lower it if they split.
 
+## Fine-tune on your own volumes
+
+[finetune.yaml](finetune.yaml) starts from the released weights. Download them with option A,
+then put pairs of `<name>_img.h5` (uint8 EM, ZYX, dark membranes) and `<name>_seg.h5` (one ID
+per neuron, 0 for background, -1 to ignore) in a training and a validation folder.
+
+```bash
+python scripts/main.py --config tutorials/neuron_segneuron/finetune.yaml --mode train \
+  train.data.train.path=/path/to/train train.data.val.path=/path/to/val
+```
+
+Training stops at once if the weights do not match the network. The learning rate and the
+20,000 steps are starting points, not tuned values. To segment with the result, pass
+`outputs/neuron_segneuron_finetune/<timestamp>/checkpoints/last.ckpt` as `--checkpoint` in
+[Predict and segment](#predict-and-segment).
+
 ## ONNX network
 
 `neuron_segneuron.onnx` in the same Hugging Face folder holds the network only. It takes
