@@ -6,6 +6,7 @@ from . import (  # noqa: F401
     dual_view_mednext,
     mednext_models,
     nnunet_models,
+    retino2d_mednext,
 )
 from .base import ConnectomicsModel
 

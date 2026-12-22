@@ -25,7 +25,7 @@ def test_published_guides_match_the_recipes():
 def test_tutorial_paths_and_commands(dataset):
     recipe = tutorial.TUTORIALS[dataset]
     config = yaml.safe_load((tutorial.ROOT / recipe.config).read_text())
-    assert dataset in DATASETS
+    assert dataset in DATASETS or recipe.data
     assert config.get("save_path", f"outputs/{Path(recipe.config).stem}") in command(
         dataset, "train", "--prompt"
     )
@@ -50,6 +50,13 @@ def test_snemi_keeps_test_labels_out_of_prediction():
     assert "--out outputs/snemi-xy/metrics.json" in score
     assert score in command("snemi", "score", "--prompt")
     assert "--mode test" in command("lucchi++", "test")
+
+
+def test_emneuron_keeps_labels_out_of_prediction():
+    prediction = command("emneuron", "test")
+    assert "segment_emneuron.py" in prediction
+    assert "label" not in prediction and "_seg.h5" not in prediction
+    assert "--seg outputs/emneuron/${v}_seg.h5" in command("emneuron", "score")
 
 
 def test_sync_preserves_surrounding_text_and_catches_drift(tmp_path, monkeypatch):

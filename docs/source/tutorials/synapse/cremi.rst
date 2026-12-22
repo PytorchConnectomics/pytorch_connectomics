@@ -6,7 +6,7 @@ CREMI (Synaptic Cleft Detection)
 This tutorial reproduces synaptic cleft detection on the
 `CREMI Challenge <https://cremi.org>`_ dataset using
 ``tutorials/syn_cremi.yaml``. The task is binary semantic segmentation
-of cleft pixels with an anisotropic RSUNet, evaluated with the CREMI
+of cleft pixels with MedNeXt-S, evaluated with the CREMI
 distance metric and Jaccard.
 
 Goal
@@ -15,12 +15,9 @@ Goal
 The pipeline pins the following setup (encoded in
 ``tutorials/syn_cremi.yaml``):
 
-- **Input** ``[18, 256, 256]`` patches at native CREMI resolution
+- **Input** ``[16, 256, 256]`` patches at native CREMI resolution
   ``40 × 4 × 4`` nm.
-- **Model** RSUNet with anisotropic down-sampling
-  (``down_factors: [[1,2,2]] * 4``, ``depth_2d=1``,
-  ``kernel_2d=[1,3,3]``), filters ``[32, 64, 96, 128, 160]``, batch
-  norm, ELU activation. Single-channel cleft output.
+- **Model** MedNeXt-S with a single cleft output channel.
 - **Loss** ``WeightedBCEWithLogitsLoss`` (weight 1.0) plus
   ``DiceLoss`` (weight 1.0, sigmoid input).
 - **Augmentation** flip + rotate + elastic + intensity (Gaussian
@@ -34,7 +31,7 @@ The pipeline pins the following setup (encoded in
   cosine to ``min_lr=1e-5`` over ``max_steps=150_000``,
   ``precision=bf16-mixed``, EMA enabled with ``decay=0.999`` and
   ``warmup_steps=500`` (``validate_with_ema=true``).
-- **Inference** sliding window 18 × 256 × 256, 50 % overlap, bump
+- **Inference** sliding window 16 × 256 × 256, 50 % overlap, bump
   blending, reflect padding; sigmoid activation on the cleft
   channel; TTA enabled with ``flip_axes: all``, ``ensemble_mode: mean``.
 - **Metrics** ``cremi_distance`` and ``jaccard``.
@@ -97,13 +94,13 @@ Training schedule:
   saved every 10 epochs.
 
 Outputs land in
-``outputs/rsunet_cremi_synapse_cleft/<timestamp>/``.
+``outputs/mednext_s_cremi_synapse_cleft/<timestamp>/``.
 
 Monitor with TensorBoard:
 
 .. code-block:: bash
 
-    just tensorboard rsunet_cremi_synapse_cleft
+    just tensorboard mednext_s_cremi_synapse_cleft
 
 3 - Inference, decoding, evaluation
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -114,16 +111,16 @@ Run the combined ``test`` mode:
 
     python scripts/main.py --config tutorials/syn_cremi.yaml \
         --mode test \
-        --checkpoint outputs/rsunet_cremi_synapse_cleft/<timestamp>/checkpoints/last.ckpt
+        --checkpoint outputs/mednext_s_cremi_synapse_cleft/<timestamp>/checkpoints/last.ckpt
 
 What happens, in order:
 
-1. **Inference**. Sliding window 18 × 256 × 256, 50 % overlap, bump
+1. **Inference**. Sliding window 16 × 256 × 256, 50 % overlap, bump
    blending, reflect padding. TTA on (``flip_axes: all``,
    ``ensemble_mode: mean``) — predictions averaged across all flip
    variants. Sigmoid on the cleft channel. The raw probability map
    is saved as ``test_im_prediction.h5`` under
-   ``outputs/rsunet_cremi_synapse_cleft/<timestamp>/results/``,
+   ``outputs/mednext_s_cremi_synapse_cleft/<timestamp>/results/``,
    ``save_dtype: float32``.
 2. **Decoding**. The cleft mask is the binarized probability; no
    instance-level decoder is run for this task.
@@ -144,9 +141,4 @@ uploading.
 - **Training loss** is the BCE + Dice sum; both terms drop together
   as the cleft mask becomes well-calibrated. EMA validation generally
   produces a slightly better Jaccard than non-EMA late in training.
-- **Inference** on a 1250 × 1250 × 125 CREMI volume with TTA takes
-  several minutes on a single A100/H100; without TTA it is roughly
-  8× faster.
-- **CREMI distance** is the headline metric for the challenge; under
-  the canonical pin set it lands in the same ballpark as published
-  RSUNet baselines after the full 150 k-step schedule completes.
+- Report the CREMI distance on a held-out volume for the trained checkpoint.

@@ -4,11 +4,13 @@ Run a tutorial
 ==============
 
 Choose a dataset and follow its guide from the root of a PyTC checkout.
-Both guides show how to test a released checkpoint or train your own.
+The guides show how to test a released checkpoint or train your own.
 
 - :doc:`SNEMI3D <neuron/snemi3d>` segments neurons. Build ABISS, predict
   the segmentation, then use ``pytc-bench compare`` for a retrospective
   comparison with an explicit reference on the challenge crop.
+- :doc:`EMNeuron <neuron/emneuron>` segments neurons in EM volumes from new
+  sources with a general-purpose model.
 - :doc:`Lucchi++ <mito/lucchi>` segments mitochondria. Its test command
   predicts a foreground mask and reports Jaccard in the same run.
 
@@ -40,5 +42,5 @@ checkpoint path if you want to use your own model. For SNEMI3D, request
 ``score`` separately after the segmentation is fixed.
 
 The `tutorial catalog <https://github.com/PytorchConnectomics/pytorch_connectomics/blob/master/tutorials/README.md>`_
-lists all datasets. The command printer currently supports ``snemi`` and
-``lucchi++``.
+lists all datasets. The command printer currently supports ``snemi``,
+``emneuron`` and ``lucchi++``.

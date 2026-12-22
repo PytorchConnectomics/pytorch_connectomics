@@ -5,13 +5,16 @@
     <a href="https://www.python.org/"><img src="https://img.shields.io/badge/Python-3.11–3.12-ff69b4.svg" /></a>
     <a href="https://pytorch.org/"><img src="https://img.shields.io/badge/PyTorch-2.2+-2BAF2B.svg" /></a>
     <a href="https://lightning.ai/"><img src="https://img.shields.io/badge/Lightning-2.2+-792EE5.svg" /></a>
-    <a href="https://monai.io/"><img src="https://img.shields.io/badge/MONAI-1.3+-00A3E0.svg" /></a>
     <a href="https://github.com/PytorchConnectomics/pytorch_connectomics/blob/master/LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg" /></a>
     <a href="https://join.slack.com/t/pytorchconnectomics/shared_invite/zt-obufj5d1-v5_NndNS5yog8vhxy4L12w"><img src="https://img.shields.io/badge/Slack-Join-CC8899.svg" /></a>
     <a href="https://arxiv.org/abs/2112.05754"><img src="https://img.shields.io/badge/arXiv-2112.05754-FF7F50.svg" /></a>
 </p>
 
 **Modern deep learning for 2D / 3D connectomics.** Train, run inference, decode, and evaluate segmentation pipelines on large EM volumes — from a single GPU to multi-node clusters.
+
+For deployment, see the [training, ONNX inference and CPU ABISS workers](deploy/README.md).
+MedNeXt-S is built in and uses only PyTorch. The demo uses a compact MedNeXt and native PyTorch augmentation.
+For ZYX labels, `pipeline_profile: abiss` produces three destination-stored affinity channels in X−1, Y−1, Z−1 order. See the [standalone recipe](deploy/train/affinity.yaml).
 
 ---
 
@@ -43,8 +46,8 @@ checkpoints live in **[`docs/benchmarks/`](docs/benchmarks/)**.
 | MitoEM-R  | Mito — instance         | MedNeXt-L + waterz | AP ↑            | —     |
 | SNEMI3D   | Neurons — instance      | [MedNeXt-S XY + ABISS + R6](docs/source/tutorials/neuron/snemi3d.rst) | adapted Rand error ↓ | [0.027302 (retrospective test crop)](https://github.com/PytorchConnectomics/pytc-bench/blob/2a1285cac5748e5852f8967422a1848605eda1ad/README.md#recorded-snemi3d-result-2026-12-19) |
 | BANIS     | Neurons — instance      | MedNeXt-L + cc3d   | NERL ↑          | [0.601](https://huggingface.co/pytc/tutorial/tree/main/neuron_nisb) |
-| EMNeuron (SegNeuron) | Neurons — instance | MedNeXt-L + agglo | VI ↓          | [**0.821**](https://huggingface.co/pytc/tutorial/tree/main/neuron_segneuron) |
-| CREMI     | Synapse — semantic      | MONAI U-Net        | F1 ↑            | —     |
+| EMNeuron (SegNeuron) | Neurons — instance | [Retino2D-MedNeXt-L + ABISS + agglomeration](tutorials/neuron_segneuron/README.md) | adapted Rand error ↓ | [0.0949 (retrospective), 0.1001 (fixed decoder)](tutorials/neuron_segneuron/README.md#results) |
+| CREMI     | Synapse — semantic      | MedNeXt-S          | F1 ↑            | —     |
 
 <!-- Maintainer TODO: replace "—" with current scores from the latest released
 checkpoints, prune rows you don't have data for, and link the docs/benchmarks/
@@ -106,6 +109,7 @@ pytc-download --list              # available tutorial datasets
 **1. Train + evaluate on a built-in benchmark** — sample data is tiny:
 
 ```bash
+pip install -e '.[analysis]'                 # optional evaluation tools
 just download lucchi++                             # ~211 MiB
 just train     mito_lucchi++/mito_lucchi++        # train from scratch
 just test      mito_lucchi++/mito_lucchi++ <ckpt> # infer + decode + evaluate
@@ -196,8 +200,8 @@ python scripts/main.py --config <cfg> data.dataloader.batch_size=4 optimization.
 
 PyTC stands on the work of many open-source projects. Organized by what they enable here:
 
-- **High-performance pipeline** — [PyTorch Lightning](https://lightning.ai/), [MONAI](https://monai.io/), [Zarr](https://zarr.dev/), [HDF5](https://www.h5py.org/)
-- **State-of-the-art models** — [Swin UNETR](https://docs.monai.io/en/stable/networks.html#swinunetr), [MedNeXt](https://github.com/PytorchConnectomics/MedNeXt), [nnU-Net](https://github.com/MIC-DKFZ/nnUNet), [Cellpose](https://github.com/MouseLand/cellpose), [BANIS](https://github.com/StructuralNeurobiologyLab/banis)
+- **High-performance pipeline** — [PyTorch Lightning](https://lightning.ai/), [Zarr](https://zarr.dev/), [HDF5](https://www.h5py.org/)
+- **State-of-the-art models** — [MedNeXt](https://github.com/PytorchConnectomics/MedNeXt), [nnU-Net](https://github.com/MIC-DKFZ/nnUNet), [Cellpose](https://github.com/MouseLand/cellpose), [BANIS](https://github.com/StructuralNeurobiologyLab/banis)
 - **Effective decoding** — [cc3d](https://github.com/seung-lab/connected-components-3d), [waterz](https://github.com/funkey/waterz), [abiss](https://github.com/PytorchConnectomics/abiss) (fork of [seung-lab/abiss](https://github.com/seung-lab/abiss))
 - **Reproducible experiments** — [Hydra](https://hydra.cc/), [Optuna](https://optuna.org/)
 - **Agent-driven development** — [Claude Code](https://claude.com/claude-code), [Codex](https://github.com/openai/codex), orchestrated via [ccc-agent-flow](https://github.com/donglaiw/ccc-agent-flow)

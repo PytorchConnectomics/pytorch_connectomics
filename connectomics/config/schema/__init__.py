@@ -58,6 +58,7 @@ from .model import LossConfig, ModelArchConfig, ModelConfig, ModelHeadConfig
 from .model_dual_view_mednext import DualViewMedNeXtConfig
 from .model_mednext import MedNeXtConfig
 from .model_nnunet import NNUNetConfig
+from .model_retino2d_mednext import Retino2DMedNeXtConfig
 from .monitor import (
     CheckpointConfig,
     EarlyStoppingConfig,
@@ -93,6 +94,7 @@ __all__ = [
     "ModelHeadConfig",
     "DualViewMedNeXtConfig",
     "MedNeXtConfig",
+    "Retino2DMedNeXtConfig",
     "NNUNetConfig",
     "LossConfig",
     # Data configuration

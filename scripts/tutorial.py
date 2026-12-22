@@ -13,7 +13,8 @@ from textwrap import indent
 from urllib.parse import quote
 
 ROOT = Path(__file__).resolve().parents[1]
-MODELS = "https://huggingface.co/pytc/tutorial/resolve/d30a3e9b212a59fc219bf2a72e727f0c48365a7c"
+HUB = "https://huggingface.co/pytc/tutorial/resolve"
+MODELS = f"{HUB}/d30a3e9b212a59fc219bf2a72e727f0c48365a7c"
 
 
 @dataclass(frozen=True)
@@ -35,18 +36,63 @@ def standard_test(config: str, weights: str) -> list[Step]:
     ]
 
 
-def snemi_test(config: str, weights: str) -> list[Step]:
-    return [
-        Step(
-            "decoder",
-            "Build ABISS once",
-            "Install CMake, a C++20 compiler, OpenMP, TBB and the Boost iostreams and system libraries first.",
-            """git clone https://github.com/PytorchConnectomics/abiss.git
+ABISS = Step(
+    "decoder",
+    "Build ABISS once",
+    "Install CMake, a C++20 compiler, OpenMP, TBB and the Boost iostreams and system libraries first.",
+    """git clone https://github.com/PytorchConnectomics/abiss.git
 git -C abiss checkout 4f484fce8698735b5b7ffb0c64cc7b65baa8f3c4
 cmake -S abiss -B abiss/build -DCMAKE_BUILD_TYPE=Release \\
   -DEXTRACT_SIZE=ON -DCMAKE_DISABLE_FIND_PACKAGE_absl=TRUE
 cmake --build abiss/build --target ws acme agg -j 3""",
+)
+
+
+EMNEURON_DATA = Step(
+    "data",
+    "Get the EMNeuron data",
+    "The download has two RAR archives, about 11 GB extracted, so install `unrar` first. The converter "
+    "writes `train/`, `tune/` and `val/` under `datasets/EMNeuron/`. Skip this step to segment your own volume.",
+    """hf download yanchaoz/EMNeuron --repo-type dataset \\
+  --revision 62df92b933550cc2a5d3849fe8543191c356f2d4 --local-dir datasets/EMNeuron_raw
+(cd datasets/EMNeuron_raw && unrar x labeled.rar && unrar x valid.rar)
+python scripts/prepare_emneuron.py --src datasets/EMNeuron_raw --out datasets/EMNeuron""",
+)
+
+
+def emneuron_test(config: str, weights: str) -> list[Step]:
+    return [
+        ABISS,
+        Step(
+            "test",
+            "Predict and segment",
+            "Use a fresh output directory. Pass one or more uint8 ZYX volumes with dark membranes, at about "
+            "6–9 nm in x and y and 8–50 nm in z. The runner averages 16 views, then runs ABISS and "
+            "PyTC agglomeration. It reads only the images.",
+            f"""python scripts/segment_emneuron.py \\
+  datasets/EMNeuron/val/{{Harris,Ionsem,MicronsB}}_img.h5 \\
+  --config {config} \\
+  --checkpoint {weights} \\
+  --abiss-home abiss --output-dir outputs/emneuron""",
         ),
+        Step(
+            "score",
+            "Score the fixed segmentation",
+            "The scorer reports adapted Rand error and variation of information as SegNeuron computes them "
+            "(`vi_old` uses the paper's normalization).",
+            """for v in Harris Ionsem MicronsB; do
+  python scripts/evaluate_emneuron.py --volume $v \\
+    --seg outputs/emneuron/${v}_seg.h5 \\
+    --gt datasets/EMNeuron_raw/valid/OutofDistribution/$v/label.tif \\
+    --out outputs/emneuron/scores.tsv
+done""",
+        ),
+    ]
+
+
+def snemi_test(config: str, weights: str) -> list[Step]:
+    return [
+        ABISS,
         Step(
             "test",
             "Predict and segment",
@@ -79,6 +125,9 @@ class Tutorial:
     checkpoint: str
     sha256: str
     testing: Callable[[str, str], list[Step]] = standard_test
+    data: Step | None = None
+    models: str = MODELS
+    trained: str = "last.ckpt"
 
     @property
     def readme(self) -> Path:
@@ -86,7 +135,7 @@ class Tutorial:
 
     def steps(self, dataset: str) -> list[Step]:
         stem = Path(self.config).stem
-        url = f"{MODELS}/{quote(self.readme.parent.name)}/{quote(self.checkpoint)}"
+        url = f"{self.models}/{quote(self.readme.parent.name)}/{quote(self.checkpoint)}"
         weights = f"outputs/pretrained/{stem}.ckpt"
         return [
             Step(
@@ -99,7 +148,8 @@ conda activate pytc-gpu
 python -m pip install --upgrade "pytc-bench @ git+https://github.com/PytorchConnectomics/pytc-bench@6785119ec38d8ee652c443af9da96ea822eff1aa"
 python scripts/check_install.py --gpu""",
             ),
-            Step(
+            self.data
+            or Step(
                 "data",
                 f"Get the {self.label} data",
                 "The downloader extracts the public archive under `datasets/`.",
@@ -116,7 +166,7 @@ python scripts/check_install.py --gpu""",
             Step(
                 "train",
                 f"Option B — train on {self.label} from scratch",
-                f"Training saves `outputs/{stem}/<timestamp>/checkpoints/last.ckpt`. "
+                f"Training saves `outputs/{stem}/<timestamp>/checkpoints/{self.trained}`. "
                 "To test your model, use that file as `--checkpoint` in the test command.",
                 f"python scripts/main.py --config {self.config} --mode train",
             ),
@@ -132,6 +182,17 @@ TUTORIALS = {
         "neuron_snemi.ckpt",
         "d39b20cb7867d6bd3c3c00d757bd063c784bfb618ba47036d13cec36dc49d903",
         snemi_test,
+    ),
+    "emneuron": Tutorial(
+        "EMNeuron",
+        "tutorials/neuron_segneuron/neuron_segneuron.yaml",
+        "docs/source/tutorials/neuron/emneuron.rst",
+        "neuron_segneuron.ckpt",
+        "fedaf36f77921eabc266c039bbf26f00ffde8fde42e4efe7bc1e495701c9ffda",
+        emneuron_test,
+        EMNEURON_DATA,
+        f"{HUB}/0379195c0584c49f0183371cb55167acb6c4cad0",
+        "step=00200000.ckpt",
     ),
     "lucchi++": Tutorial(
         "Lucchi++",

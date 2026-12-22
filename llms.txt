@@ -1,20 +1,18 @@
 # PyTorch Connectomics (PyTC)
 
 > Deep learning for 2D/3D electron-microscopy (EM) connectomics: train, predict, decode and
-> evaluate segmentation of neurons, mitochondria, synapses and nuclei. PyTorch Lightning +
-> MONAI and YAML configs. Run `pytc --config <yaml> --mode train|test` after installation.
+> evaluate segmentation of neurons, mitochondria, synapses and nuclei. PyTorch Lightning
+> and YAML configs. Run `pytc --config <yaml> --mode train|test` after installation.
 > Try `pytc --demo` or `pytc-demo` for a CPU smoke test. Use `pytc-download --list` to browse datasets.
 
 ## Segment neurons in a new EM volume (pretrained, no training)
 
-- Model: `neuron_segneuron/banis_emneuron_200k.ckpt` in https://huggingface.co/pytc/tutorial
-  (BANIS+: MedNeXt-L affinities + ABISS watershed; trained on EMNeuron, 10 labeled EM sources,
-  6-9 nm xy, 8-50 nm z).
-- Zero-shot: `ABISS_HOME=/path/to/abiss tutorials/neuron_segneuron/predict.sh INPUT_DIR OUTPUT_DIR`
-  (INPUT_DIR holds `<name>_img.h5`, one 3D uint8 ZYX dataset each; writes `<name>_seg.h5`).
-  The checkpoint downloads on first use. `TTA=1` for 16-view test-time augmentation.
-- Fine-tune: `tutorials/neuron_segneuron/finetune.sh TRAIN_DIR VAL_DIR RUN_DIR`
-  (`<name>_img.h5` + `<name>_seg.h5` instance labels), then `predict.sh CKPT INPUT_DIR OUTPUT_DIR`.
+- Model: `neuron_segneuron/neuron_segneuron.ckpt` in https://huggingface.co/pytc/tutorial
+  (Retino2D-MedNeXt-L affinities, ABISS, PyTC agglomeration; trained on EMNeuron, 10 labeled
+  EM sources, 6-9 nm xy, 8-50 nm z).
+- Segment uint8 ZYX volumes: `python scripts/segment_emneuron.py VOLUME.h5 --checkpoint CKPT
+  --abiss-home /path/to/abiss --output-dir OUT` (writes `<name>_aff.h5` and `<name>_seg.h5`).
+- Print each step: `python scripts/tutorial.py emneuron`.
 - ABISS (affinity watershed): https://github.com/PytorchConnectomics/ABISS, needs `build/ws`.
 - Details and results: tutorials/neuron_segneuron/README.md
 

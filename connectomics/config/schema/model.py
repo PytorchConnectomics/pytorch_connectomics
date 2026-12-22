@@ -6,6 +6,7 @@ from typing import Any, Dict, List, Optional
 from .model_dual_view_mednext import DualViewMedNeXtConfig
 from .model_mednext import MedNeXtConfig
 from .model_nnunet import NNUNetConfig
+from .model_retino2d_mednext import Retino2DMedNeXtConfig
 
 
 @dataclass
@@ -113,6 +114,7 @@ class ModelConfig:
     # Architecture-specific nested blocks
     mednext: MedNeXtConfig = field(default_factory=MedNeXtConfig)
     dual_view: DualViewMedNeXtConfig = field(default_factory=DualViewMedNeXtConfig)
+    retino2d_mednext: Retino2DMedNeXtConfig = field(default_factory=Retino2DMedNeXtConfig)
     nnunet: NNUNetConfig = field(default_factory=NNUNetConfig)
 
     # Structured loss configuration (preferred for new configs)
