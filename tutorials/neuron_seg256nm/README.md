@@ -50,8 +50,8 @@ Images are uint8, labels uint32 relabelled per cube with 0 as background. Point 
 
 ## Recipe
 
-`banis+.yaml` inherits `../neuron_segneuron/banis+.yaml`, so the affinities are in ABISS's layout
-(channels x, y, z; edge (i-1, i) stored at voxel i) and go to `decode_abiss` unchanged. The
+`banis+.yaml` inherits the shared `../banis+.yaml` and stores affinities in ABISS's layout
+(channels x, y, z; edge (i-1, i) stored at voxel i), so they go to `decode_abiss` unchanged. The
 changes are in its header: MedNeXt-S, the 128 cube with 10-voxel long-range offsets on every axis
 (near-isotropic voxels), label erosion 1, and `aug_light` in place of section-defect
 augmentation sized for 4-8 nm pixels.

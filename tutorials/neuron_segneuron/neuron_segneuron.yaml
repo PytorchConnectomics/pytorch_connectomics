@@ -1,55 +1,109 @@
 # EMNeuron neurons: Retino2D-MedNeXt-L, trained for 200,000 steps on ten EM sources.
-# EMA checkpoint: https://huggingface.co/pytc/tutorial/tree/main/neuron_segneuron
+# EMA checkpoint and ONNX network: https://huggingface.co/pytc/tutorial/tree/main/neuron_segneuron
 # scripts/segment_emneuron.py runs this file end to end on any EM volume.
-#
-# banis+.yaml supplies the data, 6 affinity targets, augmentation and schedule.
-_base_: banis+.yaml
-
 experiment_name: neuron_segneuron
 description: Retino2D-MedNeXt-L affinities, ABISS and PyTC agglomeration on EMNeuron.
 save_path: outputs/neuron_segneuron
+_base_:
+  - ../../connectomics/config/all_profiles.yaml
 
 default:
+  system:
+    num_gpus: -1
+    num_workers: 8
   model:
     arch:
       type: retino2d_mednext
+    in_channels: 1
+    out_channels: 6
+    # The sources have 8-50 nm sections and 6-9 nm pixels, and some hold only 31 sections.
+    input_size: [32, 128, 128]
+    output_size: [32, 128, 128]
+    compile: true
+    mednext_depthwise_impl: shift_sum
+    mednext_freeze_dummy_tensor: true
     mednext:
       size: L
       kernel_size: 3
+      dim: 3d
       checkpoint_style: outside_block
     retino2d_mednext:
       ldn_kernels: [5, 13]  # voxels in x and y
       init_tau: 0.75
       min_tau: 0.1
       norm_eps: 1.0e-5
+    loss:
+      deep_supervision: false
+      losses:
+        - function: PerChannelBCEWithLogitsLoss
+          weight: 1.0
+          kwargs:
+            auto_pos_weight: true
+            max_pos_weight: 10.0
   data:
+    image_transform:
+      normalize: divide-255
+    label_transform:
+      erosion: 2
+      relabel_connected_components: false
+      relabel_connectivity: 6
+      targets:
+        - name: affinity
+          kwargs:
+            # Offsets in Z-Y-X order: X, Y and Z neighbors, then 10 pixels and 4 sections.
+            offsets: ["0-0-1", "0-1-0", "1-0-0", "0-0-10", "0-10-0", "4-0-0"]
+            affinity_mode: deepem  # each edge is stored at its second voxel, as ABISS reads it
     dataloader:
+      profile: cached
+      patch_size: [32, 128, 128]
+      target_context: [4, 10, 10, 0, 0, 0]  # room for the longest offsets
       batch_size: 8  # per GPU
-
-train:
-  data:
-    train:
-      path: datasets/EMNeuron/train
-    val:
-      path: datasets/EMNeuron/tune
-
-test:
-  data:
-    test:
-      path: datasets/EMNeuron/val
-    data_transform:
-      pad_mode: reflect
+      use_lazy_zarr: false
+      use_cache: false
+      use_preloaded_cache_train: true
+      use_preloaded_cache_val: true
+      val_random_sampling: true
+    augmentation:
+      profile: aug_em_neuron_fast
+      motion_blur:
+        enabled: true
+        prob: 1.0
+        sections: [0, 5]
+        kernel_size: 11
+        sigma_range: [1.0, 3.0]
+        full_section_prob: 0.5
+        partial_ratio_range: [0.25, 0.75]
+      affine:  # scale x and y only
+        enabled: true
+        prob: 0.5
+        rotate_range: [0.0, 0.0, 0.0]
+        scale_range: [0.0, 0.2, 0.2]
+        shear_range: [0.0, 0.0, 0.0]
   inference:
+    checkpoint_weights: ema
+    model:
+      select_channel: [0, 1, 2]  # X, Y, Z neighbors
+      output_dtype: float16
+      channel_activations:
+        - {channels: ":", activation: scale_sigmoid}
+    execution:
+      strategy: whole_volume
     window:
-      padding_mode: reflect
+      window_size: [32, 128, 128]  # normalization depends on it, so keep the training size
+      sw_batch_size: 16
+      overlap: 0.5
+      blending: distance_transform
+      snap_to_edge: true
+      distributed_sharding: false
+      keep_input_on_cpu: true
+      sw_device: cuda
+      output_device: cpu
     test_time_augmentation:
-      enabled: true
-      patch_first_local: false
-      flip_axes: all
-      rotation90_axes: [[1, 2]]
-      rotate90_k: [0, 1]
-      ensemble_mode: mean
+      enabled: false
+    save_results: true
+    save_backend: h5
   decoding:
+    enabled: true
     # Sizes are in voxels. Affinities are X, Y, Z, stored at the second voxel of each edge.
     steps:
     - template: decoding_abiss  # watershed and single linkage
@@ -76,3 +130,90 @@ test:
         large_size: 10000   # two segments this large join only as each other's best match
         rival_size: 1000
         margin: 0.06
+  evaluation:
+    enabled: false  # use scripts/evaluate_emneuron.py
+    metrics: [nerl]
+
+train:
+  data:
+    train:
+      path: datasets/EMNeuron/train
+      image: "*_img.h5"
+      label: "*_seg.h5"
+    val:
+      path: datasets/EMNeuron/tune
+      image: "*_img.h5"
+      label: "*_seg.h5"
+  optimization:
+    max_epochs: 1000
+    max_steps: 200000
+    n_steps_per_epoch: 5000
+    val_check_interval: 10000
+    val_check_interval_unit: step
+    val_steps_per_epoch: 50
+    num_sanity_val_steps: 0
+    log_every_n_steps: 100
+    precision: bf16-mixed
+    benchmark: true
+    gradient_clip_val: 1.0
+    accumulate_grad_batches: 1
+    ddp_find_unused_parameters: false
+    optimizer:
+      name: AdamW
+      lr: 0.001
+      weight_decay: 0.01
+      betas: [0.9, 0.999]
+      eps: 1.0e-8
+      fused: true
+      merge_param_groups: true
+    scheduler:
+      name: CosineAnnealingLR
+      interval: step
+      frequency: 1
+      min_lr: 0.0
+      params:
+        t_max: 200000
+    ema:
+      enabled: true
+      decay: 0.999
+      warmup_steps: 500
+      validate_with_ema: true
+  monitor:
+    logging:
+      images:
+        max_images: 8
+        num_slices: 2
+        log_every_n_epochs: 1
+        channel_mode: all
+    checkpoint:
+      monitor: val_loss_total
+      mode: min
+      save_top_k: 1
+      save_every_n_steps: 25000
+      save_on_train_epoch_end: false
+      save_last: true
+      checkpoint_filename: "{epoch:03d}-{val_loss_total:.4f}"
+
+test:
+  system:
+    num_gpus: 1
+  data:
+    test:
+      path: datasets/EMNeuron/val
+      image: "*_img.h5"
+      label: "*_seg.h5"
+    data_transform:
+      pad_size: [1, 1, 1]  # the first voxel of each axis has no edge inside the volume
+      pad_mode: reflect
+  inference:
+    model:
+      crop_pad: [0, 1, 0, 1, 0, 1]
+    window:
+      padding_mode: reflect
+    test_time_augmentation:
+      enabled: true
+      patch_first_local: false
+      flip_axes: all
+      rotation90_axes: [[1, 2]]
+      rotate90_k: [0, 1]
+      ensemble_mode: mean

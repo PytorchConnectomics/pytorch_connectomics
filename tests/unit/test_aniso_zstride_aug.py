@@ -178,8 +178,8 @@ def _write_zarr(root, name, arr):
     import zarr
 
     g = zarr.open_group(str(root / f"{name}.zarr"), mode="w", zarr_format=2)
-    g.create_dataset("img", shape=arr.shape, dtype=arr.dtype, chunks=(8, 8, 8))[:] = arr
-    g.create_dataset("seg", shape=arr.shape, dtype="uint64", chunks=(8, 8, 8))[:] = (
+    g.create_array("img", shape=arr.shape, dtype=arr.dtype, chunks=(8, 8, 8))[:] = arr
+    g.create_array("seg", shape=arr.shape, dtype="uint64", chunks=(8, 8, 8))[:] = (
         arr.astype(np.uint64) + 1
     )
     return str(root / f"{name}.zarr" / "img"), str(root / f"{name}.zarr" / "seg")

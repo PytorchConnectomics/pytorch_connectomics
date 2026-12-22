@@ -1,5 +1,5 @@
 # Low-res MICrONS (256 x 256 x 320 nm, xyz): data paths only. Not runnable on its own:
-#   _base_: [../neuron_segneuron/banis+.yaml, dataset.yaml]
+#   _base_: [../banis+.yaml, dataset.yaml]
 #
 # Layout written by the workbench job `valid_region.py export` (research workbench
 # `projects/seg120nm-2611/scripts/`), which aligns each downsampled image with the public

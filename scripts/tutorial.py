@@ -191,7 +191,7 @@ TUTORIALS = {
         "fedaf36f77921eabc266c039bbf26f00ffde8fde42e4efe7bc1e495701c9ffda",
         emneuron_test,
         EMNEURON_DATA,
-        f"{HUB}/0379195c0584c49f0183371cb55167acb6c4cad0",
+        f"{HUB}/fdd1539749ab4f68da2e78382d5c5ad4971b2638",
         "step=00200000.ckpt",
     ),
     "lucchi++": Tutorial(

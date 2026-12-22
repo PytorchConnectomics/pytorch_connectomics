@@ -56,7 +56,7 @@ For testing without training, download the checkpoint and confirm the checksum p
 .. code-block:: bash
 
    mkdir -p outputs/pretrained
-   curl -fL 'https://huggingface.co/pytc/tutorial/resolve/0379195c0584c49f0183371cb55167acb6c4cad0/neuron_segneuron/neuron_segneuron.ckpt' \
+   curl -fL 'https://huggingface.co/pytc/tutorial/resolve/fdd1539749ab4f68da2e78382d5c5ad4971b2638/neuron_segneuron/neuron_segneuron.ckpt' \
      -o outputs/pretrained/neuron_segneuron.ckpt
    echo 'fedaf36f77921eabc266c039bbf26f00ffde8fde42e4efe7bc1e495701c9ffda  outputs/pretrained/neuron_segneuron.ckpt' | sha256sum -c -
 
