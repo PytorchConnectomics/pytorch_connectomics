@@ -25,3 +25,7 @@ The `shape_smooth` step applies label opening and connected-component relabeling
 `open_plane: 2d` operates independently in each z slice; `3d` includes neighbors
 along z. `split` enables the optional cross-z area-outlier split. Tune these
 settings to your voxel resolution and inspect the resulting segmentation.
+
+## References
+
+- Lu R, Zlateski A, Seung HS. *Large-scale image segmentation based on distributed clustering algorithms.* 2021. [arXiv:2106.10795](https://arxiv.org/abs/2106.10795) (ABISS)

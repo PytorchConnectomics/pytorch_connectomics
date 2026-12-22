@@ -1,5 +1,25 @@
 # EMNeuron neuron segmentation
 
+## Results
+
+Adapted Rand error / variation of information on the three SegNeuron evaluation volumes from
+sources outside the training data. Lower is better, and **bold** marks the best in each row.
+
+| Volume | SegNeuron [1] | Superhuman U-Net [2], pretrained and reported in [1] | Ours, ABISS only | Ours, ABISS + PyTC agglomeration |
+|---|---|---|---|---|
+| Harris | 0.1170 / 1.0221 | 0.0934 / 0.8314 | 0.0869 / 0.9371 | **0.0826** / **0.8145** |
+| Ionsem | **0.1022** / **0.8655** | 0.1295 / 0.9674 | 0.1174 / 1.0246 | 0.1086 / 0.9600 |
+| MicronsB | 0.1531 / 0.7719 | 0.1647 / 0.8479 | 0.0959 / 0.6050 | **0.0934** / **0.5591** |
+| Mean | 0.1241 / 0.8865 | 0.1292 / 0.8822 | 0.1001 / 0.8556 | **0.0949** / **0.7779** |
+
+The *ABISS only* settings were fixed before these volumes were scored, so 0.1001 is the
+benchmark result. The agglomeration steps were designed after their errors had been
+examined, with thresholds set on the tuning chunks. Treat 0.0949 as a retrospective
+result until it is confirmed on new volumes. Ionsem is still worse than SegNeuron.
+All columns use the paper's metric convention.
+
+## Overview
+
 Use [neuron_segneuron.yaml](neuron_segneuron.yaml) to segment neurons in a new EM
 volume with the [released EMA checkpoint](https://huggingface.co/pytc/tutorial/tree/0379195c0584c49f0183371cb55167acb6c4cad0/neuron_segneuron)
 or to train the model. It learned from [EMNeuron](https://huggingface.co/datasets/yanchaoz/EMNeuron),
@@ -13,7 +33,6 @@ joins the fragments.
 | Data | `datasets/EMNeuron/` contains `train/` (308 chunks), `tune/` (10 chunks, one per source) and `val/` (SegNeuron's 8 evaluation volumes). |
 | Training | Two CUDA GPUs, 8 patches of 32 × 128 × 128 voxels per GPU, 200,000 steps. The reference run took 25 hours. |
 | Testing | One CUDA GPU for prediction. Decoding runs on the CPU. |
-| Result | 0.0949 mean adapted Rand error on the three volumes from sources outside the training data, against 0.1241 for SegNeuron. See [the results](#results) for how this decoder was chosen. |
 
 Follow the [GPU installation guide](../../INSTALLATION.md#gpu-training-and-raw-inference)
 for prerequisites. Complete setup, then choose **A or B**. Both paths use the same decoder.
@@ -113,26 +132,16 @@ To [use a coding agent](../README.md#print-a-command-or-an-agent-prompt), print 
 - If neurons merge on your volume, raise the `threshold` of `agglomerate_guarded`
   in the YAML (0.4). Lower it if they split.
 
-## Results
-
-Adapted Rand error / variation of information in the SegNeuron paper's convention.
-Lower is better, and **bold** marks the best in each row.
-
-| Volume | SegNeuron | ABISS only | ABISS + PyTC agglomeration |
-|---|---|---|---|
-| Harris | 0.1170 / 1.0221 | 0.0869 / 0.9371 | **0.0826** / **0.8145** |
-| Ionsem | **0.1022** / **0.8655** | 0.1174 / 1.0246 | 0.1086 / 0.9600 |
-| MicronsB | 0.1531 / 0.7719 | 0.0959 / 0.6050 | **0.0934** / **0.5591** |
-| Mean | 0.1241 / 0.8865 | 0.1001 / 0.8556 | **0.0949** / **0.7779** |
-
-The *ABISS only* settings were fixed before these volumes were scored, so 0.1001 is the
-benchmark result. The agglomeration steps were designed after their errors had been
-examined, with thresholds set on the tuning chunks. Treat 0.0949 as a retrospective
-result until it is confirmed on new volumes. Ionsem is still worse than SegNeuron.
-
 ## Earlier BANIS+ model
 
 `banis_emneuron_200k.ckpt` stays available, and [predict.sh](predict.sh) and
 [finetune.sh](finetune.sh) still use it with [banis+.yaml](banis+.yaml). See the
 [earlier guide](https://github.com/PytorchConnectomics/pytorch_connectomics/blob/414d28c2/tutorials/neuron_segneuron/README.md)
 for its commands and results.
+
+## References
+
+1. Zhang Y, Guo J, Zhai H, Liu J, Han H. *SegNeuron: 3D Neuron Instance Segmentation in Any EM Volume with a Generalist Model.* MICCAI 2024. [doi:10.1007/978-3-031-72111-3_55](https://doi.org/10.1007/978-3-031-72111-3_55)
+2. Lee K, Zung J, Li P, Jain V, Seung HS. *Superhuman Accuracy on the SNEMI3D Connectomics Challenge.* 2017. [arXiv:1706.00120](https://arxiv.org/abs/1706.00120)
+3. Roy S, et al. *MedNeXt: Transformer-driven Scaling of ConvNets for Medical Image Segmentation.* 2023. [arXiv:2303.09975](https://arxiv.org/abs/2303.09975)
+4. Lu R, Zlateski A, Seung HS. *Large-scale image segmentation based on distributed clustering algorithms.* 2021. [arXiv:2106.10795](https://arxiv.org/abs/2106.10795) (ABISS)

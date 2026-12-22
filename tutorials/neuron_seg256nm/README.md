@@ -1,5 +1,13 @@
 # Low-res MICrONS segmentation at 256 x 256 x 320 nm
 
+## Results
+
+Pending: nothing has been trained. Run `overfit.yaml` first; train `banis+.yaml` only once the
+overfit crops decode back to their labels. The reference segmentations are the public
+automatic ones of MICrONS [1] and H01 [2].
+
+## Overview
+
 BANIS+ trained on downsampled MICrONS (phase 1 and phase 2) images against the public automatic
 segmentation on the same grid. At this resolution a thin neurite is smaller than a voxel, so the
 learnable target is the soma, the nucleus region and the thick proximal dendrites; the use is
@@ -10,11 +18,6 @@ telling cell types (neuron vs glia, excitatory vs inhibitory) from a cheap whole
 | `overfit.yaml` | `banis+.yaml` for 5k steps on one aligned crop per volume, tested on the same crops | ABISS ws |
 | `banis+.yaml` | BANIS+ (MedNeXt-S/k3, 6-channel ABISS-layout affinity, class-balanced BCE, EMA, erosion 1, 128 cube, 200k steps) with the MedNeXt speed knobs | ABISS ws |
 | `banis+_aff1-5.yaml` | `banis+.yaml` with affinities at 1 and 5 voxels (erosion 1 kept), on 256^3 cubes of phase 1, minnie65, minnie35 and H01 | ABISS ws |
-
-## Results
-
-Pending: nothing has been trained. Run `overfit.yaml` first; train `banis+.yaml` only once the
-overfit crops decode back to their labels.
 
 ## Data
 
@@ -68,3 +71,10 @@ A pair that is mis-registered, a wrong affinity layout or a broken target shows 
 loss that will not fall or as predicted boundaries offset from the labels. The score is against
 the uneroded labels, so it is bounded by what erosion 1 leaves: read it next to the same decode
 of the ground-truth affinities, not against zero.
+
+## References
+
+1. The MICrONS Consortium. *Functional connectomics spanning multiple areas of mouse visual cortex.* Nature 640, 2025. [doi:10.1038/s41586-025-08790-w](https://doi.org/10.1038/s41586-025-08790-w)
+2. Shapson-Coe A, et al. *A petavoxel fragment of human cerebral cortex reconstructed at nanoscale resolution.* Science 384, 2024. [doi:10.1126/science.adk4858](https://doi.org/10.1126/science.adk4858) (H01)
+3. Roy S, et al. *MedNeXt: Transformer-driven Scaling of ConvNets for Medical Image Segmentation.* 2023. [arXiv:2303.09975](https://arxiv.org/abs/2303.09975)
+4. Lu R, Zlateski A, Seung HS. *Large-scale image segmentation based on distributed clustering algorithms.* 2021. [arXiv:2106.10795](https://arxiv.org/abs/2106.10795) (ABISS)
