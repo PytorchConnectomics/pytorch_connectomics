@@ -1,11 +1,4 @@
-"""
-MONAI-native loss functions for PyTorch Connectomics.
-
-This module provides a clean interface for loss function creation using MONAI's
-native implementations, with additional connectomics-specific losses.
-
-Design pattern follows the same package structure used across data processing and augmentation.
-"""
+"""PyTorch losses and regularization for connectomics."""
 
 # Main factory functions (recommended interface)
 from .build import (
@@ -37,9 +30,6 @@ from .stable_softmax import (
     stable_log_softmax,
     stable_softmax,
 )
-
-# MONAI losses can be imported directly from monai.losses if needed
-# from monai.losses import DiceLoss, DiceCELoss, FocalLoss, etc.
 
 __all__ = [
     # Factory functions (primary interface)

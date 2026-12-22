@@ -12,7 +12,7 @@ system:
   seed: 123
 model:
   arch:
-    type: monai_unet
+    type: mednext_custom
 """)
 
     child = tmp_path / "child.yaml"
@@ -24,7 +24,7 @@ system:
 
     cfg = load_config(child)
     assert cfg.system.seed == 42
-    assert cfg.model.arch.type == "monai_unet"
+    assert cfg.model.arch.type == "mednext_custom"
 
 
 def test_load_config_with_multiple_bases_order(tmp_path: Path):
@@ -34,7 +34,7 @@ system:
   seed: 1
 model:
   arch:
-    type: monai_unet
+    type: mednext_custom
 """)
 
     base_b = tmp_path / "base_b.yaml"

@@ -14,7 +14,54 @@ __all__ = [
     "compute_bbox_all",
     "seg_stats",
     "apply_lut",
+    "merge_id",
 ]
+
+
+def merge_id(id1: np.ndarray, id2: np.ndarray) -> np.ndarray:
+    """Compute canonical min-ID connected-component LUT for segment merge pairs.
+
+    Drop-in replacement for ``waterz.merge_id`` backed by SciPy's compiled
+    ``csgraph.connected_components`` (no ``waterz`` C++ build required).
+    Returns a 1D ``uint64`` array ``lut`` of length ``max(id1, id2) + 1`` where
+    ``lut[v]`` is the smallest segment ID in ``v``'s connected component.
+    """
+    from scipy import sparse
+    from scipy.sparse.csgraph import connected_components
+
+    u = np.asarray(id1).ravel()
+    v = np.asarray(id2).ravel()
+    if u.size != v.size:
+        raise ValueError(f"id1 and id2 must have equal length, got {u.size} vs {v.size}")
+    if u.size == 0:
+        return np.zeros(0, dtype=np.uint64)
+    if (u.dtype.kind == "i" and int(u.min()) < 0) or (v.dtype.kind == "i" and int(v.min()) < 0):
+        raise ValueError("merge_id expects non-negative segment IDs")
+    max_id = max(int(u.max()), int(v.max()))
+    if max_id > np.iinfo(np.int64).max:
+        raise OverflowError(f"merge_id max label {max_id} exceeds int64 range")
+    u64 = u.astype(np.int64, copy=False)
+    v64 = v.astype(np.int64, copy=False)
+    n_nodes = max_id + 1
+    if n_nodes <= max(8 * u64.size, 65536):
+        g = sparse.coo_matrix(
+            (np.ones(u64.size, dtype=np.int8), (u64, v64)), shape=(n_nodes, n_nodes)
+        )
+        n_comp, labels = connected_components(g, directed=False, return_labels=True)
+        comp_min: np.ndarray = np.empty(n_comp, dtype=np.uint64)
+        comp_min[labels[::-1]] = np.arange(max_id, -1, -1, dtype=np.uint64)
+        return comp_min[labels]
+
+    both = np.concatenate((u64, v64))
+    uniq, inv = np.unique(both, return_inverse=True)
+    a, b = inv[: u64.size], inv[u64.size :]
+    g = sparse.coo_matrix((np.ones(u64.size, dtype=np.int8), (a, b)), shape=(uniq.size, uniq.size))
+    n_comp, labels = connected_components(g, directed=False, return_labels=True)
+    comp_min = np.empty(n_comp, dtype=np.uint64)
+    comp_min[labels[::-1]] = uniq[::-1].astype(np.uint64, copy=False)
+    lut: np.ndarray = np.arange(n_nodes, dtype=np.uint64)
+    lut[uniq] = comp_min[labels]
+    return lut
 
 
 def seg_stats(seg: np.ndarray, want_centroids: bool = False):
@@ -102,8 +149,7 @@ def _coord2slice(coord: Tuple[int], ndim: int, end_included: bool = False):
         start = coord[2 * i]
         end = coord[2 * i + 1] + 1 if end_included else coord[2 * i + 1]
         slicing.append(slice(start, end))
-    slicing = tuple(slicing)
-    return slicing
+    return tuple(slicing)
 
 
 def crop_ND(img: np.ndarray, coord: Tuple[int], end_included: bool = False) -> np.ndarray:
@@ -139,124 +185,74 @@ def replace_ND(
 def compute_bbox_all(
     seg: np.ndarray, do_count: bool = False, uid: Optional[np.ndarray] = None
 ) -> Optional[np.ndarray]:
-    """Compute bounding boxes for all instances in a 2D or 3D segmentation.
+    """Compute inclusive bounding boxes for all instances in a 2D or 3D segmentation.
 
-    Scans along each axis to find min/max extents per segment ID.
-    Ported from em_util.
-
-    Args:
-        seg: 2D or 3D instance segmentation.
-        do_count: Whether to include voxel counts.
-        uid: Restrict to these instance IDs.
+    Uses a single C++ ``cc3d.statistics`` pass (with ``fastremap.renumber`` when
+    labels are sparse, negative, or non-contiguous).
 
     Returns:
         2D: ``[id, ymin, ymax, xmin, xmax, (count)]``
         3D: ``[id, zmin, zmax, ymin, ymax, xmin, xmax, (count)]``
         None if no instances found.
     """
-    if seg.ndim == 2:
-        return _compute_bbox_all_2d(seg, do_count, uid)
-    elif seg.ndim == 3:
-        return _compute_bbox_all_3d(seg, do_count, uid)
-    else:
+    if seg.ndim not in (2, 3):
         raise ValueError(f"Expected 2D or 3D input, got {seg.ndim}D")
-
-
-def _compute_bbox_all_2d(
-    seg: np.ndarray, do_count: bool = False, uid: Optional[np.ndarray] = None
-) -> Optional[np.ndarray]:
-    """2D bounding boxes via row/column scan (from em_util)."""
-    H, W = seg.shape
-    if uid is None:
-        uid = np.unique(seg)
-        uid = uid[uid > 0]
-    if len(uid) == 0:
+    if seg.size == 0:
         return None
 
-    uid_max = int(uid.max())
-    sid_dict = {int(u): i for i, u in enumerate(uid)}
-    ncols = 6 if do_count else 5
-    out = np.zeros((len(uid), ncols), dtype=np.int64)
-    out[:, 0] = uid
-    out[:, 1] = H
-    out[:, 3] = W
+    import fastremap
 
-    rids = np.where((seg > 0).any(axis=1))[0]
-    for rid in rids:
-        sid = np.unique(seg[rid])
-        sid = sid[(sid > 0) & (sid <= uid_max)]
-        sid_ind = [sid_dict[int(x)] for x in sid if int(x) in sid_dict]
-        out[sid_ind, 1] = np.minimum(out[sid_ind, 1], rid)
-        out[sid_ind, 2] = np.maximum(out[sid_ind, 2], rid)
-
-    cids = np.where((seg > 0).any(axis=0))[0]
-    for cid in cids:
-        sid = np.unique(seg[:, cid])
-        sid = sid[(sid > 0) & (sid <= uid_max)]
-        sid_ind = [sid_dict[int(x)] for x in sid if int(x) in sid_dict]
-        out[sid_ind, 3] = np.minimum(out[sid_ind, 3], cid)
-        out[sid_ind, 4] = np.maximum(out[sid_ind, 4], cid)
-
-    if do_count:
-        seg_ui, seg_uc = np.unique(seg, return_counts=True)
-        for i, j in zip(seg_ui, seg_uc):
-            if int(i) in sid_dict:
-                out[sid_dict[int(i)], -1] = j
-
-    return out
-
-
-def _compute_bbox_all_3d(
-    seg: np.ndarray, do_count: bool = False, uid: Optional[np.ndarray] = None
-) -> Optional[np.ndarray]:
-    """3D bounding boxes via slice/row/column scan (from em_util)."""
-    D, H, W = seg.shape
-    if uid is None:
-        uid = np.unique(seg)
-        uid = uid[uid > 0]
-    if len(uid) == 0:
+    arr = np.asarray(seg)
+    if arr.dtype.kind == "b":
+        arr = arr.view(np.uint8)
+    has_neg = arr.dtype.kind == "i" and int(arr.min()) < 0
+    max_val = int(arr.max())
+    if max_val <= 0:
         return None
 
-    uid_max = int(uid.max())
-    sid_dict = {int(u): i for i, u in enumerate(uid)}
-    ncols = 8 if do_count else 7
-    out = np.zeros((len(uid), ncols), dtype=np.int64)
-    out[:, 0] = uid
-    out[:, 1] = D
-    out[:, 2] = -1
-    out[:, 3] = H
-    out[:, 4] = -1
-    out[:, 5] = W
-    out[:, 6] = -1
+    inv_ids: Optional[np.ndarray] = None
+    if has_neg or max_val > max(arr.size, 65536):
+        work = np.where(arr > 0, arr, 0) if has_neg else arr
+        renumbered, mapping = fastremap.renumber(work, preserve_zero=True, in_place=False)
+        inv_ids = np.zeros(len(mapping) + 1, dtype=np.int64)
+        for orig, new in mapping.items():
+            if orig > 0:
+                inv_ids[int(new)] = int(orig)
+        st = cc3d.statistics(renumbered)
+    else:
+        st = cc3d.statistics(arr)
 
-    zids = np.where((seg > 0).reshape(D, -1).any(axis=1))[0]
-    for zid in zids:
-        sid = np.unique(seg[zid])
-        sid = sid[(sid > 0) & (sid <= uid_max)]
-        sid_ind = [sid_dict[int(x)] for x in sid if int(x) in sid_dict]
-        out[sid_ind, 1] = np.minimum(out[sid_ind, 1], zid)
-        out[sid_ind, 2] = np.maximum(out[sid_ind, 2], zid)
+    vc = st["voxel_counts"]
+    bb = st["bounding_boxes"]
+    present: np.ndarray = np.flatnonzero(vc[1:]) + 1
+    if present.size == 0:
+        return None
 
-    rids = np.where((seg > 0).sum(axis=0).sum(axis=1) > 0)[0]
-    for rid in rids:
-        sid = np.unique(seg[:, rid])
-        sid = sid[(sid > 0) & (sid <= uid_max)]
-        sid_ind = [sid_dict[int(x)] for x in sid if int(x) in sid_dict]
-        out[sid_ind, 3] = np.minimum(out[sid_ind, 3], rid)
-        out[sid_ind, 4] = np.maximum(out[sid_ind, 4], rid)
+    orig_ids = inv_ids[present] if inv_ids is not None else present.astype(np.int64)
+    if uid is not None:
+        uid_arr = np.asarray(uid, dtype=np.int64)
+        uid_arr = uid_arr[uid_arr > 0]
+        if uid_arr.size == 0:
+            return None
+        keep = np.isin(orig_ids, uid_arr)
+        present = present[keep]
+        orig_ids = orig_ids[keep]
+        if present.size == 0:
+            return None
 
-    cids = np.where((seg > 0).sum(axis=0).sum(axis=0) > 0)[0]
-    for cid in cids:
-        sid = np.unique(seg[:, :, cid])
-        sid = sid[(sid > 0) & (sid <= uid_max)]
-        sid_ind = [sid_dict[int(x)] for x in sid if int(x) in sid_dict]
-        out[sid_ind, 5] = np.minimum(out[sid_ind, 5], cid)
-        out[sid_ind, 6] = np.maximum(out[sid_ind, 6], cid)
+    order = np.argsort(orig_ids)
+    present = present[order]
+    orig_ids = orig_ids[order]
 
+    ndim = seg.ndim
+    ncols = 1 + 2 * ndim + (1 if do_count else 0)
+    out: np.ndarray = np.empty((present.size, ncols), dtype=np.int64)
+    out[:, 0] = orig_ids
+    for row_idx, lbl in enumerate(present):
+        slices = bb[int(lbl)]
+        for ax in range(ndim):
+            out[row_idx, 1 + 2 * ax] = int(slices[ax].start)
+            out[row_idx, 2 + 2 * ax] = int(slices[ax].stop) - 1
     if do_count:
-        seg_ui, seg_uc = np.unique(seg, return_counts=True)
-        for i, j in zip(seg_ui, seg_uc):
-            if int(i) in sid_dict:
-                out[sid_dict[int(i)], -1] = j
-
+        out[:, -1] = vc[present]
     return out

@@ -23,6 +23,12 @@ pytestmark = pytest.mark.skipif(not Path("/proc/self/maps").exists(), reason="re
 SHM = Path("/dev/shm")
 
 
+@pytest.fixture
+def ignore_unrelated_processes(monkeypatch):
+    """Let a sweep run on hosts where some unrelated same-user process is unreadable."""
+    monkeypatch.setattr(shm_guard, "_non_dumpable_service", lambda pid: True)
+
+
 def _age(path: Path, seconds: float) -> None:
     then = time.time() - seconds
     os.utime(path, (then, then))
@@ -46,7 +52,9 @@ def _holder(path: Path) -> subprocess.Popen:
     return child
 
 
-def test_sweep_removes_only_old_unreferenced_matching_segments(tmp_path):
+def test_sweep_removes_only_old_unreferenced_matching_segments(
+    tmp_path, ignore_unrelated_processes
+):
     old = tmp_path / "kimimaro-shm-dbf-old"
     fresh = tmp_path / "kimimaro-shm-dbf-fresh"
     held = tmp_path / "kimimaro-shm-cc-labels-held"
@@ -131,7 +139,7 @@ def test_sigterm_inside_guard_unlinks_owned_segments():
     assert not path.exists()
 
 
-def test_sigkill_leak_is_recovered_by_sweep():
+def test_sigkill_leak_is_recovered_by_sweep(ignore_unrelated_processes):
     """SIGKILL cannot be handled in-process: the leaked segments must be swept."""
 
     body = """

@@ -94,11 +94,7 @@ Then open http://127.0.0.1:8000 in your browser.
 ### Critical Updates Needed
 
 1. **Installation Guide** (`source/notes/installation.rst`)
-   - Update PyTorch version requirements (1.8+)
-   - Add PyTorch Lightning and MONAI as core dependencies
-   - Add OmegaConf/Hydra for configuration
-   - Update installation command to use extras: `pip install -e .[full]`
-   - Add MedNeXt optional installation
+   - Check version ranges and extras against `pyproject.toml`.
 
 2. **Configuration Guide** (`source/notes/config.rst`)
    - Update from YACS to Hydra/OmegaConf examples
@@ -108,7 +104,7 @@ Then open http://127.0.0.1:8000 in your browser.
 
 3. **Main Index** (`source/index.rst`)
    - Add v2.0 announcement
-   - Update feature list (Lightning, MONAI)
+   - Update feature list (Lightning, MedNeXt)
    - Add links to new architecture docs
 
 4. **Tutorials** (`source/tutorials/*.rst`)
@@ -132,19 +128,13 @@ Then open http://127.0.0.1:8000 in your browser.
    - Trainer configuration
    - Callbacks and logging
 
-2. **MONAI Integration Guide**
-   - MONAI models overview
-   - MONAI transforms
-   - MONAI losses
-   - MONAI metrics
-
-3. **MedNeXt Guide**
-   - Installation
+2. **MedNeXt Guide**
+   - Built-in PyTorch model
    - Model sizes (S/B/M/L)
    - Configuration examples
    - Best practices
 
-4. **Migration Guide**
+3. **Migration Guide**
    - v1.0 → v2.0 migration
    - YACS → Hydra conversion
    - Custom trainer → Lightning migration
@@ -178,8 +168,9 @@ Subsubsection
 .. code-block:: yaml
 
     # YAML code block
-    model:
-      architecture: mednext
+    default:
+      model:
+        arch: {type: mednext}
 
 .. note::
    This is a note box
@@ -244,9 +235,9 @@ The API documentation is generated from docstrings. To update:
            Loaded configuration as OmegaConf DictConfig.
 
        Example:
-           >>> cfg = load_config("tutorials/minimal.yaml")
-           >>> print(cfg.model.arch.type)
-           'monai_basic_unet3d'
+           >>> cfg = load_config("pkg://connectomics/config/minimal_demo.yaml")
+           >>> print(cfg.default.model.arch.type)
+           'mednext_custom'
        """
        pass
    ```

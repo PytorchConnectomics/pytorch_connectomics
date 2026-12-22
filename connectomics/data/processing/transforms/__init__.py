@@ -1,7 +1,7 @@
 """
-MONAI-native transforms for PyTorch Connectomics processing.
+PyTorch transforms for PyTorch Connectomics processing.
 
-This module provides MONAI MapTransform implementations of all the processing
+This module provides MapTransform implementations of all the processing
 functions previously handled by the custom DataProcessor system.
 """
 

@@ -238,7 +238,7 @@ def test_oracle_merge_can_be_requested_without_base_nerl(monkeypatch):
         metrics_dict["nerl_oracle_merge"] = 0.9
 
     monkeypatch.setattr(
-        "connectomics.evaluation.report.compute_nerl_metrics",
+        "connectomics.evaluation.nerl.compute_nerl_metrics",
         fake_compute_nerl,
     )
 

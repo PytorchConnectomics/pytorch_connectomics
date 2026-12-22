@@ -1,4 +1,4 @@
-"""Test loss functions (migrated to MONAI)."""
+"""Test loss functions."""
 
 import unittest
 
@@ -9,34 +9,34 @@ from connectomics.models.losses import create_loss
 
 
 class TestLossFunctions(unittest.TestCase):
-    """Test MONAI-based loss functions."""
+    """Test PyTorch loss functions."""
 
-    def test_dice_loss(self):
-        """Test Dice loss."""
-        loss_fn = create_loss("DiceLoss")
-        pred = torch.rand(2, 2, 4, 8, 8)
-        target = torch.randint(0, 2, (2, 2, 4, 8, 8)).float()
-
-        loss = loss_fn(pred, target)
-        self.assertTrue(loss >= 0.0)
-
-    def test_focal_loss(self):
-        """Test Focal loss."""
-        loss_fn = create_loss("FocalLoss")
-        pred = torch.rand(2, 2, 4, 8, 8)
-        target = torch.randint(0, 2, (2, 2, 4, 8, 8)).float()
-
-        loss = loss_fn(pred, target)
-        self.assertTrue(loss >= 0.0)
-
-    def test_tversky_loss(self):
-        """Test Tversky loss."""
-        loss_fn = create_loss("TverskyLoss")
-        pred = torch.rand(2, 2, 4, 8, 8)
-        target = torch.randint(0, 2, (2, 2, 4, 8, 8)).float()
-
-        loss = loss_fn(pred, target)
-        self.assertTrue(loss >= 0.0)
+    def test_binary_overlap_and_focal_gradients(self):
+        x = torch.tensor([[[0.0, -1.0, 0.75]]], requires_grad=True)
+        y = torch.tensor([[[0.0, 1.0, 0.0]]])
+        p = x.sigmoid()
+        tp, fp, fn = (p * y).sum(), (p * (1 - y)).sum(), ((1 - p) * y).sum()
+        dice = 1 - (2 * tp + 1e-5) / (p.sum() + y.sum() + 1e-5)
+        tversky = 1 - (tp + 1e-5) / (tp + 0.3 * fp + 0.7 * fn + 1e-5)
+        ce = F.binary_cross_entropy_with_logits(x, y, reduction="none")
+        focal = (ce * (p - y).square()).mean()
+        for name, options, expected in (
+            ("DiceLoss", {}, dice),
+            ("GeneralizedDiceLoss", {}, dice),
+            ("TverskyLoss", {"alpha": 0.3, "beta": 0.7}, tversky),
+            ("FocalLoss", {}, focal),
+            ("DiceCELoss", {}, dice + ce.mean()),
+            ("DiceFocalLoss", {}, dice + focal),
+        ):
+            with self.subTest(name=name):
+                if name != "FocalLoss":
+                    options["sigmoid"] = True
+                loss = create_loss(name, **options)(x, y)
+                torch.testing.assert_close(loss, expected)
+                torch.testing.assert_close(
+                    torch.autograd.grad(loss, x),
+                    torch.autograd.grad(expected, x, retain_graph=True),
+                )
 
     def test_soft_cldice_binary_probabilities(self):
         """Soft clDice in binary mode should accept probability tensors."""

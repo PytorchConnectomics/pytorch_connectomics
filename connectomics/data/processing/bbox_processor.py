@@ -16,8 +16,8 @@ import logging
 from dataclasses import dataclass
 from typing import Callable, Dict, Optional, Tuple
 
+import cc3d
 import numpy as np
-from skimage.measure import label as label_cc
 
 from .bbox import bbox_relax, compute_bbox_all
 from .misc import array_unpad, get_padsize
@@ -177,7 +177,8 @@ class BBoxInstanceProcessor:
         was_padded = False
 
         if self.config.relabel:
-            label = label_cc(label)
+            conn = 8 if label.ndim == 2 else 26
+            label = cc3d.connected_components(label, connectivity=conn)
 
         if self.config.padding:
             label = np.pad(label, self.config.pad_size, mode="constant", constant_values=0)

@@ -1,20 +1,10 @@
-"""
-MONAI-native loss functions for PyTorch Connectomics.
-
-This module provides loss function composition using MONAI's native losses,
-with additional connectomics-specific loss functions as needed.
-
-Design pattern aligned with the rest of the normalized package layout.
-"""
+"""Loss constructors shared by training and configuration validation."""
 
 from __future__ import annotations
 
-from typing import Any, Dict, List
+from typing import Dict, List
 
-import torch
 import torch.nn as nn
-
-from ...utils.monai_compat import HAS_MONAI, require_monai
 
 # Import custom connectomics losses
 from .embedding import EmbeddingMeanLoss
@@ -36,6 +26,14 @@ from .metadata import (
     get_loss_metadata,
     get_loss_metadata_for_module,
 )
+from .overlap import (
+    DiceCELoss,
+    DiceFocalLoss,
+    DiceLoss,
+    FocalLoss,
+    GeneralizedDiceLoss,
+    TverskyLoss,
+)
 
 # Import regularization losses
 from .regularization import (
@@ -45,58 +43,18 @@ from .regularization import (
     ForegroundDistanceConsistency,
     NonOverlapRegularization,
 )
-from .stable_softmax import LogitCrossEntropyLoss, stable_softmax
-
-
-def _stable_softmax_dim1(logits: torch.Tensor) -> torch.Tensor:
-    return stable_softmax(logits, dim=1)
-
-
-if HAS_MONAI:
-    # Import MONAI losses
-    from monai.losses import (
-        DiceCELoss,
-        DiceFocalLoss,
-        DiceLoss,
-        FocalLoss,
-        GeneralizedDiceLoss,
-        TverskyLoss,
-    )
-
-    class _StableDiceCELoss(DiceCELoss):
-        """MONAI ``DiceCELoss`` backed by collapse-free softmax and cross-entropy."""
-
-        def __init__(self, *args, softmax: bool = False, other_act=None, **kwargs):
-            if softmax and other_act is None:
-                softmax = False
-                other_act = _stable_softmax_dim1
-            super().__init__(*args, softmax=softmax, other_act=other_act, **kwargs)
-            orig_ce: Any = self.cross_entropy  # type: ignore[has-type]
-            self.cross_entropy = CrossEntropyLossWrapper(
-                weight=orig_ce.weight,
-                ignore_index=orig_ce.ignore_index,
-                reduction=orig_ce.reduction,
-                label_smoothing=orig_ce.label_smoothing,
-            )
+from .stable_softmax import LogitCrossEntropyLoss
 
 
 def _get_loss_registry() -> Dict[str, type[nn.Module]]:
     """Return the canonical mapping of loss names to constructors."""
     return {
-        **(
-            {
-                # MONAI Dice variants
-                "DiceLoss": DiceLoss,
-                "DiceCELoss": _StableDiceCELoss,
-                "DiceFocalLoss": DiceFocalLoss,
-                "GeneralizedDiceLoss": GeneralizedDiceLoss,
-                # MONAI other losses
-                "FocalLoss": FocalLoss,
-                "TverskyLoss": TverskyLoss,
-            }
-            if HAS_MONAI
-            else {}
-        ),
+        "DiceLoss": DiceLoss,
+        "DiceCELoss": DiceCELoss,
+        "DiceFocalLoss": DiceFocalLoss,
+        "GeneralizedDiceLoss": GeneralizedDiceLoss,
+        "FocalLoss": FocalLoss,
+        "TverskyLoss": TverskyLoss,
         # PyTorch standard losses (for convenience)
         "BCEWithLogitsLoss": nn.BCEWithLogitsLoss,
         "CrossEntropyLoss": CrossEntropyLossWrapper,  # Collapse-free CE + shape handling
@@ -139,15 +97,6 @@ def create_loss(loss_name: str, **kwargs) -> nn.Module:
         >>> loss = create_loss('DiceCELoss', to_onehot_y=True, softmax=True)
         >>> loss = create_loss('FocalLoss', gamma=2.0)
     """
-    if loss_name in {
-        "DiceCELoss",
-        "DiceLoss",
-        "DiceFocalLoss",
-        "GeneralizedDiceLoss",
-        "FocalLoss",
-        "TverskyLoss",
-    }:
-        require_monai(f"Loss {loss_name!r}")
     loss_registry = _get_loss_registry()
 
     if loss_name not in loss_registry:

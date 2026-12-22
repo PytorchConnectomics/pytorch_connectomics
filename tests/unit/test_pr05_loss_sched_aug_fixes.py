@@ -197,17 +197,16 @@ def _tiny_registry_model_cfg(arch: str) -> Config:
     cfg.model.in_channels = 1
     cfg.model.out_channels = 2
     cfg.model.input_size = [32, 32, 32]
-    cfg.model.monai.filters = (4, 8, 16, 32, 64, 4)
-    cfg.model.rsunet.width = [4, 8, 16]
-    cfg.model.rsunet.norm = "group"
-    cfg.model.rsunet.num_groups = 2
+    cfg.model.mednext.base_channels = 4
+    cfg.model.mednext.exp_r = 1
+    cfg.model.mednext.block_counts = [1] * 9
     cfg.model.loss.loss_balancing.strategy = "gradnorm"
     return cfg
 
 
 @pytest.mark.parametrize(
     ("arch", "head_prefix"),
-    [("monai_basic_unet3d", "model.final_conv"), ("rsunet", "output_head")],
+    [("mednext_custom", "model.out_0")],
 )
 def test_gradnorm_selects_shared_trunk_not_output_head_on_registry_models(arch, head_prefix):
     """GradNorm measures gradients on a shared trunk weight, never the output head.
@@ -393,15 +392,15 @@ def test_warmup_cosine_lr_rejects_start_lr_above_base_lr():
 
 
 def test_snemi_tutorial_warmup_start_lr_is_absolute():
-    """neuron_snemi warms up from the absolute start LR of the warmup_cosine_lr profile."""
+    """neuron_snemi warms up from an absolute LR below the base LR."""
     cfg = resolve_default_profiles(
         load_config(REPO_ROOT / "tutorials/neuron_snemi/neuron_snemi.yaml"), mode="train"
     )
     lr = cfg.optimization.optimizer.lr
     scheduler_cfg = cfg.optimization.scheduler
-    assert 0 < scheduler_cfg.warmup_start_lr < lr
     assert scheduler_cfg.warmup_start_lr == pytest.approx(1e-5)
     assert scheduler_cfg.params["warmup_start_lr"] == pytest.approx(1e-5)
+    assert scheduler_cfg.warmup_start_lr < lr
 
 
 def test_warmup_cosine_lr_start_lr_and_post_max_iters_clamp():

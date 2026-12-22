@@ -1,7 +1,6 @@
 """
 Connectomics-specific loss functions.
 
-Custom losses that provide functionality not available in MONAI.
 Only includes losses that are truly unique to connectomics use cases.
 """
 
@@ -13,6 +12,7 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
+from .per_channel_bce import PerChannelBCEWithLogitsLoss
 from .stable_softmax import stable_cross_entropy, stable_softmax
 
 
@@ -41,11 +41,10 @@ def _reduce_weighted_tensor(
                 "Weight mask shape is not broadcastable to loss tensor shape: "
                 f"weight={tuple(weight.shape)}, loss={tuple(loss_tensor.shape)}"
             ) from e
-    if not torch.any(valid):
-        # Empty selection sums to 0 with the graph attached; multiplying by 0
-        # instead would turn an inf/NaN masked-out voxel into NaN.
-        return loss_tensor[valid].sum()
-    return loss_tensor[valid].mean()
+    # Boolean indexing and branching on any() both synchronize CUDA with the host.
+    masked = torch.where(valid, loss_tensor, 0)
+    dtype = torch.promote_types(loss_tensor.dtype, torch.float32)
+    return (masked.sum(dtype=dtype) / valid.sum().clamp_min(1)).to(loss_tensor.dtype)
 
 
 def _soft_erode_pool(prob: torch.Tensor) -> torch.Tensor:
@@ -285,152 +284,6 @@ class WeightedBCEWithLogitsLoss(nn.Module):
         return _reduce_weighted_tensor(bce, weight, self.reduction)
 
 
-class PerChannelBCEWithLogitsLoss(nn.Module):
-    """BCE loss computed independently per channel with per-channel class balancing.
-
-    Equivalent to summing C separate WeightedBCEWithLogitsLoss instances (one
-    per output channel) but expressed as a single loss entry for config brevity.
-    Matches the DeepEM per-edge loss structure where each affinity channel has
-    its own class-balanced BCE.
-
-    Args:
-        auto_pos_weight: If True, compute per-channel pos_weight as
-            min(n_neg / n_pos, max_pos_weight) from the current batch.
-        max_pos_weight: Cap for auto pos_weight to avoid extreme values.
-        reduction: Per-channel reduction before summing ('mean' or 'sum').
-    """
-
-    def __init__(
-        self,
-        auto_pos_weight: bool = True,
-        max_pos_weight: float = 10.0,
-        reduction: str = "mean",
-    ):
-        super().__init__()
-        self.auto_pos_weight = auto_pos_weight
-        self.max_pos_weight = max_pos_weight
-        self.reduction = reduction
-
-    def forward(
-        self,
-        input: torch.Tensor,
-        target: torch.Tensor,
-        weight: torch.Tensor = None,
-    ) -> torch.Tensor:
-        """Compute per-channel BCE loss.
-
-        Args:
-            input: Logits [B, C, ...].
-            target: Ground truth [B, C, ...].
-            weight: Optional spatial mask [B, C, ...] (e.g. affinity valid mask).
-
-        Returns:
-            Sum of per-channel reduced BCE losses.
-        """
-        C = input.shape[1]
-        reduce_dims = (0,) + tuple(range(2, target.ndim))
-        vectorize = weight is None or (
-            weight.ndim == input.ndim
-            and weight.shape[1] in (1, C)
-            and torch.broadcast_shapes(weight.shape, input.shape) == input.shape
-        )
-
-        is_bool_weight = weight is not None and weight.dtype == torch.bool
-        valid_mask: torch.Tensor | None = None
-        valid_counts: torch.Tensor | None = None
-        if weight is not None and (
-            self.auto_pos_weight or (self.reduction == "mean" and vectorize)
-        ):
-            valid_mask = weight if is_bool_weight else (weight > 0)
-
-        # Vectorised per-channel pos_weight computation.
-        pos_weight_tensor = None
-        if self.auto_pos_weight:
-            if valid_mask is None:
-                pos_counts = (target > 0).sum(dim=reduce_dims).float()
-                total_per_ch = float(target.numel() // C)
-                neg_counts = total_per_ch - pos_counts
-            else:
-                valid_b = (
-                    valid_mask
-                    if valid_mask.shape == target.shape
-                    else torch.broadcast_to(valid_mask, target.shape)
-                )
-                valid_counts = valid_b.sum(dim=reduce_dims)
-                pos_counts = ((target > 0) & valid_b).sum(dim=reduce_dims).float()
-                neg_counts = valid_counts.float() - pos_counts
-
-            pw = torch.where(
-                pos_counts > 0,
-                (neg_counts / pos_counts.clamp_min(1)).clamp(max=self.max_pos_weight),
-                torch.ones_like(pos_counts),
-            )
-            # (1, C, 1, ..., 1) for broadcasting; cast to input dtype for AMP
-            pos_weight_tensor = pw.reshape(1, C, *([1] * (target.ndim - 2))).to(input.dtype)
-
-        bce = F.binary_cross_entropy_with_logits(
-            input,
-            target,
-            pos_weight=pos_weight_tensor,
-            reduction="none",
-        )
-
-        if self.reduction == "mean" and vectorize:
-            acc_dtype = torch.promote_types(bce.dtype, torch.float32)
-            if valid_mask is None:
-                sums = bce.sum(dim=reduce_dims, dtype=acc_dtype)
-                count_val = max(1, bce.numel() // C)
-                return (sums / float(count_val)).sum().to(bce.dtype)
-            valid_b = (
-                valid_mask
-                if valid_mask.shape == bce.shape
-                else torch.broadcast_to(valid_mask, bce.shape)
-            )
-            if is_bool_weight:
-                masked = torch.where(valid_b, bce, bce.new_zeros(()))
-            else:
-                w_b = (
-                    weight
-                    if weight is not None and weight.shape == bce.shape
-                    else torch.broadcast_to(weight, bce.shape)
-                )
-                masked = torch.where(valid_b, bce * w_b, bce.new_zeros(()))
-            sums = masked.sum(dim=reduce_dims, dtype=acc_dtype)
-            counts = (
-                valid_counts
-                if (valid_counts is not None and target.shape == bce.shape)
-                else valid_b.sum(dim=reduce_dims)
-            )
-            return (sums / counts.clamp_min(1)).sum().to(bce.dtype)
-
-        w_for_loop: torch.Tensor | None = None
-        if weight is not None:
-            if is_bool_weight:
-                valid_b = (
-                    weight if weight.shape == bce.shape else torch.broadcast_to(weight, bce.shape)
-                )
-                bce = torch.where(valid_b, bce, bce.new_zeros(()))
-                w_for_loop = (
-                    valid_b if (weight.ndim == bce.ndim and weight.shape[1] == 1) else weight
-                )
-            else:
-                valid_b = weight > 0
-                if valid_b.shape != bce.shape:
-                    valid_b = torch.broadcast_to(valid_b, bce.shape)
-                w_b = weight if weight.shape == bce.shape else torch.broadcast_to(weight, bce.shape)
-                bce = torch.where(valid_b, bce * w_b, bce.new_zeros(()))
-                w_for_loop = w_b if (weight.ndim == bce.ndim and weight.shape[1] == 1) else weight
-
-        # Per-channel reduction, then sum across channels.
-        total = input.new_tensor(0.0)
-        for c in range(C):
-            ch_bce = bce[:, c : c + 1, ...]
-            ch_w = w_for_loop[:, c : c + 1, ...] if w_for_loop is not None else None
-            total = total + _reduce_weighted_tensor(ch_bce, ch_w, self.reduction)
-
-        return total
-
-
 class ScnpLoss(nn.Module):
     """Same-Class Neighbor Penalization (SCNP) loss for binary/affinity channels.
 
@@ -556,7 +409,7 @@ class SoftClDiceLoss(nn.Module):
     Soft clDice loss using differentiable skeletonization.
 
     Supports optional activation on logits (`sigmoid=True` or `softmax=True`),
-    MONAI-style, before topology computation.
+    before topology computation.
     Targets must be dense maps (one-hot or soft labels); single-channel class-index
     targets are accepted and converted to one-hot for multi-class predictions.
 

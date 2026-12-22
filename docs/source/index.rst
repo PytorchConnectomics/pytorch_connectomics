@@ -5,12 +5,12 @@ PyTorch Connectomics Documentation
 
 .. note::
    **Version 2.0 is here!** PyTorch Connectomics has been completely rewritten with PyTorch Lightning orchestration
-   and MONAI medical imaging tools. See the :ref:`installation guide <Installation>` for updated instructions.
+   and MedNeXt models. See the :ref:`installation guide <Installation>` for updated instructions.
 
 `PyTorch Connectomics <https://github.com/PytorchConnectomics/pytorch_connectomics>`_ is a deep learning
 framework for automatic and semi-automatic annotation of connectomics datasets, powered by
 `PyTorch <https://pytorch.org/>`_, `PyTorch Lightning <https://lightning.ai/>`_, and
-`MONAI <https://monai.io/>`_. This repository is actively developed and maintained by
+`MedNeXt <https://github.com/PytorchConnectomics/MedNeXt>`_. This repository is actively developed and maintained by
 `Donglai Wei's group <https://donglaiw.github.io/>`_ at Boston College.
 
 The field of connectomics aims to reconstruct the wiring diagram of the brain by mapping neuronal
@@ -25,7 +25,6 @@ What's New in v2.0
 PyTorch Connectomics v2.0 brings major architectural improvements:
 
 - ⚡ **PyTorch Lightning Integration**: Distributed training, mixed-precision, and automatic optimization
-- 🏥 **MONAI Integration**: Medical imaging models, transforms, and losses
 - 🔧 **Hydra Configuration**: Type-safe, composable configuration management
 - 📦 **Architecture Registry**: Easy model management and extensibility
 - 🔬 **MedNeXt Models**: State-of-the-art ConvNeXt-based models (MICCAI 2023)
@@ -38,8 +37,6 @@ Key Features
 **Modern Architecture**
 
 - PyTorch Lightning for training orchestration
-- MONAI for medical imaging domain expertise
-- Clean separation of concerns: Lightning (shell) + MONAI (toolbox)
 
 **Training & Optimization**
 
@@ -51,7 +48,6 @@ Key Features
 
 **Models & Architectures**
 
-- **MONAI Models**: BasicUNet3D, UNet, UNETR, Swin UNETR
 - **MedNeXt**: ConvNeXt-based models (S/B/M/L variants)
 - Custom architecture support through registry system
 - Deep supervision for multi-scale loss computation
@@ -59,7 +55,7 @@ Key Features
 **Data Processing**
 
 - Support for HDF5, TIFF, Zarr formats
-- MONAI-based augmentations for volumetric data
+- PyTorch augmentations for volumetric data
 - Efficient caching and preprocessing
 - Multi-scale and multi-task label handling
 
@@ -180,7 +176,7 @@ If you're upgrading from v1.0, key changes include:
 
 - **Configuration**: Hydra/OmegaConf configuration system
 - **Training**: PyTorch Lightning for orchestration
-- **Models**: MONAI native models with registry system
+- **Models**: MedNeXt presets and custom architectures
 - **Entry point**: ``scripts/main.py``
 
 v2.0 uses:

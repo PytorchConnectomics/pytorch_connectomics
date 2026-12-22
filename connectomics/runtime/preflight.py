@@ -16,23 +16,12 @@ from ..data.processing.build import (
     count_stacked_label_transform_channels,
 )
 from ..inference.output import SUPPORTED_SAVE_BACKENDS
-from ..models.architectures.registry import get_architecture_info
 from ..utils.channel_slices import infer_min_required_channels, resolve_channel_indices
 from ..utils.model_outputs import (
     get_inference_channel_activations,
     get_inference_select_channel,
     resolve_output_heads,
 )
-
-
-def _architecture_supports_deep_supervision(arch_type: str) -> bool:
-    """Infer deep-supervision support from architecture registry metadata."""
-    arch_info = get_architecture_info().get(arch_type)
-    if arch_info is None:
-        return True
-
-    module_name = arch_info.get("module", "")
-    return not module_name.endswith("monai_models")
 
 
 def validate_runtime_coherence(cfg) -> None:
@@ -297,18 +286,6 @@ def validate_runtime_coherence(cfg) -> None:
                 "Cross-section validation failed: model.out_channels is "
                 f"{out_channels}, but resolved pipeline components require at least "
                 f"{required_max} channels ({details})."
-            )
-
-    deep_supervision = (
-        getattr(model_loss_cfg, "deep_supervision", False) if model_loss_cfg else False
-    )
-    if deep_supervision:
-        arch_type = getattr(cfg.model.arch, "type", "")
-        if not _architecture_supports_deep_supervision(arch_type):
-            raise ValueError(
-                "Cross-section validation failed: model.loss.deep_supervision=True but "
-                f"architecture '{arch_type}' does not support deep supervision. "
-                "Use MedNeXt/RSUNet or disable deep supervision."
             )
 
     decoding_cfg = getattr(cfg, "decoding", None)

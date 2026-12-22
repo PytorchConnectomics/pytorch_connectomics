@@ -31,6 +31,22 @@ def test_reader(script, tmp_path, dtype, with_halo):
         script._read_segmentation_xyz(path, shape, dtype=dtype)
 
 
+@pytest.mark.parametrize("compression", ["gzip", "none"])
+def test_write_cropped_segmentation(script, tmp_path, compression):
+    import h5py
+
+    # Two 1024x1024 uint64 planes per 16 MiB slab, with a partial final slab.
+    source = np.zeros((5, 1026, 1026), dtype="u8")
+    source[:, :, 17] = np.arange(5)[:, None] + 2**34
+    crop = source[:, 1:-1, 1:-1]
+    path = tmp_path / "out.h5"
+    script._write_array(path, crop, "seg", compression)
+    with h5py.File(path) as f:
+        assert f["seg"].compression == (None if compression == "none" else compression)
+        for actual, expected in zip(f["seg"], crop):
+            np.testing.assert_array_equal(actual, expected)
+
+
 def test_auto_bound(script):
     assert script._resolve_seg_dtype("auto", 2**32 - 1 - 60, (3, 4, 5)) == np.uint32
     assert script._resolve_seg_dtype("auto", 2**32 - 60, (3, 4, 5)) == np.uint64
@@ -131,3 +147,122 @@ def test_input_released_before_subprocess(script, tmp_path, monkeypatch):
     monkeypatch.setattr(script.subprocess, "run", fake_run)
     script._run_abiss_ws(predictions_czyx=holder, **kwargs)
     assert holder == []
+
+
+@pytest.mark.parametrize("storage", ["source", "destination"])
+@pytest.mark.parametrize("batched", [False, True])
+@pytest.mark.parametrize("channels", [[2, 0, 3], [0], [0, 1, 2]])
+def test_direct_hdf5_layout(script, tmp_path, storage, batched, channels):
+    import h5py
+
+    data = np.arange(4 * 5 * 6 * 7, dtype="f2").reshape(4, 5, 6, 7)
+    path = tmp_path / "input.h5"
+    with h5py.File(path, "w") as f:
+        f.create_dataset("aff", data=data[None] if batched else data, compression="gzip")
+    raw = tmp_path / "aff.raw"
+    assert script._stage_hdf5(path, "aff", raw, channels, storage) == (9, 8, 7)
+    expected = script._to_abiss_affinity(data, channels, storage).T
+    padded = np.pad(expected, ((0, 0), (1, 1), (1, 1), (1, 1)))
+    np.testing.assert_array_equal(np.fromfile(raw, dtype="f4"), padded.ravel())
+
+
+def test_stale_workdir_output_is_never_consumed(script, tmp_path, monkeypatch):
+    stale = tmp_path / f"seg_{script._ABISS_TAG}.data"
+    np.ones(60, dtype=np.uint64).tofile(stale)
+    monkeypatch.setattr(script.subprocess, "run", lambda *a, **kw: None)
+    with pytest.raises(FileNotFoundError):
+        script._run_abiss_ws(**run_kwargs(tmp_path))
+
+
+def test_single_batch_threshold_is_applied_and_indexed(script, tmp_path, monkeypatch):
+    import sys
+
+    inp, out = tmp_path / "in.npy", tmp_path / "out.npy"
+    np.save(inp, np.ones((3, 5, 4, 3), dtype=np.float32))
+
+    def fake_run(cmd, cwd, check):
+        assert cmd[-1] == "0.42"
+        np.ones(60, dtype=np.uint64).tofile(Path(cwd) / f"seg_{script._ABISS_TAG}.data")
+
+    monkeypatch.setattr(script.subprocess, "run", fake_run)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "ws",
+            "--input",
+            str(inp),
+            "--output",
+            str(out),
+            "--ws-binary",
+            sys.executable,
+            "--ws-merge-thresholds",
+            "0.42",
+        ],
+    )
+    assert script.main() == 0
+    assert np.load(tmp_path / "out_mt0.npy").shape == (5, 4, 3)
+    assert not out.exists()
+
+
+def test_marked_output_prevents_double_shift_or_reorder(script, tmp_path):
+    import h5py
+
+    path = tmp_path / "input.h5"
+    with h5py.File(path, "w") as f:
+        data = f.create_dataset("main", data=np.ones((3, 2, 3, 4)))
+        data.attrs["edge_storage"] = "destination"
+        data.attrs["affinity_offsets_zyx"] = [[0, 0, -1], [0, -1, 0], [-1, 0, 0]]
+    for storage, channels in (("source", None), ("destination", [2, 1, 0])):
+        with pytest.raises(ValueError, match="ABISS"):
+            script._stage_hdf5(path, "main", tmp_path / "aff.raw", channels, storage)
+        with pytest.raises(ValueError, match="ABISS"):
+            script._read_array(path, "main", channels, storage)
+
+
+def test_zarr_and_crackle_roundtrip(script, tmp_path):
+    crackle = pytest.importorskip("crackle")
+    zarr = pytest.importorskip("zarr")
+
+    aff = np.random.default_rng(3).random((3, 4, 5, 6), dtype=np.float32)
+    zarr_in = tmp_path / "aff.zarr"
+    zarr.create_array(zarr_in, data=aff, overwrite=True)
+    np.testing.assert_array_equal(script._read_array(zarr_in, None), aff)
+    with pytest.raises(KeyError):
+        script._read_array(zarr_in, "main")
+
+    seg = np.arange(4 * 5 * 6, dtype=np.uint32).reshape(4, 5, 6)
+    ckl_out = tmp_path / "seg.ckl"
+    script._write_array(ckl_out, seg, "main")
+    np.testing.assert_array_equal(crackle.decompress(ckl_out.read_bytes()), seg)
+
+    zarr_out = tmp_path / "seg.zarr"
+    script._write_array(zarr_out, seg, "main")
+    np.testing.assert_array_equal(np.asarray(zarr.open(zarr_out, mode="r")), seg)
+    with pytest.raises(FileExistsError):
+        script._write_array(zarr_out, seg, "main")
+
+    # Group default falls back to "0" (OME-Zarr from deploy/infer), while explicit missing raises KeyError.
+    grp = tmp_path / "grp.zarr"
+    root = zarr.open_group(grp, mode="w")
+    root.create_array("0", data=aff)
+    np.testing.assert_array_equal(script._read_array(grp, None), aff)
+    with pytest.raises(KeyError):
+        script._open_zarr_array(grp, "missing")
+    raw = tmp_path / "zarr_aff.raw"
+    assert script._stage_hdf5(zarr_in, None, raw, None, "destination") == (8, 7, 6)
+    # Single-channel probability streaming matches _probability_edges exactly.
+    import h5py
+
+    prob = np.random.default_rng(4).random((1, 4, 5, 6), dtype=np.float32)
+    prob_h5 = tmp_path / "prob.h5"
+    with h5py.File(prob_h5, "w") as f:
+        f["main"] = prob
+    raw_p = tmp_path / "prob_aff.raw"
+    assert script._stage_hdf5(prob_h5, "main", raw_p, [0], "destination") == (8, 7, 6)
+    got = np.memmap(raw_p, dtype="f4", mode="r", shape=(3, 6, 7, 8))[:, 1:-1, 1:-1, 1:-1]
+    exp = np.zeros_like(got)
+    script._probability_edges(prob[0].T, exp.T)
+    np.testing.assert_allclose(got, exp, atol=1e-6)
+    with pytest.raises(OSError, match="/dev/shm"):
+        script._check_shm_space((10000, 10000, 10000), 4, 1)

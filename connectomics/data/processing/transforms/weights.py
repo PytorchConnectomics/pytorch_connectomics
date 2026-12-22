@@ -4,7 +4,8 @@ from __future__ import annotations
 
 from typing import Any, Dict, Sequence
 
-from connectomics.utils.monai_compat import KeysCollection, MapTransform, require_optional_packages
+from connectomics.utils.dependencies import require_optional_packages
+from connectomics.utils.transforms import KeysCollection, MapTransform
 
 __all__ = [
     "ComputeBinaryRatioWeightd",
@@ -13,7 +14,7 @@ __all__ = [
 
 
 class ComputeBinaryRatioWeightd(MapTransform):
-    """Compute binary ratio weights using MONAI MapTransform."""
+    """Compute binary ratio weights using MapTransform."""
 
     def __init__(
         self,
@@ -38,7 +39,7 @@ class ComputeBinaryRatioWeightd(MapTransform):
 
 
 class ComputeUNet3DWeightd(MapTransform):
-    """Compute UNet3D weights using MONAI MapTransform."""
+    """Compute UNet3D weights using MapTransform."""
 
     def __init__(
         self,

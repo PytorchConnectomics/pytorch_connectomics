@@ -1,8 +1,7 @@
 """
 Pure functions for connectomics-specific augmentation operations.
 
-All functions operate on numpy arrays only (no MONAI, no config, no dict keys).
-MONAI transform wrappers in transforms.py delegate to these functions.
+All functions operate on numpy arrays only (no config, no dict keys).
 """
 
 from __future__ import annotations
@@ -113,7 +112,7 @@ def apply_misalignment_rotation(
         split_idx: section index at which to split
         mode: 'slip' (single section) or 'translation' (block rotation)
     """
-    from connectomics.utils.monai_compat import require_optional_packages
+    from connectomics.utils.dependencies import require_optional_packages
 
     require_optional_packages("apply_misalignment_rotation", [("cv2", "opencv-python-headless")])
     import cv2
@@ -146,7 +145,7 @@ def _warp_section(
     interpolation: int,
 ) -> np.ndarray:
     """Apply the same affine transform to a 2D slice or channel-first stack."""
-    from connectomics.utils.monai_compat import require_optional_packages
+    from connectomics.utils.dependencies import require_optional_packages
 
     require_optional_packages("_warp_section", [("cv2", "opencv-python-headless")])
     import cv2
@@ -355,7 +354,7 @@ def apply_gaussian_blur(
     sigma: float,
 ) -> np.ndarray:
     """Apply 2D Gaussian blur to a slice or channel-first stack."""
-    from connectomics.utils.monai_compat import require_optional_packages
+    from connectomics.utils.dependencies import require_optional_packages
 
     require_optional_packages("apply_gaussian_blur", [("cv2", "opencv-python-headless")])
     import cv2
@@ -411,7 +410,7 @@ def apply_motion_blur(
     section_indices: np.ndarray,
 ) -> np.ndarray:
     """Apply motion blur kernel to specified sections of a 3D volume."""
-    from connectomics.utils.monai_compat import require_optional_packages
+    from connectomics.utils.dependencies import require_optional_packages
 
     require_optional_packages("apply_motion_blur", [("cv2", "opencv-python-headless")])
     import cv2
@@ -461,7 +460,7 @@ def apply_cutblur(
     downsample_z: bool,
 ) -> np.ndarray:
     """Apply CutBlur: downsample then upsample a cuboid region."""
-    from connectomics.utils.monai_compat import require_optional_packages
+    from connectomics.utils.dependencies import require_optional_packages
 
     require_optional_packages("apply_cutblur", [("scipy", "scipy")])
     from scipy.ndimage import zoom

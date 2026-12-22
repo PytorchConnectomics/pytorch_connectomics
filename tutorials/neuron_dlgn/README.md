@@ -10,20 +10,20 @@ Everything runs on CPU in one script, [`decode_aff.py`](decode_aff.py):
 | step | does | writes |
 |---|---|---|
 | `fetch` | reads a box of the affinity layer (3 channels, uint8) and, with `--em`, the EM | `aff.h5`, `em.h5`, `box.json` |
-| `decode` | ABISS watershed fragments, waterz mean-affinity agglomeration at each threshold, small-segment clean-up | `frag_h<H>.h5`, `seg_h<H>_t<t>.h5`, `decode.json` |
+| `decode` | ABISS watershed fragments, PyTC mean-affinity agglomeration at each threshold, small-segment clean-up | `frag_h<H>.h5`, `seg_h<H>_t<t>.h5`, `decode.json` |
 | `evaluate` | PyTC morphology analysis of every `seg_*.h5`; one table of merge and split proxies | `eval/`, `sweep.json`, `$OUT/sweep.md` |
 | `publish` | one segmentation -> precomputed layer at the box's position | the layer |
 
 ## Install
 
-The `pytc` environment (see the top-level README) plus `waterz`, `cloud-volume` and a built
+The `pytc` environment (see the top-level README) plus `cloud-volume` and a built
 checkout of the PytorchConnectomics [ABISS fork](https://github.com/PytorchConnectomics/abiss)
 (`build/ws` inside it). The reference decodes were made with this fork at `4f484fc`. Use
 it to reproduce them. A replay with seung-lab/abiss produced more fragments and a lower score.
 
 ```bash
 conda activate pytc
-pip install waterz cloud-volume
+pip install cloud-volume
 git clone https://github.com/PytorchConnectomics/abiss && cd abiss
 git checkout 4f484fce8698735b5b7ffb0c64cc7b65baa8f3c4
 mkdir build && cd build && cmake .. && make && cd ../..
@@ -77,12 +77,13 @@ quick-start box.
 - **`--ws-high`**: the ABISS watershed's high threshold. Affinities above it are treated as
   certainly inside one object when seeding the fragments; a lower value gives fewer, larger
   fragments.
-- **`--thresholds`** `t`: waterz merges neighbouring fragments while their mean boundary
-  affinity is above `1 - t`, re-scoring edges after every merge. Higher `t` merges more.
+- **`--thresholds`** `t`: mean-affinity agglomeration (`agglomerate_mean_affinity`) merges
+  neighbouring fragments while their mean boundary affinity is above `1 - t`, re-scoring edges
+  after every merge. Higher `t` merges more.
 
 The low watershed threshold (0.001), the fragment size (1000 voxels merged at mean affinity
 0.05) and the final minimum segment size (`--crumb 1000`) are fixed. Keep the low threshold tiny:
-waterz's region graph skips label 0, so voxels the watershed leaves at 0 stay unlabelled.
+agglomeration skips label 0, so voxels the watershed leaves at 0 stay unlabelled.
 
 `evaluate` reports, per segmentation:
 

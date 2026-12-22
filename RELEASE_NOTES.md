@@ -141,7 +141,7 @@ crop, inference took 164 s instead of 270 s and adapted Rand error moved from 0.
 - **Import graph is closed.** `_ALLOWED_PACKAGE_IMPORTS` in
   `tests/unit/test_v3_guardrails.py` lists every allowed package edge and has no
   exceptions. Nothing below `runtime/` imports it.
-- **Decoding and evaluation import without torch, MONAI or Lightning.** A CPU decode or
+- **Decoding and evaluation import without torch or Lightning.** A CPU decode or
   scoring job needs no deep-learning stack. Evaluation metrics are numpy, computed once
   per volume.
 - **Decode-only and cached-prediction runs use `run_prediction_replay`**, a plain loop

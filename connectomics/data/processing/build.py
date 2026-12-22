@@ -8,7 +8,7 @@ from typing import Any, Dict, List, Optional
 import torch
 from omegaconf import DictConfig, ListConfig, OmegaConf
 
-from connectomics.utils.monai_compat import Compose, MapTransform
+from connectomics.utils.transforms import Compose, MapTransform
 
 from .affinity import resolve_affinity_offsets_from_kwargs
 from .transforms import MultiTaskLabelTransformd
@@ -185,7 +185,7 @@ def count_predicted_label_transform_channels(cfg: Any = None, **kwargs: Any) -> 
     return total
 
 
-def create_label_transform_pipeline(cfg: Any = None, **kwargs: Any) -> MapTransform:
+def create_label_transform_pipeline(cfg: Any = None, **kwargs: Any) -> MapTransform | Compose:
     """Create a label transformation pipeline from config."""
     if cfg is None:
         cfg = {}

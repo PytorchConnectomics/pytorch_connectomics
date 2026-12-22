@@ -19,9 +19,7 @@ If any required input is missing, stop and ask.
 1. Read `connectomics/models/architectures/registry.py` for the
    `@register_architecture("name")` decorator interface.
 
-2. Pick the closest existing wrapper as your template:
-   `monai_models.py` (MONAI-style), `mednext_models.py`
-   (predefined-size), or `rsunet.py` (raw PyTorch).
+2. Use `mednext_models.py` as a template for the builder and model wrapper.
 
 3. Add a builder function decorated with
    `@register_architecture("<name>")` in a new or existing file under

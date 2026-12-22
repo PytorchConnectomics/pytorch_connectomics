@@ -1,4 +1,4 @@
-"""Unit tests for PR-06: RSUNet DS ordering/depth, CPU nnUNet, torchmetrics Dice, sigmoid val."""
+"""Unit tests for PR-06: CPU nnUNet, torchmetrics Dice, sigmoid val."""
 
 from __future__ import annotations
 
@@ -7,134 +7,12 @@ from types import SimpleNamespace
 import pytest
 import torch
 import torch.nn as nn
-from omegaconf import OmegaConf
 
-from connectomics.config.schema.model import ModelConfig
 from connectomics.config.schema.root import Config
 from connectomics.evaluation.context import EvaluationContext
 from connectomics.evaluation.metric_execution import compute_binary_metrics
 from connectomics.models.architectures import nnunet_models
-from connectomics.models.architectures.rsunet import RSUNet, build_rsunet_iso
 from connectomics.training.lightning.model import ConnectomicsModule
-
-
-@pytest.mark.parametrize("depth", [3, 4, 5, 6])
-def test_rsunet_deep_supervision_ordering_and_depth_scaling(depth: int):
-    """RSUNet emits ds_1..ds_k finest-to-coarsest without channel mismatch for depth 3..6."""
-    width = [4 * (i + 1) for i in range(depth + 1)]
-    down_factors = [(1, 2, 2)] * depth
-    model = RSUNet(
-        in_channels=1,
-        out_channels=2,
-        width=width,
-        down_factors=down_factors,
-        norm="group",
-        num_groups=4,
-        deep_supervision=True,
-    )
-
-    expected_ds_count = min(4, depth)
-    assert model.output_scales == 1 + expected_ds_count
-
-    x = torch.randn(1, 1, 4, 64, 64, requires_grad=True)
-    outputs = model(x)
-    assert isinstance(outputs, dict)
-    expected_keys = {"output", *(f"ds_{k}" for k in range(1, expected_ds_count + 1))}
-    assert set(outputs.keys()) == expected_keys
-    assert outputs["output"].shape == (1, 2, 4, 64, 64)
-
-    for k in range(1, expected_ds_count + 1):
-        expected_hw = 64 // (2**k)
-        assert outputs[f"ds_{k}"].shape == (1, 2, 4, expected_hw, expected_hw)
-
-    loss = torch.stack([v.square().mean() for v in outputs.values()]).sum()
-    loss.backward()
-    assert x.grad is not None and torch.isfinite(x.grad).all()
-
-    model_no_ds = RSUNet(
-        in_channels=1,
-        out_channels=2,
-        width=width,
-        down_factors=down_factors,
-        norm="group",
-        num_groups=4,
-        deep_supervision=False,
-    )
-    assert model_no_ds.output_scales == 1
-    out_single = model_no_ds(torch.randn(1, 1, 4, 64, 64))
-    assert isinstance(out_single, torch.Tensor)
-    assert out_single.shape == (1, 2, 4, 64, 64)
-
-
-@pytest.mark.parametrize("prefix", ["", "model."])
-def test_rsunet_loads_legacy_coarsest_first_ds_heads(prefix: str):
-    """Checkpoints saved with the old coarsest-first ds_heads order load into the new order."""
-
-    def _make() -> nn.Module:
-        net = RSUNet(
-            in_channels=1,
-            out_channels=2,
-            width=[4, 8, 12, 16],
-            norm="group",
-            num_groups=4,
-            deep_supervision=True,
-        )
-        return nn.ModuleDict({"model": net}) if prefix else net
-
-    torch.manual_seed(0)
-    source = _make()
-    current = source.state_dict()
-    ds_prefix = f"{prefix}ds_heads."
-    num_heads = 3
-    legacy = {}
-    for key, value in current.items():
-        if key.startswith(ds_prefix):
-            idx, rest = key[len(ds_prefix) :].split(".", 1)
-            key = f"{ds_prefix}{num_heads - 1 - int(idx)}.{rest}"
-        legacy[key] = value
-    # Old order: ds_heads[0] reads the deepest level (width[3] = 16 channels).
-    assert legacy[f"{ds_prefix}0.weight"].shape[1] == 16
-
-    torch.manual_seed(1)
-    target = _make()
-    target.load_state_dict(legacy, strict=True)
-    for key, value in target.state_dict().items():
-        assert torch.equal(value, current[key]), key
-
-    # Current-order checkpoints are loaded untouched.
-    torch.manual_seed(2)
-    target = _make()
-    target.load_state_dict(current, strict=True)
-    for key, value in target.state_dict().items():
-        assert torch.equal(value, current[key]), key
-
-
-def test_build_rsunet_iso_wires_depth_2d_and_activation_kwargs():
-    """build_rsunet_iso forwards depth_2d, kernel_2d, act_init, and act_negative_slope."""
-    model_cfg = OmegaConf.structured(ModelConfig)
-    model_cfg.in_channels = 1
-    model_cfg.out_channels = 2
-    model_cfg.rsunet.width = [4, 8, 12]
-    model_cfg.rsunet.norm = "group"
-    model_cfg.rsunet.num_groups = 4
-    model_cfg.rsunet.activation = "prelu"
-    model_cfg.rsunet.act_init = 0.125
-    model_cfg.rsunet.depth_2d = 1
-    model_cfg.rsunet.kernel_2d = [1, 3, 3]
-
-    model_prelu = build_rsunet_iso(SimpleNamespace(model=model_cfg))
-    input_convs = [m for m in model_prelu.input_conv.modules() if isinstance(m, nn.Conv3d)]
-    assert input_convs and all(m.kernel_size == (1, 3, 3) for m in input_convs)
-    prelu_modules = [m for m in model_prelu.modules() if isinstance(m, nn.PReLU)]
-    assert prelu_modules
-    assert all(torch.allclose(m.weight.detach(), torch.tensor([0.125])) for m in prelu_modules)
-
-    model_cfg.rsunet.activation = "leakyrelu"
-    model_cfg.rsunet.act_negative_slope = 0.2
-    model_lrelu = build_rsunet_iso(SimpleNamespace(model=model_cfg))
-    lrelu_modules = [m for m in model_lrelu.modules() if isinstance(m, nn.LeakyReLU)]
-    assert lrelu_modules
-    assert all(m.negative_slope == pytest.approx(0.2) for m in lrelu_modules)
 
 
 def test_build_nnunet_stays_device_neutral_on_cpu(tmp_path, monkeypatch):

@@ -59,7 +59,6 @@ if ! "$PY" -c "import connectomics, omegaconf, em_erl, tinybrain, chunkiterator"
   (cd "$REPO" && "$PY" -m pip install -q -e .)
   export GIT_TERMINAL_PROMPT=0
   "$PY" -m pip install -q lightning cloud-volume tensorstore kimimaro zarr h5py tinybrain \
-    "git+https://github.com/PytorchConnectomics/MedNeXt.git" \
     "git+https://github.com/seung-lab/chunk_iterator#egg=chunk-iterator" \
     "git+https://github.com/PytorchConnectomics/em_erl.git"
 fi

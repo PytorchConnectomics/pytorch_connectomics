@@ -224,14 +224,12 @@ def test_preflight_rejects_unsupported_save_backend_before_inference():
 def test_compute_test_metrics_checks_label_shape_before_expensive_metrics(monkeypatch):
     """A label/prediction shape mismatch raises before tube/morphology/NERL are computed."""
     computed: list[str] = []
-    from connectomics.evaluation import morphology, tube
-
-    for module, name in (
-        (tube, "compute_tube_metrics"),
-        (morphology, "compute_morphology_metrics"),
-        (eval_report, "compute_nerl_metrics"),
-    ):
-        monkeypatch.setattr(module, name, lambda *a, _name=name, **kw: computed.append(_name))
+    for module in ("tube", "morphology", "nerl"):
+        name = f"compute_{module}_metrics"
+        monkeypatch.setattr(
+            f"connectomics.evaluation.{module}.{name}",
+            lambda *a, _name=name, **kw: computed.append(_name),
+        )
     context = EvaluationContext(
         cfg=Config(),
         evaluation_cfg=SimpleNamespace(metrics=["tube", "morphology", "nerl", "adapted_rand"]),

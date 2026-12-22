@@ -460,6 +460,7 @@ def test_no_volume_sized_scratch(name, function, budget, monkeypatch):
     # Scaled down with the volume, as the defaults are sized for full volumes.
     monkeypatch.setattr(sn, "_COUNT_PIECE_VOXELS", 1 << 12)
     monkeypatch.setattr(sn, "_COUNT_PENDING_PAIRS", 1 << 10)
+    monkeypatch.setattr(sn, "_DENSE_COUNT_VOXELS", 1 << 12)
     monkeypatch.setattr(oracle, "_RELABEL_PIECE_VOXELS", 1 << 12, raising=False)
     peak = _peak_bytes(lambda: function(seg, gt))
     assert peak < budget * seg.size, f"{name}: peak {peak / seg.size:.1f} bytes per voxel"

@@ -82,9 +82,9 @@ def test_axes_validation():
     assert RandAxisPermuted(keys=["image"], axes=[2, 1, 0]).axes is None
 
 
-def test_monai_yx_affine_keeps_planes():
-    """rotate_range [pi,0,0] + shear [0,0,0,s,0,s] never mixes Z (MONAI convention)."""
-    from monai.transforms import RandAffined
+def test_cpu_yx_affine_keeps_planes():
+    """rotate_range [pi,0,0] + shear [0,0,0,s,0,s] never mixes Z."""
+    from connectomics.data.augmentation._fast_transforms import RandAffined
 
     n = 16
     vol = np.broadcast_to(np.arange(n, dtype=np.float32)[:, None, None], (n, n, n))[None].copy()

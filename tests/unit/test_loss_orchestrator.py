@@ -2011,7 +2011,7 @@ def test_match_target_to_output_preserves_large_int64_ids():
 
 def test_fable_n1_n2_n7_n8_masked_single_ch_dice_ce_tversky_soft_ce_and_mse():
     """Regressions for PR #24 Fable review N1, N2, N7, N8."""
-    from monai.losses import DiceCELoss, DiceLoss, TverskyLoss
+    from connectomics.models.losses.overlap import DiceCELoss, DiceLoss, TverskyLoss
 
     # N1: 1-channel DiceCELoss(sigmoid=True) under a mask must not crash on loss_fn.bce
     dc1 = DiceCELoss(sigmoid=True)

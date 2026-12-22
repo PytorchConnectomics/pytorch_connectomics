@@ -1,7 +1,7 @@
 """
-MONAI-native intensity, normalization and mixing transforms for connectomics augmentation.
+PyTorch intensity, normalization and mixing transforms for connectomics augmentation.
 
-Each transform is a thin MONAI wrapper that delegates business logic
+Each transform is a thin wrapper that delegates business logic
 to pure functions in augment_ops.py.
 """
 
@@ -12,7 +12,7 @@ from typing import Any, Dict, Optional, Sequence, Tuple, Union
 import numpy as np
 import torch
 
-from connectomics.utils.monai_compat import KeysCollection, MapTransform, RandomizableTransform
+from connectomics.utils.transforms import KeysCollection, MapTransform, RandomizableTransform
 
 from . import augment_ops
 from .transform_utils import from_numpy as _from_numpy
@@ -479,7 +479,7 @@ class RandMixupd(RandomizableTransform, MapTransform):
     """Random Mixup — linear interpolation between batch samples.
 
     Warning: This transform requires a batch dimension (ndim >= 4) and at least
-    2 samples along that dimension. In standard per-sample MONAI pipelines
+    2 samples along that dimension. In standard per-sample pipelines
     (where each dict is one sample with ndim=3), this is a no-op. For true
     cross-sample mixup, use a collate-level or batch-level transform instead.
     """

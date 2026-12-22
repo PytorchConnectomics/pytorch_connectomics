@@ -16,6 +16,7 @@ class MedNeXtConfig:
     do_res_up_down: bool = True
     block_counts: List[int] = field(default_factory=lambda: [2, 2, 2, 2, 2, 2, 2, 2, 2])
     checkpoint_style: Optional[str] = None
+    # "group" normalizes each sample, "batch" pools the batch (large batches only), or "layer".
     norm: str = "group"
     dim: str = "3d"
     grn: bool = False

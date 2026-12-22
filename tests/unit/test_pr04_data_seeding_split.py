@@ -13,7 +13,6 @@ import numpy as np
 import pytest
 import pytorch_lightning as pl
 import torch
-from monai.transforms import Compose, MapTransform, RandomizableTransform
 from torch.utils.data import DataLoader
 
 from connectomics.config import Config
@@ -32,6 +31,7 @@ from connectomics.training.lightning.data import (
 )
 from connectomics.training.lightning.data_factory import create_datamodule
 from connectomics.training.lightning.model import ConnectomicsModule
+from connectomics.utils.transforms import Compose, MapTransform, RandomizableTransform
 
 # ---------------------------------------------------------------------------
 # Helpers (module-level so DataLoader worker pickling/forking works cleanly)
@@ -79,15 +79,15 @@ def _write_zarr_volume(path: Path, data: np.ndarray) -> str:
 
 
 class _RecordWorkerRngd(MapTransform, RandomizableTransform):
-    """MONAI Randomizable transform recording worker RNG draws and thread limits."""
+    """Randomizable transform recording worker RNG draws and thread limits."""
 
     def __init__(self, keys=("image",)):
         MapTransform.__init__(self, keys)
         RandomizableTransform.__init__(self, prob=1.0)
-        self._monai_draw = 0
+        self._transform_draw = 0
 
     def randomize(self, data: Any = None) -> None:
-        self._monai_draw = int(self.R.randint(0, 2**31 - 1))
+        self._transform_draw = int(self.R.randint(0, 2**31 - 1))
 
     def __call__(self, data: Dict[str, Any]) -> Dict[str, Any]:
         d = dict(data)
@@ -95,7 +95,7 @@ class _RecordWorkerRngd(MapTransform, RandomizableTransform):
         worker_info = torch.utils.data.get_worker_info()
         worker_id = -1 if worker_info is None else int(worker_info.id)
         d["worker_id"] = torch.tensor(worker_id, dtype=torch.int64)
-        d["monai_draw"] = torch.tensor(self._monai_draw, dtype=torch.int64)
+        d["transform_draw"] = torch.tensor(self._transform_draw, dtype=torch.int64)
         d["py_draw"] = torch.tensor(random.randint(0, 2**31 - 1), dtype=torch.int64)
         d["np_draw"] = torch.tensor(int(np.random.randint(0, 2**31 - 1)), dtype=torch.int64)
         d["omp_threads"] = torch.tensor(int(os.environ.get("OMP_NUM_THREADS", "0")))
@@ -220,7 +220,7 @@ def test_keep_input_on_cpu_preserves_list_batches_and_disabled_mode_moves_all(mo
 def _collect_epoch_records(loader: DataLoader) -> Dict[str, List[int]]:
     records: Dict[str, List[int]] = {
         "worker_id": [],
-        "monai_draw": [],
+        "transform_draw": [],
         "py_draw": [],
         "np_draw": [],
         "patch_sig": [],
@@ -232,7 +232,7 @@ def _collect_epoch_records(loader: DataLoader) -> Dict[str, List[int]]:
     for batch in loader:
         for i in range(len(batch["worker_id"])):
             records["worker_id"].append(int(batch["worker_id"][i]))
-            records["monai_draw"].append(int(batch["monai_draw"][i]))
+            records["transform_draw"].append(int(batch["transform_draw"][i]))
             records["py_draw"].append(int(batch["py_draw"][i]))
             records["np_draw"].append(int(batch["np_draw"][i]))
             records["patch_sig"].append(int(torch.round(batch["image"][i, 0, 0, 0, 0]).item()))
@@ -280,9 +280,13 @@ def test_worker_seeding_two_epochs_two_runs(tmp_path, persistent_workers):
     assert all(v == 1 for v in run_a_ep0["openblas_threads"])
     assert all(v == 1 for v in run_a_ep0["torch_threads"])
 
-    # Worker 0 != Worker 1 across MONAI R, Python random, NumPy random, and crop locations.
-    w0_monai = [d for w, d in zip(run_a_ep0["worker_id"], run_a_ep0["monai_draw"]) if w == 0]
-    w1_monai = [d for w, d in zip(run_a_ep0["worker_id"], run_a_ep0["monai_draw"]) if w == 1]
+    # Worker 0 != Worker 1 across R, Python random, NumPy random, and crop locations.
+    w0_transform = [
+        d for w, d in zip(run_a_ep0["worker_id"], run_a_ep0["transform_draw"]) if w == 0
+    ]
+    w1_transform = [
+        d for w, d in zip(run_a_ep0["worker_id"], run_a_ep0["transform_draw"]) if w == 1
+    ]
     w0_py = [d for w, d in zip(run_a_ep0["worker_id"], run_a_ep0["py_draw"]) if w == 0]
     w1_py = [d for w, d in zip(run_a_ep0["worker_id"], run_a_ep0["py_draw"]) if w == 1]
     w0_np = [d for w, d in zip(run_a_ep0["worker_id"], run_a_ep0["np_draw"]) if w == 0]
@@ -290,13 +294,13 @@ def test_worker_seeding_two_epochs_two_runs(tmp_path, persistent_workers):
     w0_patch = [d for w, d in zip(run_a_ep0["worker_id"], run_a_ep0["patch_sig"]) if w == 0]
     w1_patch = [d for w, d in zip(run_a_ep0["worker_id"], run_a_ep0["patch_sig"]) if w == 1]
 
-    assert w0_monai != w1_monai
+    assert w0_transform != w1_transform
     assert w0_py != w1_py
     assert w0_np != w1_np
     assert w0_patch != w1_patch
 
     # Epoch 0 != Epoch 1 under both persistent_workers=False and persistent_workers=True.
-    assert run_a_ep0["monai_draw"] != run_a_ep1["monai_draw"]
+    assert run_a_ep0["transform_draw"] != run_a_ep1["transform_draw"]
     assert run_a_ep0["py_draw"] != run_a_ep1["py_draw"]
     assert run_a_ep0["np_draw"] != run_a_ep1["np_draw"]
     assert run_a_ep0["patch_sig"] != run_a_ep1["patch_sig"]
@@ -341,24 +345,24 @@ def test_validation_reseeding_patch_dataset_across_epochs(tmp_path, persistent_w
     b0, b1, _ = _run_val_epochs(base_seed=777)
 
     assert a0["patch_sig"] != a1["patch_sig"]
-    assert a0["monai_draw"] != a1["monai_draw"]
+    assert a0["transform_draw"] != a1["transform_draw"]
     assert a0["patch_sig"] == a0_rep["patch_sig"]
-    assert a0["monai_draw"] == a0_rep["monai_draw"]
+    assert a0["transform_draw"] == a0_rep["transform_draw"]
     assert a0["patch_sig"] == b0["patch_sig"]
-    assert a0["monai_draw"] == b0["monai_draw"]
+    assert a0["transform_draw"] == b0["transform_draw"]
     assert a1["patch_sig"] == b1["patch_sig"]
-    assert a1["monai_draw"] == b1["monai_draw"]
+    assert a1["transform_draw"] == b1["transform_draw"]
 
 
 @pytest.mark.parametrize("persistent_workers", [False, True])
 def test_validation_reseeding_iter_num_dataset_across_epochs(tmp_path, persistent_workers):
-    from monai.data import Dataset as MonaiDataset
-    from monai.transforms import RandSpatialCropd
+    from connectomics.utils.transforms import Dataset as RecordDataset
+    from connectomics.utils.transforms import RandSpatialCropd
 
     vol = _encode_coord_volume((24, 24, 24)).astype(np.float32)[None, ...]
 
     def _run_val_epochs(base_seed: int):
-        base_ds = MonaiDataset(
+        base_ds = RecordDataset(
             data=[{"image": vol.copy()}],
             transform=Compose(
                 [
@@ -391,11 +395,11 @@ def test_validation_reseeding_iter_num_dataset_across_epochs(tmp_path, persisten
     b0, b1 = _run_val_epochs(base_seed=909)
 
     assert a0["patch_sig"] != a1["patch_sig"]
-    assert a0["monai_draw"] != a1["monai_draw"]
+    assert a0["transform_draw"] != a1["transform_draw"]
     assert a0["patch_sig"] == b0["patch_sig"]
-    assert a0["monai_draw"] == b0["monai_draw"]
+    assert a0["transform_draw"] == b0["transform_draw"]
     assert a1["patch_sig"] == b1["patch_sig"]
-    assert a1["monai_draw"] == b1["monai_draw"]
+    assert a1["transform_draw"] == b1["transform_draw"]
 
 
 # ---------------------------------------------------------------------------

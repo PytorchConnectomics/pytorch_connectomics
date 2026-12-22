@@ -26,7 +26,7 @@ def noise_curve(planes: list[np.ndarray]) -> tuple[np.ndarray, np.ndarray]:
 
     These are the points ``estimate_noise_model`` fits a line to.
     """
-    from connectomics.utils.monai_compat import require_optional_packages
+    from connectomics.utils.dependencies import require_optional_packages
 
     require_optional_packages("noise_curve", [("scipy", "scipy")])
     from scipy import ndimage

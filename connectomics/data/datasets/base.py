@@ -11,8 +11,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import torch.utils.data
 
-from connectomics.utils.monai_compat import Compose, ensure_tuple_rep
-from connectomics.utils.monai_compat import set_rnd as monai_set_rnd
+from connectomics.utils.transforms import Compose, ensure_tuple_rep, set_rnd
 
 from .crop_sampling import center_crop_position, random_crop_position
 
@@ -176,11 +175,9 @@ class PatchDataset(torch.utils.data.Dataset):
         # Remove None values so downstream code doesn't see phantom entries
         data = {k: v for k, v in data.items() if v is not None}
 
-        # Avoid truthiness check (`if self.transforms:`): MONAI Compose.__len__() calls
-        # flatten() -> Compose(...), which resets every Randomizable transform's RNG state!
         if self.transforms is not None:
             if sample_seed is not None:
-                monai_set_rnd(self.transforms, seed=sample_seed)
+                set_rnd(self.transforms, seed=sample_seed)
             data = self.transforms(data)
 
         return data

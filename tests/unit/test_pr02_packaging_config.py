@@ -68,7 +68,8 @@ def test_load_config_accepts_direct_pkg_uri():
 
     cfg = load_config("pkg://connectomics/config/minimal_demo.yaml")
     assert cfg.experiment_name == "minimal_demo"
-    assert cfg.default.model.arch.type == "monai_unet"
+    assert cfg.default.model.arch.type == "mednext_custom"
+    assert cfg.default.data.augmentation.backend == "native"
 
 
 def test_pkg_uri_rejects_traversal_and_missing_resource(tmp_path):
@@ -84,6 +85,23 @@ def test_pkg_uri_rejects_traversal_and_missing_resource(tmp_path):
     missing.write_text("_base_:\n  - pkg://connectomics/config/does_not_exist.yaml\n")
     with pytest.raises(FileNotFoundError, match="Base config not found"):
         load_config(missing)
+
+
+def test_abiss_profile_matches_deployment(tmp_path):
+    from connectomics.config import load_config, resolve_default_profiles
+
+    path = tmp_path / "abiss.yaml"
+    path.write_text(
+        "_base_: [pkg://connectomics/config/all_profiles.yaml]\ndefault:\n  pipeline_profile: abiss\n"
+    )
+    cfg = resolve_default_profiles(load_config(path), mode="train")
+    deploy = resolve_default_profiles(
+        load_config(Path(__file__).parents[2] / "deploy/train/affinity.yaml"), mode="train"
+    )
+    assert cfg.model.arch.type == "mednext"
+    assert cfg.model.out_channels == deploy.model.out_channels == 3
+    assert cfg.data.label_transform.targets == deploy.data.label_transform.targets
+    assert cfg.data.label_transform.erosion == deploy.data.label_transform.erosion == 0
 
 
 def test_pipeline_profile_aff9_loads_cleanly(tmp_path):

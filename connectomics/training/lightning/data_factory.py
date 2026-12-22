@@ -12,7 +12,8 @@ from ...data.augmentation.build import (
     build_train_transforms,
     build_val_transforms,
 )
-from ...utils.monai_compat import Compose, require_monai, require_optional_packages
+from ...utils.dependencies import require_optional_packages
+from ...utils.transforms import Compose
 from .aux_precompute import _populate_split_label_aux_if_needed
 from .data import ConnectomicsDataModule, SimpleDataModule
 from .data_builders import (
@@ -94,11 +95,7 @@ def create_datamodule(
         validate_native_backend_config,
     )
 
-    if dataset_type_name == "filename":
-        require_monai("dataset_type='filename'")
     native = mode == "train" and is_native_augmentation_backend(cfg)
-    if mode == "train" and not native:
-        require_monai("data.augmentation.backend='monai' (switch to 'native' for native loaders)")
     if cfg.data.nnunet_preprocessing.enabled:
         require_optional_packages("nnunet_preprocessing", [("scipy", "scipy")])
 

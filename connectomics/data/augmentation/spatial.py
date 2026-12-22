@@ -1,9 +1,4 @@
-"""
-MONAI-native spatial (geometric) transforms for connectomics augmentation.
-
-Each transform is a thin MONAI wrapper that delegates business logic
-to pure functions in augment_ops.py.
-"""
+"""Paired spatial transforms for connectomics augmentation."""
 
 from __future__ import annotations
 
@@ -14,7 +9,7 @@ import numpy as np
 import torch
 import torchvision.transforms.functional as tvf
 
-from connectomics.utils.monai_compat import KeysCollection, MapTransform, RandomizableTransform
+from connectomics.utils.transforms import KeysCollection, MapTransform, RandomizableTransform
 
 from . import augment_ops
 from .transform_utils import from_numpy as _from_numpy
@@ -195,7 +190,7 @@ class RandCopyPasted(RandomizableTransform, MapTransform):
 
     @staticmethod
     def _generate_binary_structure():
-        from connectomics.utils.monai_compat import require_optional_packages
+        from connectomics.utils.dependencies import require_optional_packages
 
         require_optional_packages("RandCopyPasted", [("scipy", "scipy")])
         from scipy.ndimage import generate_binary_structure
@@ -385,7 +380,7 @@ class ResizeByFactord(MapTransform):
         align_corners: Optional[bool] = None,
         allow_missing_keys: bool = False,
     ) -> None:
-        from connectomics.utils.monai_compat import ensure_tuple_rep
+        from connectomics.utils.transforms import ensure_tuple_rep
 
         super().__init__(keys, allow_missing_keys)
         self.scale_factors = scale_factors
@@ -462,15 +457,15 @@ def _band_toeplitz_1d(kernel: np.ndarray, length: int, scale: float = 1.0) -> np
     return mat
 
 
-class RandElasticd(MapTransform, RandomizableTransform):
-    """Fast elastic deformation matching MONAI's Rand2DElasticd / Rand3DElasticd.
+def _gaussian_kernel(sigma: float) -> torch.Tensor:
+    """Integrate the Gaussian over each voxel, truncating at three sigma."""
+    radius = int(sigma * 3.0 + 0.5)
+    edges = torch.arange(-radius, radius + 2, dtype=torch.float32) - 0.5
+    return (edges / (math.sqrt(2) * max(sigma, 1e-8))).erf().diff() * 0.5
 
-    For 3D CPU volumes, computes the exact MONAI ``GaussianFilter(3, sigma, 3.0)``
-    smoothed displacement field ONCE across all keys using separable 2D OpenCV filtering
-    plus a BLAS GEMM along Z (with pure-PyTorch 3-axis BLAS fallback), then resamples via
-    exact per-slice 3D trilinear/nearest ``cv2.remap`` when per-slice Z displacement is
-    small, or float32 OOB-reflected ``F.grid_sample`` otherwise.
-    """
+
+class RandElasticd(MapTransform, RandomizableTransform):
+    """Smooth one displacement field per crop and reuse it across all keys."""
 
     def __init__(
         self,
@@ -483,7 +478,7 @@ class RandElasticd(MapTransform, RandomizableTransform):
         mode: str | Sequence[str] = "bilinear",
         padding_mode: str = "reflection",
     ):
-        from connectomics.utils.monai_compat import ensure_tuple_rep
+        from connectomics.utils.transforms import ensure_tuple_rep
 
         MapTransform.__init__(self, keys, allow_missing_keys)
         RandomizableTransform.__init__(self, prob)
@@ -495,42 +490,11 @@ class RandElasticd(MapTransform, RandomizableTransform):
         self._fast_rng = np.random.Generator(np.random.SFC64(int(self.R.randint(0, 2**31 - 1))))
         self._base_2d_cache: dict[tuple[int, int], tuple[np.ndarray, np.ndarray]] = {}
         self._base_grid_cache: dict[tuple[int, int, int, str], torch.Tensor] = {}
-        self._pending_random_state: tuple[Any, Any] | None = None
 
     def set_random_state(self, seed=None, state=None):
         super().set_random_state(seed=seed, state=state)
         self._fast_rng = np.random.Generator(np.random.SFC64(int(self.R.randint(0, 2**31 - 1))))
-        self._pending_random_state = (seed, state)
-        if hasattr(self, "_inner_transform"):
-            self._inner_transform.set_random_state(seed=seed, state=state)
         return self
-
-    def _build_inner_transform(self):
-        from monai.transforms import Rand2DElasticd, Rand3DElasticd
-
-        if self.do_2d:
-            inner = Rand2DElasticd(
-                keys=self.keys,
-                prob=1.0,
-                spacing=self.sigma_range,
-                magnitude_range=self.magnitude_range,
-                mode=self.mode,
-                padding_mode=self.padding_mode,
-                allow_missing_keys=self.allow_missing_keys,
-            )
-            inner.rand_2d_elastic.resampler.dtype = torch.float32
-            return inner
-        inner = Rand3DElasticd(
-            keys=self.keys,
-            prob=1.0,
-            sigma_range=self.sigma_range,
-            magnitude_range=self.magnitude_range,
-            mode=self.mode,
-            padding_mode=self.padding_mode,
-            allow_missing_keys=self.allow_missing_keys,
-        )
-        inner.rand_3d_elastic.resampler.dtype = torch.float32
-        return inner
 
     def _smooth_displacement_3d(
         self,
@@ -538,17 +502,12 @@ class RandElasticd(MapTransform, RandomizableTransform):
         sigma: float,
         magnitude: float,
     ) -> np.ndarray:
-        """Compute exact MONAI ``GaussianFilter(3, sigma, 3.0)(offset) * magnitude``."""
-        from monai.networks.layers.convutils import gaussian_1d
-
         D, H, W = sp_size
         # Sample in [-0.5, 0.5] and fuse the 2x factor into Kd alongside magnitude.
         off = self._fast_rng.random((3, D, H, W), dtype=np.float32)
         off -= np.float32(0.5)
 
-        k_t = gaussian_1d(torch.tensor(sigma, dtype=torch.float32), truncated=3.0)
-        # Match MONAI GaussianFilter(3, sigma, 3.0), which uses unnormalized gaussian_1d.
-        k_np = k_t.numpy().astype(np.float32, copy=False)
+        k_np = _gaussian_kernel(sigma).numpy()
 
         try:
             import cv2
@@ -853,50 +812,40 @@ class RandElasticd(MapTransform, RandomizableTransform):
                     np.add(s0, s1, out=out[c, d])
         return out
 
-    def _can_use_fast_3d(self, d: Dict[str, Any]) -> Tuple[bool, Optional[Tuple[int, int, int]]]:
-        if self.do_2d:
-            return False, None
-        sp_size: Optional[Tuple[int, int, int]] = None
-        for key, mode, pad_mode in self.key_iterator(d, self.mode, self.padding_mode):
-            if key not in d:
-                continue
-            item = d[key]
-            if isinstance(item, torch.Tensor) and item.requires_grad:
-                return False, None
-            if item.ndim != 4:
-                return False, None
-            cur_sp = (int(item.shape[1]), int(item.shape[2]), int(item.shape[3]))
-            if sp_size is None:
-                sp_size = cur_sp
-            elif cur_sp != sp_size:
-                return False, None
-            if str(mode) not in ("bilinear", "nearest"):
-                return False, None
-            if str(pad_mode) not in ("reflection", "border", "zeros"):
-                return False, None
-        return (sp_size is not None), sp_size
-
     def __call__(self, data):
         d = dict(data)
         self.randomize(None)
         if not self._do_transform:
             return d
 
-        can_fast, sp_size = self._can_use_fast_3d(d)
-        if not can_fast or sp_size is None:
-            if not hasattr(self, "_inner_transform"):
-                self._inner_transform = self._build_inner_transform()
-                if self._pending_random_state is not None:
-                    seed, state = self._pending_random_state
-                    self._inner_transform.set_random_state(seed=seed, state=state)
-            return self._inner_transform(d)
+        from ._fast_transforms import _reflect_norm_grid_oob_, sample_grid
 
-        from connectomics.utils.monai_compat import MetaTensor
-
-        from ._fast_transforms import _reflect_norm_grid_oob_, _sample_nearest_int_3d
-
+        keys = list(self.key_iterator(d, self.mode, self.padding_mode))
+        if not keys:
+            return d
+        shape = d[keys[0][0]].shape[1:]
+        if len(shape) != (2 if self.do_2d else 3) or any(
+            d[k].shape[1:] != shape for k, _, _ in keys
+        ):
+            raise ValueError("Elastic deformation requires matching channel-first spatial shapes")
         sigma = float(self.R.uniform(self.sigma_range[0], self.sigma_range[1]))
         magnitude = float(self.R.uniform(self.magnitude_range[0], self.magnitude_range[1]))
+        if self.do_2d:
+            h, w = shape
+            noise = self._fast_rng.random((2, 1, h, w), dtype=np.float32)
+            kernel = _gaussian_kernel(sigma).view(1, 1, 1, -1)
+            field = torch.from_numpy(noise).mul_(2).sub_(1)
+            for k in (kernel, kernel.transpose(2, 3)):
+                field = torch.nn.functional.conv2d(field, k, padding="same")
+            grid = torch.nn.functional.affine_grid(
+                torch.eye(2, 3)[None], (1, 1, h, w), align_corners=False
+            )
+            grid += field.movedim(0, -1) * torch.tensor([2 * magnitude / w, 2 * magnitude / h])
+            for key, mode, padding in keys:
+                d[key] = sample_grid(d[key], grid, mode, padding)
+            return d
+
+        sp_size = (int(shape[0]), int(shape[1]), int(shape[2]))
         disp = self._smooth_displacement_3d(sp_size, sigma, magnitude)
 
         max_dz = float(np.abs(disp[0]).max())
@@ -910,11 +859,7 @@ class RandElasticd(MapTransform, RandomizableTransform):
         D, H, W = sp_size
         grid_cache: dict[tuple[str, str], torch.Tensor] = {}
         cv2_coords = None
-        key_entries = [
-            (key, str(mode), str(pad_mode))
-            for key, mode, pad_mode in self.key_iterator(d, self.mode, self.padding_mode)
-            if key in d
-        ]
+        key_entries = [(k, str(m), str(p)) for k, m, p in keys]
         all_cv2 = (
             has_cv2
             and max_dz <= 2.5
@@ -922,7 +867,11 @@ class RandElasticd(MapTransform, RandomizableTransform):
                 pad_str == "reflection"
                 and (
                     (not isinstance(d[key], torch.Tensor))
-                    or (d[key].device.type == "cpu" and d[key].dtype != torch.bfloat16)
+                    or (
+                        d[key].device.type == "cpu"
+                        and d[key].dtype != torch.bfloat16
+                        and not d[key].requires_grad
+                    )
                 )
                 for key, _mode_str, pad_str in key_entries
             )
@@ -931,24 +880,16 @@ class RandElasticd(MapTransform, RandomizableTransform):
         for key, mode_str, pad_str in key_entries:
             item = d[key]
             is_cpu = (not isinstance(item, torch.Tensor)) or item.device.type == "cpu"
-            is_bf16 = isinstance(item, torch.Tensor) and item.dtype == torch.bfloat16
+            use_torch = isinstance(item, torch.Tensor) and (
+                item.dtype == torch.bfloat16 or item.requires_grad
+            )
 
-            if has_cv2 and is_cpu and not is_bf16 and pad_str == "reflection" and max_dz <= 2.5:
+            if has_cv2 and is_cpu and not use_torch and pad_str == "reflection" and max_dz <= 2.5:
                 if cv2_coords is None:
                     cv2_coords = self._prepare_cv2_coords(disp if all_cv2 else disp.copy())
                 if isinstance(item, torch.Tensor):
-                    src = item.as_tensor() if isinstance(item, MetaTensor) else item
-                    arr_np = src.detach().numpy()
-                    out_np = self._resample_3d_cv2(arr_np, cv2_coords, mode_str)
-                    out_t = torch.from_numpy(out_np)
-                    d[key] = (
-                        MetaTensor(
-                            out_t,
-                            meta=item.meta,
-                            applied_operations=item.applied_operations,
-                        )
-                        if isinstance(item, MetaTensor)
-                        else out_t
+                    d[key] = torch.from_numpy(
+                        self._resample_3d_cv2(item.numpy(), cv2_coords, mode_str)
                     )
                 else:
                     d[key] = self._resample_3d_cv2(np.ascontiguousarray(item), cv2_coords, mode_str)
@@ -975,45 +916,7 @@ class RandElasticd(MapTransform, RandomizableTransform):
                 grid_cache[gkey] = grid_use
 
             grid_pad = "border" if pad_str == "reflection" else pad_str
-            if isinstance(item, torch.Tensor):
-                src = item.as_tensor() if isinstance(item, MetaTensor) else item
-                orig_dtype = src.dtype
-                if mode_str == "nearest" and not orig_dtype.is_floating_point:
-                    out_t = _sample_nearest_int_3d(src, grid_use, grid_pad)
-                else:
-                    out_t = torch.nn.functional.grid_sample(
-                        src.to(torch.float32).unsqueeze(0),
-                        grid_use,
-                        mode=mode_str,
-                        padding_mode=grid_pad,
-                        align_corners=False,
-                    )[0]
-                    if orig_dtype == torch.bfloat16:
-                        out_t = out_t.to(orig_dtype)
-                d[key] = (
-                    MetaTensor(
-                        out_t,
-                        meta=item.meta,
-                        applied_operations=item.applied_operations,
-                    )
-                    if isinstance(item, MetaTensor)
-                    else out_t
-                )
-            else:
-                arr = np.ascontiguousarray(item)
-                if mode_str == "nearest" and np.issubdtype(arr.dtype, np.integer):
-                    out_t = _sample_nearest_int_3d(torch.from_numpy(arr), grid_use, grid_pad)
-                    out_np = out_t.numpy()
-                else:
-                    out_t = torch.nn.functional.grid_sample(
-                        torch.from_numpy(arr.astype(np.float32, copy=False)).unsqueeze(0),
-                        grid_use,
-                        mode=mode_str,
-                        padding_mode=grid_pad,
-                        align_corners=False,
-                    )[0]
-                    out_np = out_t.numpy()
-                d[key] = out_np
+            d[key] = sample_grid(item, grid_use, mode_str, grid_pad)
 
         return d
 

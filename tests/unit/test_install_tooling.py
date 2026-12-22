@@ -21,34 +21,41 @@ check_install = _load("pytc_check_install", REPO / "scripts" / "check_install.py
 gpu_install = _load("pytc_gpu_install", REPO / "scripts" / "install_gpu.py")
 
 
-def test_gpu_profile_uses_pinned_mednext_without_optional_tools():
+def test_gpu_profile_uses_bundled_mednext_and_specialized_train_libs():
     deps = gpu_install.gpu_requirements()
+    infer_deps = gpu_install.gpu_requirements(profile="infer")
     assert any(dep.startswith("pytorch-lightning>=") for dep in deps)
     for profile in ("gpu", "train", "infer"):
         requirements = gpu_install.gpu_requirements(profile=profile)
-        for excluded in ("monai", "opencv-python-headless", "scikit-image", "scipy", "pytc-bench"):
-            assert not any(dep.startswith(excluded) for dep in requirements)
+        assert not any(dep.startswith("monai") for dep in requirements)
+        for extra in (
+            "opencv-python-headless",
+            "scikit-image",
+            "scipy",
+            "kimimaro",
+            "edt",
+            "fill-voids",
+            "fastmorph",
+            "crackle-codec",
+            "mahotas",
+            "pytc-bench",
+            "matplotlib",
+            "nibabel",
+            "optuna",
+        ):
+            found = any(
+                dep.startswith(f"{extra}>=") or dep.startswith(f"{extra} @ ")
+                for dep in requirements
+            )
+            assert found == (profile != "infer"), f"{extra} mismatch for profile={profile}"
         for required in ("tifffile>=2021.11.2", "connected-components-3d", "fastremap"):
             assert any(dep.startswith(required) for dep in requirements)
         assert any(dep.startswith("tensorboard") for dep in requirements) == (profile != "infer")
     assert any(dep.startswith("tensorboard>=") for dep in deps)
-    assert any(dep.endswith("MedNeXt.git@" + gpu_install.MEDNEXT_REF) for dep in deps)
-    assert gpu_install.gpu_requirements(mednext_from_source=True) == deps[:-1]
-    infer_deps = gpu_install.gpu_requirements(mednext_from_source=True, profile="infer")
-    assert all(not dep.startswith("tensorboard") for dep in infer_deps)
+    assert all("mednext" not in dep.lower() for dep in deps)
     dockerfile = (REPO / "docker" / "Dockerfile").read_text()
-    assert f"ARG MEDNEXT_REF={gpu_install.MEDNEXT_REF}" in dockerfile
-    for extra in (
-        "neuroglancer",
-        "kimimaro",
-        "fastmorph",
-        "crackle",
-        "mahotas",
-        "matplotlib",
-        "nibabel",
-        "waterz",
-        "abiss",
-    ):
+    assert "MedNeXt.git" not in dockerfile
+    for extra in ("neuroglancer", "waterz", "abiss"):
         assert extra not in " ".join(deps).lower()
         assert extra not in " ".join(infer_deps).lower()
 
@@ -81,48 +88,74 @@ def test_gpu_check_does_not_probe_full_profile(monkeypatch):
             "cc3d",
             "fastremap",
             "tifffile",
-            "nnunet_mednext",
+            "connectomics.models.architectures.mednext",
             "connectomics.augment",
             "connectomics.runtime.cli",
             "connectomics.training.lightning.model",
             "connectomics.inference.manager",
         ):
             assert "import " + module in checks
-        for module in ("monai", "cv2", "skimage", "scipy", "kimimaro", "mahotas"):
-            assert "import " + module not in checks
+        for module in (
+            "cv2",
+            "skimage",
+            "scipy",
+            "kimimaro",
+            "edt",
+            "fill_voids",
+            "fastmorph",
+            "crackle",
+            "mahotas",
+            "pytc_bench",
+            "matplotlib",
+            "nibabel",
+            "optuna",
+        ):
+            assert ("import " + module in checks) == (profile != "infer")
+        assert "import monai" not in checks
     assert "import connectomics.augment" in train_checks
     assert "import tensorboard" in train_checks
     assert "import tensorboard" not in infer_checks
-    assert "import nnunet_mednext" in infer_checks
-    for excluded in ("import kimimaro", "import mahotas", "import neuroglancer"):
-        assert excluded not in train_checks
-        assert excluded not in infer_checks
-    assert "kimimaro" in check_install.CORE_MODULES
+    assert "import connectomics.models.architectures.mednext" in infer_checks
+    assert "import neuroglancer" not in train_checks
+    assert "import neuroglancer" not in infer_checks
+    assert {"monai", "kimimaro", "skimage", "mahotas", "cv2"}.isdisjoint(check_install.CORE_MODULES)
     assert "connectomics.augment" in check_install.CORE_MODULES
 
 
-def test_dockerfile_minimal_targets_for_train_infer_decode():
+def test_dockerfile_targets_for_snemi_train_infer_decode():
     dockerfile = (REPO / "docker" / "Dockerfile").read_text()
-    assert "FROM base AS base-prune" in dockerfile
-    assert "FROM scratch AS base-slim" in dockerfile
-    assert "COPY --from=base-prune / /" in dockerfile
-    infer_stage = dockerfile.split("FROM base-slim AS gpu-infer", 1)[1].split(
+    assert "FROM base AS base-prune" not in dockerfile
+    assert "FROM scratch AS base-slim" not in dockerfile
+    infer_stage = dockerfile.split("FROM base AS gpu-infer", 1)[1].split(
+        "FROM ubuntu:24.04 AS abiss-build", 1
+    )[0]
+    decode_stage = dockerfile.split("FROM ubuntu:24.04 AS cpu-decode", 1)[1].split(
+        "FROM abiss-build AS abiss-full", 1
+    )[0]
+    abiss_full_stage = dockerfile.split("FROM abiss-build AS abiss-full", 1)[1].split(
         "FROM gpu-infer AS gpu-train", 1
     )[0]
     train_stage = dockerfile.split("FROM gpu-infer AS gpu-train", 1)[1].split(
         "FROM gpu-train AS gpu-runtime", 1
-    )[0]
-    decode_stage = dockerfile.split("FROM ubuntu:24.04 AS cpu-decode", 1)[1].split(
-        "FROM base AS full", 1
     )[0]
     assert "g++" in infer_stage
     assert "--profile infer" in infer_stage
     assert "cpp_builder.get_cpp_compiler()" in dockerfile
     assert "check_worker.py infer" in infer_stage
     assert "--profile train" in train_stage
+    assert "waterz.git" not in dockerfile
+    assert '"waterz"' in dockerfile
+    assert "-DEXTRACT_SIZE=ON" in abiss_full_stage
+    assert "--target ws acme agg" in abiss_full_stage
+    assert "COPY --from=abiss-full /opt/abiss/build-full/ws /opt/abiss/build/ws" in train_stage
+    assert "COPY --from=abiss-full /opt/abiss/build-full/acme /opt/abiss/build/acme" in train_stage
+    assert "COPY --from=abiss-full /opt/abiss/build-full/agg /opt/abiss/build/agg" in train_stage
+    assert "COPY --from=abiss-build /opt/abiss/build64/ws64 /opt/abiss/build64/ws64" in train_stage
     assert "check_worker.py train" in train_stage
+    assert "check_training_pipelines.py" in train_stage.split("RUN ! ldd /opt/abiss/build/ws")[1]
     assert "/opt/abiss/build/ws" in decode_stage
     assert "/opt/abiss/build64/ws64" in decode_stage
+    assert "acme" not in decode_stage and "agg" not in decode_stage
     assert "pip install" not in decode_stage
     assert "COPY --from=decoder-deps /opt/decoder" in decode_stage
     assert "connectomics.decoding.abiss_runner" in decode_stage

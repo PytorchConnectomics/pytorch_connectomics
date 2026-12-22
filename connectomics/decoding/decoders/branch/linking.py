@@ -13,7 +13,7 @@ from collections import Counter
 
 import numpy as np
 
-from connectomics.data.processing.bbox import apply_lut
+from connectomics.data.processing.bbox import apply_lut, merge_id
 from connectomics.data.processing.iou import segs_to_iou
 
 __all__ = ["branch_link"]
@@ -148,14 +148,8 @@ def _apply(
     out = seg if inplace else seg.copy()
     if not len(pairs):
         return out.astype(np.uint32, copy=False)
-    try:
-        from waterz import merge_id
-    except ImportError as exc:  # pragma: no cover - environment/dependency error.
-        raise ImportError(
-            "branch_link requires the repository's waterz package to be installed"
-        ) from exc
 
-    relabel = np.asarray(merge_id(pairs[:, 0], pairs[:, 1]))
+    relabel = merge_id(pairs[:, 0], pairs[:, 1])
     lut = np.arange(int(out.max()) + 1, dtype=out.dtype)
     prefix = min(len(relabel), len(lut))
     lut[:prefix] = relabel[:prefix]

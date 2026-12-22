@@ -11,6 +11,13 @@ label_profiles:
       - name: instance_edt
         kwargs:
           mode: "2d"
+  label_abiss:
+    erosion: 0
+    targets:
+      - name: affinity
+        kwargs:
+          offsets: ["0-0-1", "0-1-0", "1-0-0"]
+          affinity_mode: deepem
   label_affinity_9:
     erosion: 1
     targets:

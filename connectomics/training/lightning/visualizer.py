@@ -13,7 +13,7 @@ import numpy as np
 import torch
 import torchvision.utils as vutils
 
-from ...utils.monai_compat import is_package_available
+from ...utils.dependencies import is_package_available
 
 try:
     from torch.utils.tensorboard import SummaryWriter

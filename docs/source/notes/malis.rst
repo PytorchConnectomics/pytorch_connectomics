@@ -117,7 +117,7 @@ components**, and MALIS then injects spurious negative-constraint
 edges inside one true instance.
 
 Setting ``label_transform.emit_gt_seg: true`` adds a small
-``CopyItemsd`` MONAI transform immediately after the existing
+``CopyItemsd`` transform immediately after the existing
 ``SegErosionInstanced`` step, snapshotting the post-augmentation,
 post-erosion segmentation as ``batch["gt_seg"]``. The loss
 orchestrator forwards it to MalisLoss, which:

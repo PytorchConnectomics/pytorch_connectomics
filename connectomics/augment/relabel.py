@@ -46,39 +46,20 @@ def relabel_patch_local(
     if arr.size == 0:
         return arr.astype(np.int32, copy=False)
 
-    if np.issubdtype(arr.dtype, np.unsignedinteger):
-        hi = int(arr.max())
-        if hi <= max_exact_id:
-            return arr.astype(np.int32, copy=False)
-        pos = arr > 0
-        if not np.any(pos):
-            return np.zeros(arr.shape, dtype=np.int32)
-        uniq, inv = np.unique(arr[pos], return_inverse=True)
-        out_dtype = np.int32 if len(uniq) <= max_exact_id else np.int64
-        out = np.zeros(arr.shape, dtype=out_dtype)
-        out[pos] = (inv + 1).astype(out_dtype, copy=False)
-        return out
+    if not np.issubdtype(arr.dtype, np.integer):
+        raise TypeError(f"relabel_patch_local expects an integer array, got dtype={arr.dtype}")
+    lo = 0 if np.issubdtype(arr.dtype, np.unsignedinteger) else int(arr.min())
+    if lo >= -1 and int(arr.max()) <= max_exact_id:
+        return arr.astype(np.int32, copy=False)
 
-    if np.issubdtype(arr.dtype, np.integer):
-        lo = int(arr.min())
-        hi = int(arr.max())
-        if lo >= -1 and hi <= max_exact_id:
-            return arr.astype(np.int32, copy=False)
-        pos = arr > 0
-        if not np.any(pos):
-            out = np.zeros(arr.shape, dtype=np.int32)
-            if lo < 0:
-                out[arr < 0] = -1
-            return out
-        uniq, inv = np.unique(arr[pos], return_inverse=True)
-        out_dtype = np.int32 if len(uniq) <= max_exact_id else np.int64
-        out = np.zeros(arr.shape, dtype=out_dtype)
-        if lo < 0:
-            out[arr < 0] = -1
-        out[pos] = (inv + 1).astype(out_dtype, copy=False)
-        return out
-
-    raise TypeError(f"relabel_patch_local expects an integer array, got dtype={arr.dtype}")
+    pos = arr > 0
+    uniq, inv = np.unique(arr[pos], return_inverse=True)
+    out = np.zeros(arr.shape, dtype=np.int32 if len(uniq) <= max_exact_id else np.int64)
+    if lo < 0:
+        out[arr < 0] = -1
+    inv += 1
+    out[pos] = inv
+    return out
 
 
 def normalize_image_gpu(

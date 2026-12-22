@@ -13,7 +13,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple, Union, cast
 
 import numpy as np
 
-from connectomics.utils.monai_compat import Compose
+from connectomics.utils.transforms import Compose
 
 from .base import PatchDataset
 from .split import pad_volume_to_size, parse_volume_crop, slices_to_bounds

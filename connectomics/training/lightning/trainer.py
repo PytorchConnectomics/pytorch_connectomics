@@ -384,6 +384,8 @@ def create_trainer(
         accelerator=lightning_accelerator,
         devices=trainer_devices,
         strategy=strategy,
+        # Affects only networks with batch normalization.
+        sync_batchnorm=requested_devices > 1,
         precision=trainer_precision,
         benchmark=cfg.optimization.benchmark,
         deterministic=cfg.optimization.deterministic,

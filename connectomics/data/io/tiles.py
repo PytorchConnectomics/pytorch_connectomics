@@ -93,7 +93,7 @@ def reconstruct_volume_from_tiles(
                     continue
 
                 if tile_ratio != 1:
-                    from ...utils.monai_compat import require_optional_packages
+                    from ...utils.dependencies import require_optional_packages
 
                     require_optional_packages("tile_ratio resizing", [("scipy", "scipy")])
                     from scipy.ndimage import zoom

@@ -13,11 +13,19 @@ python scripts/check_install.py      # must end with "PASS"
 pytc --demo                         # one training step on the CPU
 ```
 
+The package includes the MedNeXt network in PyTorch. No separate model install is needed.
+The demo runs a small MedNeXt on synthetic data. Use `pip install -e '.[analysis]'`
+for scientific image processing and evaluation. The dev installer includes
+analysis and test tools.
+
+See [dedicated workers](deploy/README.md) for a smaller training image,
+ONNX Runtime inference and CPU-only decoding.
+
 ## GPU training and raw inference
 
 For a worker running from this checkout, create a dedicated environment.
 The installer selects a PyTorch wheel, installs the training and inference
-packages with pinned MedNeXt, and runs the GPU profile checks.
+packages with the built-in MedNeXt, and runs the GPU profile checks.
 
 ```bash
 python install.py --install-type gpu --env-name pytc-gpu
@@ -30,7 +38,7 @@ On an existing Python 3.11 or 3.12 PyTorch image, use
 `python scripts/install_gpu.py` followed by `python scripts/check_install.py --gpu`.
 Keep the source checkout available and run commands from its root. This profile
 skips the editable PyTC install, command runner, skeleton tools, Neuroglancer,
-WaterZ and ABISS. Use the basic profile for skeleton targets. Reusing an
+WaterZ and ABISS. Add the analysis extra for skeleton targets. Reusing an
 environment leaves its existing packages in place.
 
 For SNEMI raw prediction, set `CHECKPOINT` to the verified Lightning checkpoint
@@ -109,11 +117,11 @@ version of the repo.
 `install.py` reads the driver's CUDA version from `nvidia-smi` and
 picks the newest PyTorch wheel that the driver can run:
 
-| Driver CUDA (`nvidia-smi` header) | Wheel | PyTorch you get (2026-09) |
+| Driver CUDA (`nvidia-smi` header) | Wheel | PyTorch you get (2026-12) |
 |---|---|---|
-| ≥ 13.0 | `cu130` | latest |
+| ≥ 13.0 | `cu130` | 2.14.1 (last on this index) |
 | 12.8 – 12.9 | `cu128` | 2.11 (last on this index) |
-| 12.6 – 12.7 | `cu126` | latest |
+| 12.6 – 12.7 | `cu126` | 2.14.1 (last on this index) |
 | 11.8 – 12.5 | `cu118` | 2.7.1 (last on this index) |
 | < 11.8 | — | stops; update the driver or use `--cpu-only` |
 | no NVIDIA GPU | CPU (or MPS on Apple silicon) | latest |
@@ -189,7 +197,6 @@ pip install -e ".[tune]"   # Optuna
 pip install -e ".[full]"   # Includes the above, einops, nd2, tifffile and wandb
 pip install -e ".[dev]"    # pytest, Ruff, mypy and the transformer test dependency
 pip install -e ".[docs]"   # Sphinx and documentation extensions
-pip install git+https://github.com/PytorchConnectomics/MedNeXt.git
 ```
 
 For UNETR or Swin UNETR, install `einops` or use the `full` extra. For

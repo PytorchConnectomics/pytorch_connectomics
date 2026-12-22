@@ -13,14 +13,14 @@ import random
 from pathlib import Path
 from typing import Any, Dict, Optional, Tuple
 
-from connectomics.utils.monai_compat import Compose, Dataset, require_monai
+from connectomics.utils.transforms import Compose, Dataset
 
 logger = logging.getLogger(__name__)
 
 
-class MonaiFilenameDataset(Dataset):
+class FilenameDataset(Dataset):
     """
-    MONAI dataset for loading individual images from JSON file lists.
+    dataset for loading individual images from JSON file lists.
 
     JSON format::
 
@@ -32,7 +32,7 @@ class MonaiFilenameDataset(Dataset):
 
     Args:
         json_path: Path to JSON file containing file lists.
-        transforms: MONAI transforms pipeline.
+        transforms: transforms pipeline.
         mode: 'train', 'val', or 'test'.
         images_key: Key in JSON for image file list.
         labels_key: Key in JSON for label file list.
@@ -54,7 +54,6 @@ class MonaiFilenameDataset(Dataset):
         random_seed: int = 42,
         use_labels: bool = True,
     ):
-        require_monai("dataset_type='filename'")
         self.json_path = Path(json_path)
         self.mode = mode
 
@@ -94,7 +93,7 @@ class MonaiFilenameDataset(Dataset):
             else:
                 pairs = pairs_shuffled
 
-        # Create MONAI data dictionaries
+        # Create data dictionaries
         data_dicts = []
         for img_file, label_file in pairs:
             d: Dict[str, Any] = {
@@ -107,7 +106,7 @@ class MonaiFilenameDataset(Dataset):
         super().__init__(data=data_dicts, transform=transforms)
 
         logger.info(
-            "MonaiFilenameDataset: mode=%s, samples=%d, base=%s",
+            "FilenameDataset: mode=%s, samples=%d, base=%s",
             mode,
             len(data_dicts),
             base_path,
@@ -123,9 +122,9 @@ def create_filename_datasets(
     images_key: str = "images",
     labels_key: str = "masks",
     use_labels: bool = True,
-) -> Tuple[MonaiFilenameDataset, MonaiFilenameDataset]:
+) -> Tuple[FilenameDataset, FilenameDataset]:
     """Create train and val datasets from a single JSON."""
-    train_ds = MonaiFilenameDataset(
+    train_ds = FilenameDataset(
         json_path=json_path,
         transforms=train_transforms,
         mode="train",
@@ -135,7 +134,7 @@ def create_filename_datasets(
         random_seed=random_seed,
         use_labels=use_labels,
     )
-    val_ds = MonaiFilenameDataset(
+    val_ds = FilenameDataset(
         json_path=json_path,
         transforms=val_transforms,
         mode="val",
@@ -149,6 +148,6 @@ def create_filename_datasets(
 
 
 __all__ = [
-    "MonaiFilenameDataset",
+    "FilenameDataset",
     "create_filename_datasets",
 ]

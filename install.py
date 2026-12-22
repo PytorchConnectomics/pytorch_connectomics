@@ -613,10 +613,11 @@ def install_pytorch_connectomics(
     print_header("Step 4/6: Installing PyTorch Connectomics")
     print_info(f"Installing package in editable mode ({install_type} installation)...")
 
-    # Build pip install command with appropriate extras
     pip_cmd = conda_run(env_name, "pip install -e .")
-    if install_type != "basic":
-        pip_cmd += f"[{install_type}]"
+    if install_type == "dev":
+        pip_cmd += "[dev,analysis]"
+    elif install_type == "full":
+        pip_cmd += "[full,analysis]"
     if pip_options:
         pip_cmd += f" {pip_options}"
 
@@ -633,7 +634,7 @@ def install_pytorch_connectomics(
     # GUI build, which needs libGL and fails to import on headless servers. Both
     # wheels write the same cv2/ directory, so reinstall headless after removal.
     has_gui_cv2, _ = check_pip_package_installed("opencv-python", env_name)
-    if has_gui_cv2:
+    if has_gui_cv2 and install_type != "basic":
         print_info("Replacing opencv-python with opencv-python-headless (no libGL needed)...")
         run_command(conda_run(env_name, "pip uninstall -y opencv-python"), check=False)
         if (

@@ -1,6 +1,5 @@
 import numpy as np
 import torch
-from monai.data import MetaTensor
 
 from connectomics.data.processing.segment import seg_erosion_instance
 
@@ -43,14 +42,14 @@ def test_seg_erosion_instance_torch_2d_matches_numpy():
     np.testing.assert_array_equal(out_torch.cpu().numpy(), out_np)
 
 
-def test_seg_erosion_instance_metatensor_3d_matches_numpy():
+def test_seg_erosion_instance_tensor_3d_matches_numpy():
     seg_np = _sample_seg_3d()
     out_np = seg_erosion_instance(seg_np.copy(), tsz_h=1)
 
-    seg_meta = MetaTensor(torch.from_numpy(seg_np.copy()))
+    seg_meta = torch.as_tensor(torch.from_numpy(seg_np.copy()))
     out_meta = seg_erosion_instance(seg_meta.clone(), tsz_h=1)
 
-    assert isinstance(out_meta, MetaTensor)
+    assert isinstance(out_meta, torch.Tensor)
     assert out_meta.dtype == seg_meta.dtype
     np.testing.assert_array_equal(out_meta.cpu().numpy(), out_np)
 

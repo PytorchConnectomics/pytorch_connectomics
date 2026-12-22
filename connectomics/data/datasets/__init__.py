@@ -4,7 +4,7 @@ Dataset module for PyTorch Connectomics.
 Provides patch-sampling datasets for volumetric EM data:
 - CachedVolumeDataset: loads volumes into RAM, crops with numpy
 - LazyZarrVolumeDataset: lazy zarr reads (low memory)
-- MonaiFilenameDataset: loads pre-tiled images from JSON
+- FilenameDataset: loads pre-tiled images from JSON
 - Multi-dataset wrappers: Weighted, Stratified, Uniform concat
 """
 
@@ -14,7 +14,7 @@ from .base import PatchDataset
 # Shared helpers
 from .data_dicts import create_data_dicts_from_paths
 from .dataset_filename import (
-    MonaiFilenameDataset,
+    FilenameDataset,
     create_filename_datasets,
 )
 
@@ -39,7 +39,7 @@ __all__ = [
     "CachedVolumeDataset",
     "LazyZarrVolumeDataset",
     "LazyH5VolumeDataset",
-    "MonaiFilenameDataset",
+    "FilenameDataset",
     "WeightedConcatDataset",
     "StratifiedConcatDataset",
     "UniformConcatDataset",

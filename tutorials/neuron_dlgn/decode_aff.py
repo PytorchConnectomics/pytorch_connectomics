@@ -1,4 +1,4 @@
-"""Decode a precomputed affinity layer of the Morgan 2020 marmoset dLGN with ABISS + waterz.
+"""Decode a precomputed affinity layer of the Morgan 2020 marmoset dLGN with ABISS mean agglomeration.
 
     python decode_aff.py fetch    --aff URL --bbox X0 Y0 Z0 X1 Y1 Z1 --out DIR [--em]
     python decode_aff.py decode   --out DIR [--ws-high 0.99,0.999] [--thresholds 0.3,0.4,0.5,0.6,0.7]
@@ -18,11 +18,12 @@ cuts the BossDB EM of the box to DIR/em.h5.
 `decode` runs, for each watershed high threshold H:
   1. ABISS watershed fragments (`connectomics.decoding.abiss_runner`): high H, low 0.001,
      size 1000 merged at mean affinity 0.05, dust 0 -> frag_h{H}.h5;
-  2. waterz mean-affinity agglomeration of those fragments, edges re-scored after every merge,
-     stopped at each t in --thresholds on 1 - mean affinity (higher t merges more);
+  2. PyTC mean-affinity agglomeration (`agglomerate_mean_affinity`) of those fragments, edges
+     re-scored after every merge, stopped at each t in --thresholds on 1 - mean affinity (higher t
+     merges more);
   3. crumb clean-up: segments under --crumb voxels join their strongest neighbour (mean boundary
      affinity > 0.05), what is left under --crumb goes to 0 -> seg_h{H}_t{t}.h5 (uint32).
-The low threshold stays tiny: waterz's region graph skips label 0, so voxels the watershed leaves
+The low threshold stays tiny: agglomeration skips label 0, so voxels the watershed leaves
 at 0 would stay unlabelled.
 
 `evaluate` scores every DIR/seg_*.h5 with PyTC's no-ground-truth morphology analysis
@@ -200,12 +201,12 @@ def remove_crumbs(seg, aff, crumb, thold=0.05):
 
 
 def decode(a):
-    import waterz
+    sys.path.insert(0, REPO)
+    from connectomics.decoding.decoders.affinity_agglomeration import agglomerate_mean_affinity
 
     aff_path = os.path.join(a.out, "aff.h5")
     aff = h5_read(aff_path)
-    affs_zyx = np.ascontiguousarray(aff[::-1].astype(np.float32))  # waterz wants z, y, x
-    ths = [float(t) for t in a.thresholds.split(",")]
+    ths = sorted(float(t) for t in a.thresholds.split(","))
     log = []
     for h in a.ws_high.split(","):
         t0 = time.time()
@@ -237,16 +238,10 @@ def decode(a):
         frag = h5_read(frag_path).astype(np.uint64)
         zero = frag == 0
         print(f"ws high {h}: {len(np.unique(frag)) - 1} fragments", flush=True)
-        for t, seg in zip(
-            ths,
-            waterz.agglomerate(
-                affs_zyx,
-                ths,
-                fragments=frag.copy(),
-                scoring_function="OneMinus<MeanAffinity<RegionGraphType, ScoreValue>>",
-            ),
-        ):
-            seg = np.array(seg, copy=True)
+        cur = frag
+        for t in ths:
+            cur = agglomerate_mean_affinity(cur, aff, threshold=max(0.0, 1.0 - t))
+            seg = np.array(cur, copy=True)
             seg[zero] = 0
             out = remove_crumbs(seg, aff, a.crumb)
             name = f"seg_h{h}_t{t}.h5"

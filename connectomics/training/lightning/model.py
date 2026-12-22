@@ -3,7 +3,6 @@ PyTorch Lightning module for PyTorch Connectomics.
 
 This module implements the Lightning interface with:
 - OmegaConf configuration
-- MONAI native models
 - Modern loss functions
 - Automatic distributed training, mixed precision, checkpointing
 
@@ -26,8 +25,6 @@ from omegaconf import DictConfig, OmegaConf
 from pytorch_lightning.trainer.states import TrainerFn
 from pytorch_lightning.utilities.types import STEP_OUTPUT
 
-from connectomics.utils.monai_compat import MetaTensor
-
 # Import existing components
 from ...config import Config
 from ...config.schema.monitor import validate_nan_check_interval
@@ -46,6 +43,7 @@ from ..losses import LossOrchestrator, build_loss_weighter, infer_num_loss_tasks
 from ..model_weights import load_external_weights
 from ..optimization import build_lr_scheduler, build_optimizer
 from .callbacks import load_ema_state_dict
+from .gradients import clip_optimizer_gradients
 from .runner_host import RunnerHostModule
 
 logger = logging.getLogger(__name__)
@@ -230,24 +228,7 @@ class ConnectomicsModule(RunnerHostModule):
     def configure_gradient_clipping(
         self, optimizer, gradient_clip_val=None, gradient_clip_algorithm=None
     ) -> None:
-        # Lightning's MixedPrecision refuses clipping for fused optimizers even under bf16, where
-        # there is no GradScaler and gradients are already unscaled; clip those directly.
-        scaler = getattr(self.trainer.precision_plugin, "scaler", None)
-        if gradient_clip_val and optimizer.defaults.get("fused") and scaler is None:
-            params = [p for group in optimizer.param_groups for p in group["params"]]
-            if gradient_clip_algorithm == "value":
-                torch.nn.utils.clip_grad_value_(params, gradient_clip_val)
-            else:
-                torch.nn.utils.clip_grad_norm_(params, gradient_clip_val)
-            return
-        self.clip_gradients(optimizer, gradient_clip_val, gradient_clip_algorithm)
-
-    @staticmethod
-    def _plain_batch(batch):
-        return {
-            key: value.as_tensor() if isinstance(value, MetaTensor) else value
-            for key, value in batch.items()
-        }
+        clip_optimizer_gradients(self, optimizer, gradient_clip_val, gradient_clip_algorithm)
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         """
@@ -709,8 +690,6 @@ class ConnectomicsModule(RunnerHostModule):
         self._batch_augmented_in_transfer = False
         if self._native_gpu_augment is not None and not augmented_in_transfer:
             batch = self._native_gpu_augment.apply_gpu_batch(batch, rng=self._native_aug_rng)
-        if self.cfg.model.compile:
-            batch = self._plain_batch(batch)
         images = batch["image"]
         labels = batch["label"]
         raw_mask = batch.get("mask", None)
@@ -782,8 +761,6 @@ class ConnectomicsModule(RunnerHostModule):
 
     def validation_step(self, batch: Dict[str, torch.Tensor], batch_idx: int) -> STEP_OUTPUT:
         """Validation step with deep supervision support."""
-        if self.cfg.model.compile:
-            batch = self._plain_batch(batch)
         images = batch["image"]
         labels = batch["label"]
         raw_mask = batch.get("mask", None)
@@ -904,7 +881,7 @@ class ConnectomicsModule(RunnerHostModule):
     def transfer_batch_to_device(
         self, batch: Any, device: torch.device, dataloader_idx: int
     ) -> Any:
-        """Keep large test/predict input volumes on CPU for MONAI sliding-window inference."""
+        """Keep large test/predict input volumes on CPU for sliding-window inference."""
         trainer = getattr(self, "_trainer", None)
         is_test_or_predict = bool(
             getattr(trainer, "testing", False) or getattr(trainer, "predicting", False)

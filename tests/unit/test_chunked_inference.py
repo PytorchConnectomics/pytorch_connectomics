@@ -212,7 +212,7 @@ def test_chunked_raw_prediction_matches_full_lazy_prediction(tmp_path):
     with h5py.File(output_path, "r") as handle:
         raw = np.asarray(handle["main"])
         assert handle["main"].attrs["checkpoint_path"] == "checkpoint.ckpt"
-        assert handle["main"].attrs["model_architecture"] == "monai_basic_unet3d"
+        assert handle["main"].attrs["model_architecture"] == "mednext"
         assert bool(handle["main"].attrs["decode_after_inference"]) is True
 
     assert raw.shape == tuple(full.shape[1:])
@@ -492,6 +492,7 @@ def _affinity_forward(x: torch.Tensor) -> torch.Tensor:
 
 
 def _chunked_decoded_setup(tmp_path):
+    pytest.importorskip("numba")
     from connectomics.decoding.decoders.segmentation import decode_affinity_cc
     from connectomics.inference.output import apply_prediction_transform
 
@@ -737,6 +738,7 @@ def test_chunked_decode_uses_selected_affinity_channels_on_seams(tmp_path, edge_
 
     Six independent channels: 3-5 are decoded, 0-2 are a decoy the stitcher used to read.
     """
+    pytest.importorskip("numba")
     from connectomics.decoding.decoders.segmentation import decode_affinity_cc
     from connectomics.inference.output import apply_prediction_transform
     from connectomics.runtime.streamed_chunked import run_chunked_affinity_cc_inference
@@ -794,6 +796,21 @@ def test_chunked_decode_uses_selected_affinity_channels_on_seams(tmp_path, edge_
         run()
 
 
+def test_chunked_decode_stops_without_numba_instead_of_falling_back(monkeypatch):
+    """The cc3d fallback joins touching voxels, so stitched chunks would differ."""
+    from connectomics.runtime.streamed_chunked import _resolve_decode_affinity_cc_kwargs
+    from connectomics.utils import dependencies
+
+    cfg = _chunked_raw_cfg()
+    kwargs = {"threshold": 0.5, "backend": "numba"}
+    cfg.decoding.steps = [{"name": "decode_affinity_cc", "kwargs": kwargs}]
+    monkeypatch.setattr(dependencies, "is_package_available", lambda name: True)
+    assert _resolve_decode_affinity_cc_kwargs(cfg) == kwargs
+    monkeypatch.setattr(dependencies, "is_package_available", lambda name: name != "numba")
+    with pytest.raises(ImportError, match="numba"):
+        _resolve_decode_affinity_cc_kwargs(cfg)
+
+
 def test_chunked_decode_rejects_backends_that_ignore_affinity_edges(tmp_path):
     from connectomics.runtime.streamed_chunked import run_chunked_affinity_cc_inference
 
@@ -848,6 +865,7 @@ def _zyx_bit_affinity_forward(x: torch.Tensor) -> torch.Tensor:
 @pytest.mark.parametrize("halo", [1, 0])
 def test_chunked_abiss_affinity_matches_single_chunk(tmp_path, halo):
     """The ABISS edge shift reads voxel ``v-1``: across a chunk face only a halo has it."""
+    pytest.importorskip("numba")
     from connectomics.decoding.decoders.segmentation import decode_affinity_cc
 
     shape = (9, 11, 13)

@@ -54,9 +54,8 @@ def compute_scan_interval(
 ) -> tuple[int, ...]:
     """Compute sliding-window stride from ROI size and per-axis overlap.
 
-    Mirrors the contract of MONAI's private ``_get_scan_interval`` (positional
-    ``num_spatial_dims`` is accepted and ignored — it is derived from
-    ``len(roi_size)``). ``overlap`` may be a scalar or a per-axis sequence;
+    Positional ``num_spatial_dims`` is accepted and ignored — it is derived from
+    ``len(roi_size)``. ``overlap`` may be a scalar or a per-axis sequence;
     values are clamped to ``[0, 0.99]``. When ``image_size <= roi_size`` along
     an axis, the stride collapses to ``image_size`` (a single window covers
     the axis).
@@ -107,7 +106,7 @@ def dense_patch_slices(
 ) -> list[tuple[slice, ...]] | list[tuple[int, ...]]:
     """Enumerate sliding-window starts covering the image.
 
-    Replaces ``monai.data.utils.dense_patch_slices``. The last window per
+    The last window per
     axis is snapped so that ``start + roi_size <= image_size`` whenever
     possible; an axis with ``image_size <= roi_size`` always gets one
     window starting at 0 (window may extend past the volume; callers pad).

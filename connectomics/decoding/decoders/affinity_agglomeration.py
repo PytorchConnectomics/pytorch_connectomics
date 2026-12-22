@@ -17,6 +17,12 @@ membrane, once absorbed by one side) no longer joins two neurites, while a small
 with a few strong edges still merges. ``size_exponent`` 1/3 scales the prior with the
 segment's linear size.
 
+``large_size`` guards the costly joins. A wrong union of two large segments fuses two neurites,
+so when both sides have at least that many voxels each must be the other's best continuation:
+no other neighbor of either side with ``rival_size`` voxels or more may score within ``margin``
+of the pair. Smaller neighbors are not rivals, because a crumb with one bright face is no
+alternative to a neurite. A refused pair is tried again only if its shared boundary changes.
+
 Affinities are in the ABISS layout: channels x, y, z of a (C, Z, Y, X) array, each value
 stored at the second voxel of its edge. Label 0 is background and is never merged.
 
@@ -28,12 +34,15 @@ from __future__ import annotations
 
 import argparse
 import heapq
+import logging
 
 import numpy as np
 from scipy import sparse
 from scipy.sparse.csgraph import connected_components
 
-__all__ = ["agglomerate_mean_affinity"]
+__all__ = ["agglomerate_guarded", "agglomerate_mean_affinity"]
+
+_LOG = logging.getLogger(__name__)
 
 
 def agglomerate_mean_affinity(
@@ -42,6 +51,10 @@ def agglomerate_mean_affinity(
     threshold: float,
     contact_prior: float = 0.0,
     size_exponent: float = 1.0 / 3.0,
+    *,
+    large_size: int | None = None,
+    rival_size: int = 1000,
+    margin: float = 0.06,
 ) -> np.ndarray:
     """Merge touching segments of ``seg`` (Z, Y, X) down to a boundary score.
 
@@ -52,6 +65,10 @@ def agglomerate_mean_affinity(
         contact_prior: pseudo-edges of affinity 0 per ``min(|A|, |B|) ** size_exponent``
             voxels added to every boundary (0 = plain mean affinity).
         size_exponent: exponent of the smaller segment's voxel count in the prior.
+        large_size: voxels at which a segment counts as large; two large segments join only
+            under mutual competition (None = no guard).
+        rival_size: smallest neighbor that can compete with a large pair.
+        margin: score by which a large pair must beat every rival of either side.
 
     Returns:
         Labels with the dtype of ``seg``; a merged segment keeps one of its members' ids.
@@ -60,6 +77,8 @@ def agglomerate_mean_affinity(
         raise ValueError(f"expected aff (3, *{seg.shape}), got {aff.shape}")
     if contact_prior < 0:
         raise ValueError(f"contact_prior must be >= 0, got {contact_prior}")
+    if large_size is not None and (large_size < 1 or rival_size < 1 or not 0 <= margin <= 1):
+        raise ValueError("Need positive large_size and rival_size, and margin in [0, 1]")
     ids, lab = np.unique(seg, return_inverse=True)
     lab = lab.reshape(seg.shape)
     n = len(ids)
@@ -91,6 +110,13 @@ def agglomerate_mean_affinity(
         def score(a: int, b: int, e: list[float]) -> float:
             return e[0] / e[1]
 
+    def contested(a: int, b: int, sc: float) -> bool:
+        return any(
+            k != other and size[k] >= rival_size and score(side, k, ek) > sc - margin
+            for side, other in ((a, b), (b, a))
+            for k, ek in nb[side].items()
+        )
+
     # Max-heap of boundary scores. Every stored key is an upper bound of its boundary's current
     # score: a merge pushes the new score of each boundary whose sum and count changed, and a
     # growing segment only lowers the score of its other boundaries (the prior grows), which is
@@ -114,6 +140,10 @@ def agglomerate_mean_affinity(
             if sc >= threshold:
                 heapq.heappush(heap, (-sc, a, b))
             continue  # stale key: the boundary or a segment changed after it was pushed
+        if large_size is not None and min(size[a], size[b]) >= large_size:
+            if contested(a, b, sc):
+                continue
+            _LOG.info("Large join %d + %d (score %.4f)", ids[a], ids[b], sc)
         if len(nb[a]) < len(nb[b]):
             a, b = b, a
         kept.append(a)
@@ -140,6 +170,27 @@ def agglomerate_mean_affinity(
     rep = np.zeros(n_comp, dtype=ids.dtype)
     rep[comp] = ids
     return rep[comp][lab]
+
+
+def agglomerate_guarded(
+    segmentation: np.ndarray,
+    *,
+    affinities: np.ndarray,
+    threshold: float = 0.4,
+    large_size: int = 10_000,
+    rival_size: int = 1000,
+    margin: float = 0.06,
+) -> np.ndarray:
+    """Pipeline step: mean-affinity agglomeration with the large-pair guard always on."""
+    labels = np.asarray(segmentation)
+    aff = np.asarray(affinities)
+    if labels.ndim != 3 or labels.dtype.kind not in "iu" or not labels.size or labels.min() < 0:
+        raise ValueError("Expected nonnegative integer ZYX segmentation")
+    if aff.dtype.kind != "f" or not np.isfinite(aff).all() or aff.min() < 0 or aff.max() > 1:
+        raise ValueError("Expected finite affinity probabilities in [0, 1]")
+    return agglomerate_mean_affinity(
+        labels, aff, threshold, large_size=large_size, rival_size=rival_size, margin=margin
+    )
 
 
 def main() -> None:

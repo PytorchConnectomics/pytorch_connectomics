@@ -1,7 +1,7 @@
 """
 Modern model builder using architecture registry.
 
-Uses MONAI and MedNeXt native models with automatic configuration.
+Uses registered models with automatic configuration.
 All models are registered in the architecture registry.
 
 This module is intentionally model-only:
@@ -31,7 +31,6 @@ def build_model(cfg):
         Instantiated model (left on default device)
 
     Available architectures:
-        - MONAI models: monai_basic_unet3d, monai_unet, monai_unetr, monai_swin_unetr
         - MedNeXt models: mednext, mednext_custom
 
     Example:

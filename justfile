@@ -117,7 +117,7 @@ export-onnx dataset ckpt output *ARGS='':
 # Monitoring Commands
 # ============================================================================
 
-# Launch TensorBoard for a specific experiment (e.g., just tensorboard lucchi_monai_unet)
+# Launch TensorBoard for a specific experiment (e.g., just tensorboard mito_lucchi++)
 # Shows all runs (timestamped directories) for comparison
 # Usage: just tensorboard experiment [port] (default port: 6006)
 tensorboard experiment port='6006':
@@ -128,7 +128,7 @@ tensorboard experiment port='6006':
 tensorboard-all port='6006':
     tensorboard --logdir outputs/ --port {{port}}
 
-# Launch TensorBoard for a specific run (e.g., just tensorboard-run lucchi_monai_unet 20250203_143052)
+# Launch TensorBoard for a specific run (e.g., just tensorboard-run mito_lucchi++ 20250203_143052)
 # Usage: just tensorboard-run experiment timestamp [port] (default port: 6006)
 tensorboard-run experiment timestamp port='6006':
     tensorboard --logdir outputs/{{experiment}}/{{timestamp}} --port {{port}}
