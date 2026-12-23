@@ -8,21 +8,25 @@ import numpy as np
 import pytest
 
 
-def model(tmp_path, window, channels):
+def model(tmp_path, window, channels, *, output_name="logits", sigmoid=False, meta=None):
     import onnx
     from onnx import TensorProto, helper
 
     shape = ["batch", channels, *window]
+    nodes = [helper.make_node("Neg", ["image"], ["neg" if sigmoid else output_name])]
+    if sigmoid:
+        nodes.append(helper.make_node("Sigmoid", ["neg"], [output_name]))
     graph = helper.make_graph(
-        [helper.make_node("Neg", ["image"], ["logits"])],
+        nodes,
         "negate",
         [helper.make_tensor_value_info("image", TensorProto.FLOAT, shape)],
-        [helper.make_tensor_value_info("logits", TensorProto.FLOAT, shape)],
+        [helper.make_tensor_value_info(output_name, TensorProto.FLOAT, shape)],
     )
-    path = tmp_path / "neg.onnx"
-    onnx.save(
-        helper.make_model(graph, opset_imports=[helper.make_opsetid("", 17)], ir_version=9), path
-    )
+    proto = helper.make_model(graph, opset_imports=[helper.make_opsetid("", 17)], ir_version=9)
+    if meta:
+        helper.set_model_props(proto, meta)
+    path = tmp_path / f"{output_name}.onnx"
+    onnx.save(proto, path)
     return infer.open_session(path, "cpu", 1)
 
 
@@ -104,3 +108,21 @@ def test_abiss_applies_sigmoid_and_zeros_only_real_boundaries(tmp_path, monkeypa
             np.testing.assert_array_equal(rows[1:], 0.5)
         with pytest.raises(ValueError, match="ABISS"):
             infer.predict(session, x, f, activation="logits")
+
+
+def test_baked_sigmoid_skips_double_activation_and_rejects_override(tmp_path):
+    session = model(
+        tmp_path,
+        (3, 4, 5),
+        3,
+        output_name="probabilities",
+        sigmoid=True,
+        meta={"pytc.activation": "sigmoid"},
+    )
+    x = np.full((3, 5, 6, 7), 2.0, dtype="f4")
+    with h5py.File(tmp_path / "baked.h5", "w") as f:
+        infer.predict(session, x, f, batch_size=2, overlap=0.5)
+        assert f["main"].attrs["activation"] == "sigmoid"
+        np.testing.assert_allclose(f["main"][:], 1 / (1 + np.exp(2.0)), atol=1e-6)
+        with pytest.raises(ValueError, match="already applies sigmoid"):
+            infer.predict(session, x, f, activation="sigmoid")

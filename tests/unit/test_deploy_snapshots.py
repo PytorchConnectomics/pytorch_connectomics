@@ -15,7 +15,7 @@ from scripts.deploy_snapshot import assemble
             2300,
             {"onnxruntime", "monai", "nnunet_mednext", "pytorch_lightning", "omegaconf"},
         ),
-        ("infer", 590, {"torch", "pytorch_lightning", "connectomics", "monai"}),
+        ("infer", 630, {"torch", "pytorch_lightning", "connectomics", "monai"}),
         ("decode", 1150, {"torch", "pytorch_lightning", "onnxruntime", "monai"}),
     ],
 )

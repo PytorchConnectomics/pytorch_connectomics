@@ -260,3 +260,66 @@ def test_half_precision_keeps_float32_interface():
     out = export_onnx.HalfPrecision(Probe())(torch.ones(1, 1, 4, 4))
     assert seen == [(torch.float16, torch.float16)]
     assert out.dtype == torch.float32 and out.unique().tolist() == [2.0]
+
+
+def test_with_activation_and_export_output_name(monkeypatch, tmp_path):
+    model = nn.Conv3d(1, 3, 1).eval()
+    cfg = SimpleNamespace(
+        model=SimpleNamespace(
+            arch=SimpleNamespace(type="conv"),
+            input_size=[2, 3, 4],
+            in_channels=1,
+            out_channels=3,
+            mednext_depthwise_impl="native",
+        )
+    )
+    monkeypatch.setattr(export_onnx, "load_config", lambda _: cfg)
+    monkeypatch.setattr(export_onnx, "resolve_default_profiles", lambda cfg, mode: cfg)
+    monkeypatch.setattr(export_onnx, "build_model", lambda _: model)
+    monkeypatch.setattr(export_onnx, "load_checkpoint_into", lambda *a, **kw: None)
+
+    captured: dict[str, object] = {}
+
+    def fake_export(net, dummy, output, opset, output_name="logits"):
+        captured["output_name"] = output_name
+        with torch.no_grad():
+            captured["out"] = net(dummy)
+        output.write_bytes(b"fake")
+
+    fake_props: list[tuple[str, str]] = []
+
+    class _FakeProps:
+        def add(self, *, key: str, value: str) -> None:
+            fake_props.append((key, value))
+
+    fake_onnx = SimpleNamespace(
+        load=lambda p: SimpleNamespace(metadata_props=_FakeProps()),
+        save=lambda g, p: None,
+    )
+    monkeypatch.setitem(__import__("sys").modules, "onnx", fake_onnx)
+    monkeypatch.setattr(export_onnx, "export_onnx_model", fake_export)
+
+    ref_path = tmp_path / "ref.npz"
+    export_onnx.main(
+        [
+            "--config",
+            "cfg",
+            "--checkpoint",
+            "ckpt",
+            "--output",
+            str(tmp_path / "out.onnx"),
+            "--weights",
+            "raw",
+            "--activation",
+            "sigmoid",
+            "--reference",
+            str(ref_path),
+        ]
+    )
+
+    assert captured["output_name"] == "probabilities"
+    assert fake_props == [("pytc.activation", "sigmoid")]
+    ref = np.load(ref_path)
+    assert "probabilities" in ref and "logits" not in ref
+    torch.testing.assert_close(captured["out"], torch.from_numpy(ref["probabilities"]))
+    assert float(ref["probabilities"].min()) >= 0.0 and float(ref["probabilities"].max()) <= 1.0

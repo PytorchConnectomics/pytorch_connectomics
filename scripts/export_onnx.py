@@ -6,9 +6,10 @@
 
 The graph is the MAIN head only. Deep supervision is switched off before tracing, so the
 auxiliary scales are neither computed nor emitted -- which is what the inference path
-consumes. The output is RAW LOGITS: the activation named by the config
+consumes. The output is RAW LOGITS by default: the activation named by the config
 (``inference.channel_activations``, e.g. ``scale_sigmoid``) is applied downstream by the
-inference stage, not inside the model, and an ONNX consumer has to apply it too.
+inference stage, not inside the model, unless ``--activation`` bakes it into the graph
+(recording ``pytc.activation`` metadata so ``deploy/infer`` avoids double-activation).
 
 Weights default to ``inference.checkpoint_weights`` from the config (``raw`` or ``ema``),
 matching Lightning inference; override with ``--weights raw|ema``.
@@ -116,6 +117,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         action="store_true",
         help="run the network in half precision for faster CUDA inference (float32 input and output)",
     )
+    parser.add_argument(
+        "--activation",
+        choices=("none", "sigmoid", "scale_sigmoid", "tanh", "softmax"),
+        default="none",
+        help="optional activation layer appended inside the exported ONNX graph (default: none)",
+    )
     return parser.parse_args(argv)
 
 
@@ -208,13 +215,53 @@ class HalfPrecision(torch.nn.Module):
         return self.network(image.half()).float()
 
 
+def apply_activation(tensor: torch.Tensor, activation: str) -> torch.Tensor:
+    if activation == "none":
+        return tensor
+    if activation == "sigmoid":
+        return torch.sigmoid(tensor)
+    if activation == "scale_sigmoid":
+        return torch.sigmoid(tensor * 0.2)
+    if activation == "tanh":
+        return torch.tanh(tensor)
+    if activation == "softmax":
+        return torch.softmax(tensor, dim=1)
+    raise ValueError(f"Unsupported activation: {activation!r}")
+
+
+def output_name_for_activation(activation: str) -> str:
+    if activation == "none":
+        return "logits"
+    if activation in {"sigmoid", "scale_sigmoid", "softmax"}:
+        return "probabilities"
+    if activation == "tanh":
+        return "output"
+    raise ValueError(f"Unsupported activation: {activation!r}")
+
+
+class WithActivation(torch.nn.Module):
+    """Append an activation layer inside the exported ONNX graph."""
+
+    def __init__(self, network: torch.nn.Module, activation: str):
+        super().__init__()
+        self.network = network
+        self.activation = activation
+
+    def forward(self, image: torch.Tensor) -> torch.Tensor:
+        return apply_activation(self.network(image), self.activation)
+
+
 def export_onnx_model(
-    model: torch.nn.Module, dummy: torch.Tensor, output: Path, opset: int
+    model: torch.nn.Module,
+    dummy: torch.Tensor,
+    output: Path,
+    opset: int,
+    output_name: str = "logits",
 ) -> None:
     export_kwargs: dict[str, Any] = {
         "input_names": ["image"],
-        "output_names": ["logits"],
-        "dynamic_axes": {"image": {0: "batch"}, "logits": {0: "batch"}},
+        "output_names": [output_name],
+        "dynamic_axes": {"image": {0: "batch"}, output_name: {0: "batch"}},
         "opset_version": opset,
         "do_constant_folding": True,
     }
@@ -295,6 +342,21 @@ def main(argv: list[str] | None = None) -> None:
         f"range [{reference.min():.4f}, {reference.max():.4f}]"
     )
 
+    output_name = output_name_for_activation(args.activation)
+
+    def _wrap(module: torch.nn.Module) -> torch.nn.Module:
+        wrapped: torch.nn.Module = HalfPrecision(module) if args.fp16 else module
+        if args.activation != "none":
+            wrapped = WithActivation(wrapped, args.activation)
+        return wrapped
+
+    def _export(module: torch.nn.Module) -> None:
+        wrapped = _wrap(module)
+        if output_name == "logits":
+            export_onnx_model(wrapped, dummy, output, opset=args.opset)
+        else:
+            export_onnx_model(wrapped, dummy, output, opset=args.opset, output_name=output_name)
+
     if args.channels:
         from connectomics.inference.channel_pruning import pruned_output_conv_context
 
@@ -305,21 +367,31 @@ def main(argv: list[str] | None = None) -> None:
         reference = reference[:, args.channels]
         with pruned_output_conv_context(model, args.channels) as pruned:
             assert isinstance(pruned, torch.nn.Module)
-            network = HalfPrecision(pruned) if args.fp16 else pruned
-            export_onnx_model(network, dummy, output, opset=args.opset)
+            _export(pruned)
     else:
-        network = HalfPrecision(model) if args.fp16 else model
-        export_onnx_model(network, dummy, output, opset=args.opset)
+        _export(model)
+    reference = apply_activation(reference, args.activation)
+    if args.activation != "none":
+        print(
+            f"activation={args.activation} output={output_name} "
+            f"range [{reference.min():.4f}, {reference.max():.4f}]"
+        )
+    metadata: dict[str, str] = {}
     if args.abiss or affinity:
+        metadata["pytc.affinity"] = ABISS_AFFINITY
+    if args.activation != "none":
+        metadata["pytc.activation"] = args.activation
+    if metadata:
         import onnx
 
         graph = onnx.load(output)
-        graph.metadata_props.add(key="pytc.affinity", value=ABISS_AFFINITY)
+        for key, value in metadata.items():
+            graph.metadata_props.add(key=key, value=value)
         onnx.save(graph, output)
     print(f"wrote {output} ({output.stat().st_size / 1e6:.1f} MB, opset {args.opset})")
 
     if args.reference:
-        np.savez_compressed(args.reference, image=dummy.numpy(), logits=reference.numpy())
+        np.savez_compressed(args.reference, image=dummy.numpy(), **{output_name: reference.numpy()})
         print(f"wrote {args.reference}")
 
     if args.check:
@@ -328,7 +400,7 @@ def main(argv: list[str] | None = None) -> None:
         except ImportError as exc:
             raise SystemExit("--check requires onnxruntime") from exc
         session = ort.InferenceSession(str(output), providers=["CPUExecutionProvider"])
-        actual = session.run(["logits"], {"image": dummy.numpy()})[0]
+        actual = session.run([output_name], {"image": dummy.numpy()})[0]
         tolerance = args.tolerance if args.tolerance is not None else (1e-2 if args.fp16 else 1e-4)
         verify_logits(actual, reference.numpy(), tolerance)
         print("export verified")
