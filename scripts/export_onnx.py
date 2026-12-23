@@ -6,9 +6,10 @@
 
 The graph is the MAIN head only. Deep supervision is switched off before tracing, so the
 auxiliary scales are neither computed nor emitted -- which is what the inference path
-consumes. The output is RAW LOGITS: the activation named by the config
-(``inference.channel_activations``, e.g. ``scale_sigmoid``) is applied downstream by the
-inference stage, not inside the model, and an ONNX consumer has to apply it too.
+consumes. By default (``--activation auto``), the exporter appends the activation declared by
+``inference.model.channel_activations`` (or ``sigmoid`` for ``--abiss``) inside the ONNX graph
+and records ``pytc.activation`` metadata so ``deploy/infer`` avoids double activation. Pass
+``--activation none`` to export raw logits instead.
 
 Weights default to ``inference.checkpoint_weights`` from the config (``raw`` or ``ema``),
 matching Lightning inference; override with ``--weights raw|ema``.
@@ -116,6 +117,14 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         action="store_true",
         help="run the network in half precision for faster CUDA inference (float32 input and output)",
     )
+    parser.add_argument(
+        "--activation",
+        choices=("auto", "none", "sigmoid", "scale_sigmoid", "tanh", "softmax"),
+        default="auto",
+        help="activation layer appended inside the exported ONNX graph "
+        "('auto' follows inference.model.channel_activations or sigmoid for --abiss; "
+        "'none' exports raw logits)",
+    )
     return parser.parse_args(argv)
 
 
@@ -208,13 +217,189 @@ class HalfPrecision(torch.nn.Module):
         return self.network(image.half()).float()
 
 
+def _parse_activation_name(activation: str | None) -> str:
+    if activation is None or activation.lower() == "none":
+        return "none"
+    if activation in {"sigmoid", "tanh", "softmax", "scale_sigmoid"}:
+        return activation
+    if activation.startswith("scale_sigmoid:"):
+        try:
+            scale = float(activation.split(":", 1)[1])
+        except ValueError as exc:
+            raise ValueError(f"Invalid scale_sigmoid scale in {activation!r}") from exc
+        if not math.isfinite(scale) or scale <= 0:
+            raise ValueError(f"Invalid scale_sigmoid scale in {activation!r}")
+        return activation
+    raise ValueError(f"Unsupported activation: {activation!r}")
+
+
+def apply_activation(tensor: torch.Tensor, activation: str) -> torch.Tensor:
+    activation = _parse_activation_name(activation)
+    if activation == "none":
+        return tensor
+    if activation == "sigmoid":
+        return torch.sigmoid(tensor)
+    if activation == "scale_sigmoid" or activation.startswith("scale_sigmoid:"):
+        scale = 0.2 if ":" not in activation else float(activation.split(":", 1)[1])
+        return torch.sigmoid(tensor * scale)
+    if activation == "tanh":
+        return torch.tanh(tensor)
+    if activation == "softmax":
+        return torch.softmax(tensor, dim=1)
+    raise ValueError(f"Unsupported activation: {activation!r}")
+
+
+def output_name_for_activation(activation: str) -> str:
+    activation = _parse_activation_name(activation)
+    if activation == "none":
+        return "logits"
+    if activation in {"sigmoid", "scale_sigmoid", "softmax"} or activation.startswith(
+        "scale_sigmoid:"
+    ):
+        return "probabilities"
+    if activation == "tanh":
+        return "output"
+    raise ValueError(f"Unsupported activation: {activation!r}")
+
+
+def apply_activation_spec(
+    tensor: torch.Tensor, spec: str | list[tuple[list[int], str]]
+) -> torch.Tensor:
+    if isinstance(spec, str):
+        return apply_activation(tensor, spec)
+    parts: list[torch.Tensor] = []
+    order: list[int] = []
+    for channels, act in spec:
+        if channels == list(range(channels[0], channels[-1] + 1)):
+            sub = tensor[:, channels[0] : channels[-1] + 1]
+        else:
+            sub = tensor[:, channels]
+        parts.append(apply_activation(sub, act))
+        order.extend(channels)
+    merged = torch.cat(parts, dim=1)
+    if order != list(range(len(order))):
+        inv = [0] * len(order)
+        for pos, ch in enumerate(order):
+            inv[ch] = pos
+        merged = merged[:, inv]
+    return merged
+
+
+def resolve_export_activation(
+    cfg: Any,
+    activation_arg: str,
+    num_raw_channels: int,
+    selected_channels: list[int] | None,
+    *,
+    is_abiss: bool = False,
+) -> tuple[str | list[tuple[list[int], str]], str, str | None]:
+    """Resolve activation spec, ONNX output tensor name, and ``pytc.activation`` metadata."""
+    if activation_arg != "auto":
+        act = _parse_activation_name(activation_arg)
+        if act == "none":
+            return "none", "logits", None
+        return act, output_name_for_activation(act), act
+
+    from connectomics.utils.channel_slices import resolve_channel_indices
+    from connectomics.utils.model_outputs import get_inference_channel_activations
+
+    raw_specs = get_inference_channel_activations(cfg) if hasattr(cfg, "inference") else None
+    if not raw_specs:
+        if is_abiss:
+            return "sigmoid", "probabilities", "sigmoid"
+        return "none", "logits", None
+
+    per_raw: list[str] = ["none"] * num_raw_channels
+    softmax_groups: list[list[int]] = []
+    for idx, entry in enumerate(raw_specs):
+        channels = resolve_channel_indices(
+            entry["channels"],
+            num_channels=num_raw_channels,
+            context=f"inference.model.channel_activations[{idx}].channels",
+        )
+        act = _parse_activation_name(entry["activation"])
+        if act == "softmax":
+            softmax_groups.append(channels)
+        for ch in channels:
+            per_raw[ch] = act
+
+    exported = selected_channels if selected_channels is not None else list(range(num_raw_channels))
+    if softmax_groups and selected_channels is not None:
+        exported_set = set(exported)
+        for group in softmax_groups:
+            if exported_set.intersection(group) and not exported_set.issuperset(group):
+                raise ValueError(
+                    "Cannot prune part of a softmax activation group under --activation auto; "
+                    "pass --activation none or keep the full softmax channel group"
+                )
+
+    per_out = [per_raw[ch] for ch in exported]
+    unique = set(per_out)
+    if unique == {"none"}:
+        return "none", "logits", None
+    if len(unique) == 1 and not (per_out[0] == "softmax" and len(softmax_groups) > 1):
+        act = per_out[0]
+        return act, output_name_for_activation(act), act
+
+    groups: list[tuple[list[int], str]] = []
+    if softmax_groups:
+        raw_to_out = {raw_ch: out_i for out_i, raw_ch in enumerate(exported)}
+        out_softmax = {
+            raw_to_out[ch]: [raw_to_out[g] for g in grp]
+            for grp in softmax_groups
+            if all(g in raw_to_out for g in grp)
+            for ch in grp
+        }
+        seen: set[int] = set()
+        for out_i, act in enumerate(per_out):
+            if out_i in seen:
+                continue
+            if act == "softmax" and out_i in out_softmax:
+                grp = out_softmax[out_i]
+                groups.append((grp, "softmax"))
+                seen.update(grp)
+            else:
+                end = out_i + 1
+                while end < len(per_out) and per_out[end] == act and end not in out_softmax:
+                    end += 1
+                grp = list(range(out_i, end))
+                groups.append((grp, act))
+                seen.update(grp)
+    else:
+        i = 0
+        while i < len(per_out):
+            act = per_out[i]
+            end = i + 1
+            while end < len(per_out) and per_out[end] == act:
+                end += 1
+            groups.append((list(range(i, end)), act))
+            i = end
+    return groups, "output", "mixed"
+
+
+class WithActivation(torch.nn.Module):
+    """Append an activation layer inside the exported ONNX graph."""
+
+    def __init__(self, network: torch.nn.Module, activation: str | list[tuple[list[int], str]]):
+        super().__init__()
+        self.network = network
+        self.activation = activation
+
+    def forward(self, image: torch.Tensor) -> torch.Tensor:
+        return apply_activation_spec(self.network(image), self.activation)
+
+
 def export_onnx_model(
-    model: torch.nn.Module, dummy: torch.Tensor, output: Path, opset: int
+    model: torch.nn.Module,
+    dummy: torch.Tensor,
+    output: Path,
+    opset: int,
+    output_name: str = "logits",
 ) -> None:
     export_kwargs: dict[str, Any] = {
         "input_names": ["image"],
-        "output_names": ["logits"],
-        "dynamic_axes": {"image": {0: "batch"}, "logits": {0: "batch"}},
+        "output_names": [output_name],
+        "dynamic_axes": {"image": {0: "batch"}, output_name: {0: "batch"}},
         "opset_version": opset,
         "do_constant_folding": True,
     }
@@ -295,6 +480,27 @@ def main(argv: list[str] | None = None) -> None:
         f"range [{reference.min():.4f}, {reference.max():.4f}]"
     )
 
+    activation_spec, output_name, activation_meta = resolve_export_activation(
+        cfg,
+        args.activation,
+        int(reference.size(1)),
+        args.channels,
+        is_abiss=bool(args.abiss or affinity),
+    )
+
+    def _wrap(module: torch.nn.Module) -> torch.nn.Module:
+        wrapped: torch.nn.Module = HalfPrecision(module) if args.fp16 else module
+        if activation_spec != "none":
+            wrapped = WithActivation(wrapped, activation_spec)
+        return wrapped
+
+    def _export(module: torch.nn.Module) -> None:
+        wrapped = _wrap(module)
+        if output_name == "logits":
+            export_onnx_model(wrapped, dummy, output, opset=args.opset)
+        else:
+            export_onnx_model(wrapped, dummy, output, opset=args.opset, output_name=output_name)
+
     if args.channels:
         from connectomics.inference.channel_pruning import pruned_output_conv_context
 
@@ -305,21 +511,31 @@ def main(argv: list[str] | None = None) -> None:
         reference = reference[:, args.channels]
         with pruned_output_conv_context(model, args.channels) as pruned:
             assert isinstance(pruned, torch.nn.Module)
-            network = HalfPrecision(pruned) if args.fp16 else pruned
-            export_onnx_model(network, dummy, output, opset=args.opset)
+            _export(pruned)
     else:
-        network = HalfPrecision(model) if args.fp16 else model
-        export_onnx_model(network, dummy, output, opset=args.opset)
+        _export(model)
+    reference = apply_activation_spec(reference, activation_spec)
+    if activation_meta is not None:
+        print(
+            f"activation={activation_meta} output={output_name} "
+            f"range [{reference.min():.4f}, {reference.max():.4f}]"
+        )
+    metadata: dict[str, str] = {}
     if args.abiss or affinity:
+        metadata["pytc.affinity"] = ABISS_AFFINITY
+    if activation_meta is not None:
+        metadata["pytc.activation"] = activation_meta
+    if metadata:
         import onnx
 
         graph = onnx.load(output)
-        graph.metadata_props.add(key="pytc.affinity", value=ABISS_AFFINITY)
+        for key, value in metadata.items():
+            graph.metadata_props.add(key=key, value=value)
         onnx.save(graph, output)
     print(f"wrote {output} ({output.stat().st_size / 1e6:.1f} MB, opset {args.opset})")
 
     if args.reference:
-        np.savez_compressed(args.reference, image=dummy.numpy(), logits=reference.numpy())
+        np.savez_compressed(args.reference, image=dummy.numpy(), **{output_name: reference.numpy()})
         print(f"wrote {args.reference}")
 
     if args.check:
@@ -328,7 +544,7 @@ def main(argv: list[str] | None = None) -> None:
         except ImportError as exc:
             raise SystemExit("--check requires onnxruntime") from exc
         session = ort.InferenceSession(str(output), providers=["CPUExecutionProvider"])
-        actual = session.run(["logits"], {"image": dummy.numpy()})[0]
+        actual = session.run([output_name], {"image": dummy.numpy()})[0]
         tolerance = args.tolerance if args.tolerance is not None else (1e-2 if args.fp16 else 1e-4)
         verify_logits(actual, reference.numpy(), tolerance)
         print("export verified")

@@ -47,6 +47,17 @@ def normalize_autocast_dtype(value: Optional[str]) -> Optional[str]:
     raise ValueError(f"Invalid inference.window.autocast_dtype: {value!r}")
 
 
+def normalize_tta_activation_mode(value: Optional[str]) -> str:
+    if value is None:
+        return "before_tta"
+    if value in ("before_tta", "after_tta", "none"):
+        return str(value)
+    raise ValueError(
+        f"Invalid inference.test_time_augmentation.activation_mode: {value!r}. "
+        "Expected 'before_tta', 'after_tta', or 'none'."
+    )
+
+
 @dataclass
 class SlidingWindowConfig:
     """Sliding window inference configuration."""
@@ -179,6 +190,11 @@ class TestTimeAugmentationConfig:
     rotate90_k: Optional[List[int]] = None  # subset of quarter-turns, defaults to [0,1,2,3]
     patch_first_local: bool = True  # slide once, apply local TTA inside each ROI batch
     apply_mask: bool = True
+    # When to apply inference.model.channel_activations during TTA:
+    #   "before_tta" - activate each view before ensembling (default)
+    #   "after_tta"  - ensemble raw outputs across views, then activate once
+    #   "none"       - skip channel_activations (e.g. model already outputs probabilities)
+    activation_mode: str = "before_tta"
 
     # Aggregation — single mode or per-channel list.
     # Single string: "mean", "min", "max" applied to all channels.

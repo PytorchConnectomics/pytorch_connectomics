@@ -36,6 +36,8 @@ PRIVATE = (
     "fiber_linghu26.yaml",
     "mito_betaseg_banis_",
     "neuron_snemi_v1.yaml",
+    "neuron_snemi_xy_bn.yaml",
+    "neuron_snemi_xy_fast.yaml",
     "snemi_cpu_preflight",
     "dev/zebrafinch",
     "dev/nisb",

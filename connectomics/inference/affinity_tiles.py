@@ -22,6 +22,7 @@ import torch
 
 from ..chunked.chunk_grid import build_chunk_grid
 from ..chunked.run import DoneMarkers, select_shard
+from ..config.schema.inference import normalize_tta_activation_mode
 from ..data.datasets.split import normalize_numpy_pad_mode
 from ..data.processing import affinity
 from ..utils.tta_combinations import resolve_tta_augmentation_combinations
@@ -110,6 +111,9 @@ class _Predictor:
             for n in self.window
         ]
         self.views, self.network, self.device = _views(cfg), network, device
+        self.activation_mode = normalize_tta_activation_mode(
+            getattr(cfg.inference.test_time_augmentation, "activation_mode", "before_tta")
+        )
 
     def plan(self, lo: Sequence[int], hi: Sequence[int]):
         """Forward and mirrored window starts touching the padded box, and the box they cover."""
@@ -186,8 +190,13 @@ class _Predictor:
                 z, y, x = (totals[c][axis][reverse] for axis, (_, reverse) in enumerate(edges))
                 # Only the leading face, which has no other endpoint, lacks coverage.
                 cover = (z * y * x).clamp_min_(1e-30)
-                result[c] += logits[(c, *core)].div_(cover).sigmoid_()
+                view_out = logits[(c, *core)].div_(cover)
+                if self.activation_mode == "before_tta":
+                    view_out.sigmoid_()
+                result[c] += view_out
         result /= len(self.views)
+        if self.activation_mode == "after_tta":
+            result.sigmoid_()
         if not torch.isfinite(result).all():
             raise ValueError("Non-finite model output")
         for c in range(3):
@@ -234,6 +243,7 @@ def predict_affinity_tiles(
         "blending": cfg.inference.window.blending,
         "pad": model.pad,
         "views": resolve_tta_augmentation_combinations(tta, spatial_dims=3) if tta.enabled else 1,
+        "activation_mode": model.activation_mode,
         "run_id": run_id,
         **attrs,
     }

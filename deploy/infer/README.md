@@ -38,9 +38,11 @@ is the finest level listed in the metadata. Set `--dataset 1` to select a
 level named `1`. OME-Zarr to OME-Zarr keeps spatial units, scales and translations.
 Other conversions use pixel coordinates. Existing output directories are refused.
 
-The graph must map float32 `image` to same-resolution `logits`. Match the halo and
-normalization to the model. The example uses uint8 input and 32×160×160 patches.
-The default divisor is 1. Activation follows blending. Tagged ABISS graphs produce
-sigmoid probabilities for X−1, Y−1, Z−1 with missing neighbors zeroed.
-Untagged graphs emit logits unless you set `--activation`. Use `.h5` to pass tagged
-predictions directly to the CPU ABISS worker.
+The graph must map float32 `image` to same-resolution `logits`, `probabilities`
+or `output`. Match the halo and normalization to the model. The example uses
+uint8 input and 32×160×160 patches. The default divisor is 1. Activation follows
+blending. Tagged ABISS graphs produce sigmoid probabilities for X−1, Y−1, Z−1
+with missing neighbors zeroed. Graphs exported with `--activation` carry
+`pytc.activation` metadata so `--activation auto` (or `none`) skips double
+activation. Untagged graphs emit logits unless you set `--activation`. Use `.h5`
+to pass tagged predictions directly to the CPU ABISS worker.

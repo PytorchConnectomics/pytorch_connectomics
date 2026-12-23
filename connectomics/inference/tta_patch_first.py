@@ -84,6 +84,7 @@ class TTAPatchFirstMixin:
             else torch.device("cpu")
         )
         ensemble_mode = getattr(tta_cfg, "ensemble_mode", "mean")
+        activation_mode = self._get_activation_mode()
         empty_cache_interval = int(getattr(tta_cfg, "empty_cache_interval", 4))
         distributed_sharding = self.is_distributed_sharding_enabled()
         local_indices = self._resolve_local_augmentation_indices(
@@ -410,11 +411,12 @@ class TTAPatchFirstMixin:
                 if early_selection is not None
                 else None
             )
+            acc_dtype = torch.float32 if activation_mode == "after_tta" else output_dtype
             for local_index, view_index in enumerate(local_indices):
                 raw_volume = torch.zeros(
                     (1, out_channels_count, *padded_size),
                     device=accumulation_device,
-                    dtype=output_dtype,
+                    dtype=acc_dtype,
                 )
                 raw_validity: list = [None] * out_channels_count
                 if raw_full_channels:
@@ -432,7 +434,7 @@ class TTAPatchFirstMixin:
                         if ch_to_out is not None
                         else raw_full_channels
                     )
-                    raw_volume[:, dst_full, ...] = normalized_full
+                    raw_volume[:, dst_full, ...] = normalized_full.to(dtype=acc_dtype)
                 if raw_partial_channels:
                     raw_partial = partial_accumulators[local_index]
                     partial_accumulators[local_index] = None
@@ -456,7 +458,7 @@ class TTAPatchFirstMixin:
                             channel_sum.new_zeros(()),
                         )
                         dst_ch = ch_to_out[raw_channel] if ch_to_out is not None else raw_channel
-                        raw_volume[:, dst_ch, ...] = normalized.to(dtype=output_dtype)
+                        raw_volume[:, dst_ch, ...] = normalized.to(dtype=acc_dtype)
                         raw_validity[dst_ch] = coverage
 
                 raw_volume = raw_volume[(slice(None), slice(None), *crop_slices)]
@@ -468,11 +470,24 @@ class TTAPatchFirstMixin:
                         cropped_validity.append(entry)
                 if early_selection is not None:
                     selected_indices, selected_acts = early_selection
-                    pred_processed = self._apply_selected_activations(raw_volume, selected_acts)
+                    if activation_mode == "after_tta":
+                        pred_processed = raw_volume.float()
+                    else:
+                        pred_processed = self._apply_selected_activations(
+                            raw_volume,
+                            selected_acts,
+                            apply_activations=(activation_mode == "before_tta"),
+                        )
+                    selected_validity = ViewValidity(tuple(cropped_validity))
+                elif activation_mode == "after_tta":
+                    selected_indices = None
+                    pred_processed = raw_volume.float()
                     selected_validity = ViewValidity(tuple(cropped_validity))
                 else:
                     selected_indices = self._select_channel_indices(num_raw_channels)
-                    pred_processed = self.apply_preprocessing(raw_volume)
+                    pred_processed = self.apply_preprocessing(
+                        raw_volume, apply_activations=(activation_mode == "before_tta")
+                    )
                     selected_validity = ViewValidity(tuple(cropped_validity)).select(
                         selected_indices
                     )
@@ -487,7 +502,7 @@ class TTAPatchFirstMixin:
                     )
                     accumulator = TTAEnsembleAccumulator(
                         pred_processed.shape,
-                        dtype=output_dtype,
+                        dtype=acc_dtype,
                         device=pred_processed.device,
                         mode_map=mode_map,
                         partial_channels=list(partial_channels),
@@ -523,6 +538,14 @@ class TTAPatchFirstMixin:
                 ensemble_result = reduced
             else:
                 ensemble_result = accumulator.finalize()
+
+            if activation_mode == "after_tta":
+                if early_selection is not None:
+                    ensemble_result = self._apply_selected_activations(
+                        ensemble_result, early_selection[1]
+                    )
+                else:
+                    ensemble_result = self.apply_preprocessing(ensemble_result)
 
             outputs.append(ensemble_result)
 

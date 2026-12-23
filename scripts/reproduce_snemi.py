@@ -21,7 +21,14 @@ from connectomics.models import build_model  # noqa: E402
 from connectomics.training.lightning.callbacks.ema import load_ema_state_dict  # noqa: E402
 
 
-def _predict(config: Path, checkpoint: Path, image: Path | None) -> np.ndarray:
+def _predict(
+    config: Path,
+    checkpoint: Path,
+    image: Path | None,
+    *,
+    views: int | None = None,
+    tta_activation: str | None = None,
+) -> np.ndarray:
     os.environ.setdefault("CUBLAS_WORKSPACE_CONFIG", ":4096:8")
     torch.backends.cuda.matmul.allow_tf32 = False
     torch.backends.cudnn.allow_tf32 = False
@@ -33,6 +40,12 @@ def _predict(config: Path, checkpoint: Path, image: Path | None) -> np.ndarray:
     cfg = resolve_default_profiles(load_config(config), mode="test")
     if cfg.model.mednext.xy_levels != 2 or cfg.inference.checkpoint_weights != "ema":
         raise ValueError("Use the SNEMI XY E1 config with two XY levels and EMA weights")
+    if views == 1:
+        cfg.inference.test_time_augmentation.enabled = False
+    elif views == 16:
+        cfg.inference.test_time_augmentation.enabled = True
+    if tta_activation is not None:
+        cfg.inference.test_time_augmentation.activation_mode = tta_activation
     states = torch.load(checkpoint, weights_only=True, map_location="cpu")
     ema = load_ema_state_dict(states)
     if not ema:
@@ -43,7 +56,13 @@ def _predict(config: Path, checkpoint: Path, image: Path | None) -> np.ndarray:
     device = "cuda" if torch.cuda.is_available() else "cpu"
     cfg.inference.window.sw_device = device
     model.to(device).eval()
-    print(f"Loaded EMA step {states.get('global_step')} on {device}", flush=True)
+    active_views = 16 if cfg.inference.test_time_augmentation.enabled else 1
+    active_act = cfg.inference.test_time_augmentation.activation_mode
+    print(
+        f"Loaded EMA step {states.get('global_step')} on {device} "
+        f"(views={active_views}, activation_mode={active_act})",
+        flush=True,
+    )
     volume = read_volume(str(image or cfg.data.test.image))
     return predict_snemi(cfg, model, volume)
 
@@ -56,14 +75,27 @@ def main() -> None:
     parser.add_argument("--config", type=Path, help="SNEMI XY E1 YAML for prediction")
     parser.add_argument("--image", type=Path, help="Override the test image path in the YAML")
     parser.add_argument(
+        "--views",
+        type=int,
+        choices=(1, 16),
+        default=None,
+        help="Override TTA view count (1 disables TTA; 16 uses the YAML 16-view ensemble)",
+    )
+    parser.add_argument(
+        "--tta-activation",
+        choices=("before_tta", "after_tta", "none"),
+        default=None,
+        help="Override when channel activations run relative to TTA (default: config value)",
+    )
+    parser.add_argument(
         "--abiss-build", required=True, type=Path, help="Folder with ws, acme and agg"
     )
     parser.add_argument("--output-dir", required=True, type=Path)
     args = parser.parse_args()
     if args.checkpoint and not args.config:
         parser.error("--checkpoint requires --config")
-    if args.affinities and (args.config or args.image):
-        parser.error("Pass --config and --image only with --checkpoint")
+    if args.affinities and (args.config or args.image or args.views or args.tta_activation):
+        parser.error("Pass prediction options only with --checkpoint")
     for binary in ("ws", "acme", "agg"):
         path = args.abiss_build / binary
         if not path.is_file() or not os.access(path, os.X_OK):
@@ -75,7 +107,13 @@ def main() -> None:
     if output.exists() or (args.checkpoint and saved.exists()):
         parser.error("Output already exists. Use a fresh directory or resume with --affinities.")
     if args.checkpoint:
-        affinities = _predict(args.config, args.checkpoint, args.image)
+        affinities = _predict(
+            args.config,
+            args.checkpoint,
+            args.image,
+            views=args.views,
+            tta_activation=args.tta_activation,
+        )
         write_hdf5(str(saved), affinities, compression_level=1)
         print(f"Saved {saved} {affinities.shape}", flush=True)
     else:

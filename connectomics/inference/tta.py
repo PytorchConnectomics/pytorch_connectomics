@@ -19,7 +19,7 @@ import torch
 import torch.nn.functional as F
 
 from ..config.hardware import empty_accelerator_cache
-from ..config.schema.inference import normalize_autocast_dtype
+from ..config.schema.inference import normalize_autocast_dtype, normalize_tta_activation_mode
 from ..data.processing.affinity import resolve_affinity_channel_groups_from_cfg
 from ..models.memory_format import to_channels_last_3d_if_5d
 from ..utils.channel_slices import resolve_channel_indices
@@ -255,9 +255,19 @@ class TTAPredictor(TTADistributedMixin, TTAPatchFirstMixin):
             return None
         return self.cfg.inference.test_time_augmentation
 
-    def apply_preprocessing(self, tensor: torch.Tensor) -> torch.Tensor:
+    def _get_activation_mode(self) -> str:
+        tta_cfg = self._get_tta_cfg()
+        mode = getattr(tta_cfg, "activation_mode", "before_tta") if tta_cfg is not None else None
+        return normalize_tta_activation_mode(mode)
+
+    def apply_preprocessing(
+        self,
+        tensor: torch.Tensor,
+        *,
+        apply_activations: bool = True,
+    ) -> torch.Tensor:
         """
-        Apply activation and channel selection before TTA ensemble.
+        Apply activation and channel selection before or after TTA ensemble.
 
         Supports per-channel activations via channel_activations config:
         Format: [{channels: ':', activation: 'sigmoid'}, ...]
@@ -268,7 +278,9 @@ class TTAPredictor(TTADistributedMixin, TTAPatchFirstMixin):
         if not hasattr(self.cfg, "inference"):
             return tensor
 
-        channel_activations = get_inference_channel_activations(self.cfg)
+        channel_activations = (
+            get_inference_channel_activations(self.cfg) if apply_activations else None
+        )
 
         if channel_activations:
             activation_types: list[Optional[str]] = [None] * int(tensor.shape[1])
@@ -387,8 +399,16 @@ class TTAPredictor(TTADistributedMixin, TTAPatchFirstMixin):
         self,
         tensor: torch.Tensor,
         selected_acts: list[Optional[str]],
+        *,
+        apply_activations: bool = True,
     ) -> torch.Tensor:
         """Apply elementwise activations in-place to an already channel-selected tensor."""
+        if not apply_activations:
+            self.channel_activation_types = None
+            output_dtype = resolve_model_output_dtype(self.cfg)
+            if tensor.dtype != output_dtype:
+                tensor = tensor.to(dtype=output_dtype)
+            return tensor
         num_ch = int(tensor.shape[1])
         idx = 0
         while idx < num_ch:
@@ -491,6 +511,7 @@ class TTAPredictor(TTADistributedMixin, TTAPatchFirstMixin):
         images: torch.Tensor,
         *,
         affinity_plan: Optional[AffinityTTAPlan],
+        apply_activations: bool = True,
     ) -> Optional[torch.Tensor]:
         """Run single-view sliding inference with validated early channel selection."""
         num_raw = self._resolve_early_num_raw(affinity_plan)
@@ -507,7 +528,9 @@ class TTAPredictor(TTADistributedMixin, TTAPatchFirstMixin):
                 expected_affinity_plan=affinity_plan,
                 expected_num_raw=num_raw,
             )
-            return self._apply_selected_activations(pred, selected_acts)
+            return self._apply_selected_activations(
+                pred, selected_acts, apply_activations=apply_activations
+            )
         except _RawChannelCountMismatchError as exc:
             actual_num_raw = exc.actual_channels
             early = self._resolve_early_channel_selection(actual_num_raw)
@@ -520,7 +543,9 @@ class TTAPredictor(TTADistributedMixin, TTAPatchFirstMixin):
                 expected_affinity_plan=affinity_plan,
                 expected_num_raw=actual_num_raw,
             )
-            return self._apply_selected_activations(pred, selected_acts)
+            return self._apply_selected_activations(
+                pred, selected_acts, apply_activations=apply_activations
+            )
 
     def _run_network(
         self,
@@ -868,7 +893,9 @@ class TTAPredictor(TTADistributedMixin, TTAPatchFirstMixin):
         empty_cache_interval: int,
         distributed_sharding: bool,
         network_fn,
-    ) -> TTAEnsembleAccumulator:
+        *,
+        activation_mode: str = "before_tta",
+    ) -> tuple[TTAEnsembleAccumulator, Optional[list[Optional[str]]]]:
         """Run TTA ensemble loop over augmentation combinations."""
         local_indices = self._resolve_local_augmentation_indices(
             augmentation_combinations,
@@ -882,6 +909,12 @@ class TTAPredictor(TTADistributedMixin, TTAPatchFirstMixin):
         sw_workspace: Optional[dict[str, Any]] = {} if can_use_sw_fast_path else None
         early_selection: Optional[tuple[list[int], list[Optional[str]]]] = None
         early_num_raw: Optional[int] = None
+        post_selected_acts: Optional[list[Optional[str]]] = None
+        acc_dtype = (
+            torch.float32
+            if activation_mode == "after_tta"
+            else resolve_model_output_dtype(self.cfg)
+        )
         if can_use_sw_fast_path and not lazy_affinity_plan:
             early_num_raw = self._resolve_early_num_raw(affinity_plan)
             if early_num_raw is not None:
@@ -937,7 +970,15 @@ class TTAPredictor(TTADistributedMixin, TTAPatchFirstMixin):
                         view_plan=compact_view_plan,
                         tta_plan=None,
                     )
-                    pred_processed = self._apply_selected_activations(pred, selected_acts)
+                    if activation_mode == "after_tta":
+                        pred_processed = pred.float()
+                        post_selected_acts = selected_acts
+                    else:
+                        pred_processed = self._apply_selected_activations(
+                            pred,
+                            selected_acts,
+                            apply_activations=(activation_mode == "before_tta"),
+                        )
                     num_raw_for_partial = early_num_raw
                     used_early_path = True
                 except _RawChannelCountMismatchError as exc:
@@ -966,7 +1007,15 @@ class TTAPredictor(TTADistributedMixin, TTAPatchFirstMixin):
                             view_plan=compact_view_plan,
                             tta_plan=None,
                         )
-                        pred_processed = self._apply_selected_activations(pred, selected_acts)
+                        if activation_mode == "after_tta":
+                            pred_processed = pred.float()
+                            post_selected_acts = selected_acts
+                        else:
+                            pred_processed = self._apply_selected_activations(
+                                pred,
+                                selected_acts,
+                                apply_activations=(activation_mode == "before_tta"),
+                            )
                         num_raw_for_partial = early_num_raw
                         used_early_path = True
 
@@ -994,9 +1043,17 @@ class TTAPredictor(TTADistributedMixin, TTAPatchFirstMixin):
                     tta_plan=affinity_plan,
                 )
                 num_raw_for_partial = int(pred.shape[1])
-                selected_indices = self._select_channel_indices(num_raw_for_partial)
-                pred_processed = self.apply_preprocessing(pred)
-                selected_validity = validity.select(selected_indices)
+                if activation_mode == "after_tta":
+                    selected_indices = None
+                    pred_processed = pred.float()
+                    selected_validity = validity
+                    post_selected_acts = None
+                else:
+                    selected_indices = self._select_channel_indices(num_raw_for_partial)
+                    pred_processed = self.apply_preprocessing(
+                        pred, apply_activations=(activation_mode == "before_tta")
+                    )
+                    selected_validity = validity.select(selected_indices)
 
             if accumulator is None:
                 mode_map = _resolve_ensemble_mode_map(ensemble_mode, int(pred_processed.shape[1]))
@@ -1007,7 +1064,7 @@ class TTAPredictor(TTADistributedMixin, TTAPatchFirstMixin):
                 )
                 accumulator = TTAEnsembleAccumulator(
                     pred_processed.shape,
-                    dtype=resolve_model_output_dtype(self.cfg),
+                    dtype=acc_dtype,
                     device=pred_processed.device,
                     mode_map=mode_map,
                     partial_channels=list(partial_channels),
@@ -1021,7 +1078,7 @@ class TTAPredictor(TTADistributedMixin, TTAPatchFirstMixin):
 
         if accumulator is None:
             raise RuntimeError("TTA generated no predictions.")
-        return accumulator
+        return accumulator, post_selected_acts
 
     def _predict_prepared_tensor(
         self,
@@ -1033,6 +1090,8 @@ class TTAPredictor(TTADistributedMixin, TTAPatchFirstMixin):
     ) -> torch.Tensor:
         tta_cfg = self._get_tta_cfg()
         tta_enabled = tta_cfg is not None and getattr(tta_cfg, "enabled", True)
+        activation_mode = self._get_activation_mode()
+        apply_single_activations = activation_mode != "none"
         network_fn = self._run_network if use_sliding else self._run_direct_network
 
         if not tta_enabled:
@@ -1042,11 +1101,14 @@ class TTAPredictor(TTADistributedMixin, TTAPatchFirstMixin):
                 early_result = self._try_single_view_early_selection(
                     images,
                     affinity_plan=None,
+                    apply_activations=apply_single_activations,
                 )
                 if early_result is not None:
                     return self._apply_mask_to_result(early_result, mask, mask_align_to_image)
             pred = network_fn(images)
-            ensemble_result = self.apply_preprocessing(pred)
+            ensemble_result = self.apply_preprocessing(
+                pred, apply_activations=apply_single_activations
+            )
             return self._apply_mask_to_result(ensemble_result, mask, mask_align_to_image)
 
         augmentation_combinations = self._build_augmentation_combinations(tta_cfg, images.dim())
@@ -1063,6 +1125,7 @@ class TTAPredictor(TTADistributedMixin, TTAPatchFirstMixin):
                 early_result = self._try_single_view_early_selection(
                     images,
                     affinity_plan=affinity_plan,
+                    apply_activations=apply_single_activations,
                 )
                 if early_result is not None:
                     return self._apply_mask_to_result(early_result, mask, mask_align_to_image)
@@ -1073,7 +1136,9 @@ class TTAPredictor(TTADistributedMixin, TTAPatchFirstMixin):
                     num_raw=int(pred.shape[1]),
                 )
             validate_affinity_output(affinity_plan, pred)
-            ensemble_result = self.apply_preprocessing(pred)
+            ensemble_result = self.apply_preprocessing(
+                pred, apply_activations=apply_single_activations
+            )
             return self._apply_mask_to_result(ensemble_result, mask, mask_align_to_image)
 
         ensemble_mode = getattr(tta_cfg, "ensemble_mode", "mean")
@@ -1081,13 +1146,14 @@ class TTAPredictor(TTADistributedMixin, TTAPatchFirstMixin):
         distributed_sharding = self.is_distributed_sharding_enabled()
         self._last_distributed_sharding_active = distributed_sharding
 
-        accumulator = self._run_ensemble(
+        accumulator, post_selected_acts = self._run_ensemble(
             images,
             augmentation_combinations,
             ensemble_mode,
             empty_cache_interval,
             distributed_sharding,
             network_fn,
+            activation_mode=activation_mode,
         )
 
         if distributed_sharding:
@@ -1114,6 +1180,14 @@ class TTAPredictor(TTADistributedMixin, TTAPatchFirstMixin):
             ensemble_result = reduced
         else:
             ensemble_result = accumulator.finalize()
+
+        if activation_mode == "after_tta":
+            if post_selected_acts is not None:
+                ensemble_result = self._apply_selected_activations(
+                    ensemble_result, post_selected_acts
+                )
+            else:
+                ensemble_result = self.apply_preprocessing(ensemble_result)
 
         return self._apply_mask_to_result(ensemble_result, mask, mask_align_to_image)
 

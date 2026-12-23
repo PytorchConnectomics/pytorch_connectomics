@@ -7,9 +7,10 @@ levels independently in each section, including normalization, downsampling
 and upsampling. The coarser blocks combine sections in 3D.
 
 The `recorded result <https://github.com/PytorchConnectomics/pytc-bench/blob/5648fc9a6130a7373943ee6ee894ea44840d46c4/README.md#recorded-snemi3d-result-2026-12-19>`_
-is **0.027302 adapted Rand error** on the challenge test crop. This is a
-retrospective result selected from multiple configurations compared on that
-test volume. Use the released checkpoint and the full recipe below for
+is **0.027302 adapted Rand error** on the challenge test crop with 16 views,
+and **0.037776 adapted Rand error** with a single view (``--views 1``). This
+is a retrospective result selected from multiple configurations compared on
+that test volume. Use the released checkpoint and the full recipe below for
 this comparison.
 
 Start in a PyTC checkout with Git, Conda, curl and a CUDA GPU.
@@ -56,7 +57,7 @@ For testing without training, download the checkpoint and confirm the checksum p
 .. code-block:: bash
 
    mkdir -p outputs/pretrained
-   curl -fL 'https://huggingface.co/pytc/tutorial/resolve/d30a3e9b212a59fc219bf2a72e727f0c48365a7c/neuron_snemi/neuron_snemi.ckpt' \
+   curl -fL 'https://huggingface.co/pytc/tutorial/resolve/0172b92c42cefcc5519ca9b67abc2c2f4420b68b/neuron_snemi/neuron_snemi.ckpt' \
      -o outputs/pretrained/neuron_snemi.ckpt
    echo 'd39b20cb7867d6bd3c3c00d757bd063c784bfb618ba47036d13cec36dc49d903  outputs/pretrained/neuron_snemi.ckpt' | sha256sum -c -
 
@@ -114,16 +115,23 @@ How the segmentation is built
 -----------------------------
 
 The script rescales each 32 × 160 × 160 window to [0, 1] and combines
-16 views. Overlapping windows contribute to an edge only when both
-endpoints are present. The script saves six affinity channels in
-``affinities.h5`` in X1, Y1, Z1, X3, Y3, Z3 order. ABISS runs watershed,
-region graph extraction and agglomeration at 0.20 using the three unit
-offsets. The R6 rule then reconnects interior fragments to large segments
-that touch the volume boundary. A second pass recomputes contacts.
+16 views by default (pass ``--views 1`` for single-view inference).
+Overlapping windows contribute to an edge only when both endpoints are
+present. By default, sigmoid runs per view before TTA averaging
+(``inference.test_time_augmentation.activation_mode: before_tta``); set
+``--tta-activation after_tta`` to average logits across views before a
+single sigmoid, or ``--tta-activation none`` to skip sigmoid when a
+network already emits probabilities. The script saves six affinity
+channels in ``affinities.h5`` in X1, Y1, Z1, X3, Y3, Z3 order. ABISS runs
+watershed, region graph extraction and agglomeration at 0.20 using the
+three unit offsets. The R6 rule then reconnects interior fragments to large
+segments that touch the volume boundary. A second pass recomputes contacts.
 
 The output ``test-input.h5`` contains the full uint32 segmentation in ZYX
-order under ``main``. The recorded run had 2,053 nonzero segments after
-ABISS and 1,976 after R6. If decoding fails, reuse the saved predictions.
+order under ``main``. The recorded 16-view run had 2,053 nonzero segments
+after ABISS and 1,976 after R6; the single-view run (``--views 1``) had
+1,810 after ABISS and 1,734 after R6. If decoding fails, reuse the saved
+predictions.
 
 .. code-block:: bash
 
@@ -136,7 +144,8 @@ Check a fixed prediction
 ``pytc-bench compare`` reads the two full-size HDF5 files under key ``main``.
 It applies the SNEMI card's ``gc`` crop, ``[25:75, 97:928, 97:928]`` in ZYX,
 and records a local retrospective comparison in ``metrics.json``.
-The recorded precision was 0.976999 and recall was 0.968435. Floating-point
+The recorded 16-view precision was 0.976999 and recall was 0.968435
+(single-view: precision 0.957542, recall 0.966953). Floating-point
 differences across hardware and libraries can change merges.
 
 Keep reference labels out of model and parameter selection.
@@ -147,8 +156,14 @@ for an official challenge result.
 ONNX inference
 --------------
 
-The `ONNX model <https://huggingface.co/pytc/tutorial/resolve/d30a3e9b212a59fc219bf2a72e727f0c48365a7c/neuron_snemi/neuron_snemi.onnx>`_
+The `ONNX model <https://huggingface.co/pytc/tutorial/resolve/0172b92c42cefcc5519ca9b67abc2c2f4420b68b/neuron_snemi/neuron_snemi.onnx>`_
+(SHA-256 ``ec0f9c9dda176c86a6d6d5dd5eacd10a88a8da087d93d101c129a217198d02a6``)
 accepts normalized float32 ``image`` patches of shape ``[N, 1, 32, 160, 160]``
-and returns raw ``logits`` of shape ``[N, 12, 32, 160, 160]``. Apply sigmoid
-to obtain probabilities. The graph covers the network only. Window
-normalization, stitching, view averaging and decoding run outside the graph.
+and returns sigmoid ``probabilities`` of shape ``[N, 12, 32, 160, 160]``.
+The graph includes the final ``Sigmoid`` layer and records
+``pytc.activation=sigmoid`` in its metadata so ``deploy/infer/infer.py``
+skips double-sigmoid automatically under ``--activation auto``. When
+running this ONNX network inside a TTA loop, set
+``inference.test_time_augmentation.activation_mode: none`` so sigmoid is
+not applied a second time. Window normalization, stitching, view averaging
+and decoding run outside the graph.

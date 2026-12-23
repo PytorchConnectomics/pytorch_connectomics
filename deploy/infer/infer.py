@@ -153,18 +153,30 @@ def predict(
 ):
     """Flush planes once the following window can no longer contribute to them."""
     [image] = session.get_inputs()
-    [logits] = session.get_outputs()
+    [out] = session.get_outputs()
     batch, channels, *sizes = image.shape
     window = tuple(sizes)
-    affinity = session.get_modelmeta().custom_metadata_map.get("pytc.affinity")
+    meta = session.get_modelmeta().custom_metadata_map
+    affinity, baked = meta.get("pytc.affinity"), meta.get("pytc.activation")
+    if baked:
+        if activation not in {"auto", "none", "logits"}:
+            raise ValueError(f"Model already applies {baked}; use --activation auto or none")
+        activation = "none"
     if affinity is not None and (
-        affinity != "X-1,Y-1,Z-1" or len(window) != 3 or activation not in {"auto", "sigmoid"}
+        affinity != "X-1,Y-1,Z-1"
+        or len(window) != 3
+        or baked not in {None, "sigmoid"}
+        or (not baked and activation not in {"auto", "sigmoid"})
     ):
         raise ValueError("ABISS requires 3D X-1, Y-1, Z-1 affinities with sigmoid activation")
     if activation == "auto":
         activation = "sigmoid" if affinity else "logits"
-    if (image.name, logits.name) != ("image", "logits") or image.type != "tensor(float)":
-        raise ValueError("Expected a float32 image input and logits output")
+    if (
+        image.name != "image"
+        or out.name not in {"logits", "probabilities", "output"}
+        or image.type != "tensor(float)"
+    ):
+        raise ValueError("Expected a float32 image input and logits or probabilities output")
     if len(window) not in (2, 3) or not all(
         isinstance(n, int) and n > 0 for n in (channels, *window)
     ):
@@ -224,13 +236,13 @@ def predict(
                     patch[...] = block[(..., *box)]
                 if inv_divisor is not None:
                     inputs *= inv_divisor
-                [values] = session.run(["logits"], {"image": inputs})
+                [values] = session.run([out.name], {"image": inputs})
                 if len(values) != len(inputs) or values.shape[2:] != window:
-                    raise ValueError(f"Expected same-resolution logits, got {values.shape}")
+                    raise ValueError(f"Expected same-resolution output, got {values.shape}")
                 if accum is None:
                     accum = np.zeros((values.shape[1], depth, *extent[1:]), dtype=np.float32)
                     slab_buf = np.empty((values.shape[1], depth, *spatial[1:]), dtype=np.float32)
-                    attrs = {"activation": activation}
+                    attrs = {"activation": baked or activation}
                     if affinity:
                         if values.shape[1] != 3:
                             raise ValueError("ABISS requires exactly three output channels")
@@ -318,7 +330,7 @@ def main():
     parser.add_argument("--divisor", type=float, default=1.0, help="use 255 for uint8 → [0,1]")
     parser.add_argument(
         "--activation",
-        choices=["auto", "logits", "sigmoid", "scale_sigmoid", "tanh", "softmax"],
+        choices=["auto", "none", "logits", "sigmoid", "scale_sigmoid", "tanh", "softmax"],
         default="auto",
     )
     run(**vars(parser.parse_args()))
