@@ -33,6 +33,10 @@ from connectomics.training.lightning.data_factory import create_datamodule
 from connectomics.training.lightning.model import ConnectomicsModule
 from connectomics.utils.transforms import Compose, MapTransform, RandomizableTransform
 
+# (persistent_workers, start_method). None is the platform default: fork on Linux, spawn on macOS.
+# Persistent workers must see a new epoch under both.
+WORKER_MODES = [(False, None), (True, None), (True, "spawn")]
+
 # ---------------------------------------------------------------------------
 # Helpers (module-level so DataLoader worker pickling/forking works cleanly)
 # ---------------------------------------------------------------------------
@@ -310,8 +314,10 @@ def test_worker_seeding_two_epochs_two_runs(tmp_path, persistent_workers):
     assert run_a_ep1 == run_b_ep1
 
 
-@pytest.mark.parametrize("persistent_workers", [False, True])
-def test_validation_reseeding_patch_dataset_across_epochs(tmp_path, persistent_workers):
+@pytest.mark.parametrize("persistent_workers,start_method", WORKER_MODES)
+def test_validation_reseeding_patch_dataset_across_epochs(
+    tmp_path, persistent_workers, start_method
+):
     vol = _encode_coord_volume((24, 24, 24)).astype(np.float32)
     img_path = _write_h5_volume(tmp_path / "val_img.h5", vol)
 
@@ -331,6 +337,7 @@ def test_validation_reseeding_patch_dataset_across_epochs(tmp_path, persistent_w
             num_workers=2,
             persistent_workers=persistent_workers,
             worker_init_fn=connectomics_worker_init_fn,
+            multiprocessing_context=start_method,
         )
         ds.set_epoch(0, base_seed=base_seed)
         ep0 = _collect_epoch_records(loader)
@@ -354,8 +361,10 @@ def test_validation_reseeding_patch_dataset_across_epochs(tmp_path, persistent_w
     assert a1["transform_draw"] == b1["transform_draw"]
 
 
-@pytest.mark.parametrize("persistent_workers", [False, True])
-def test_validation_reseeding_iter_num_dataset_across_epochs(tmp_path, persistent_workers):
+@pytest.mark.parametrize("persistent_workers,start_method", WORKER_MODES)
+def test_validation_reseeding_iter_num_dataset_across_epochs(
+    tmp_path, persistent_workers, start_method
+):
     from connectomics.utils.transforms import Dataset as RecordDataset
     from connectomics.utils.transforms import RandSpatialCropd
 
@@ -384,6 +393,7 @@ def test_validation_reseeding_iter_num_dataset_across_epochs(tmp_path, persisten
             num_workers=2,
             persistent_workers=persistent_workers,
             worker_init_fn=connectomics_worker_init_fn,
+            multiprocessing_context=start_method,
         )
         ds.set_epoch(0, base_seed=base_seed)
         ep0 = _collect_epoch_records(loader)

@@ -7,7 +7,6 @@ SimpleDataModule (wraps pre-built dataloaders).
 
 from __future__ import annotations
 
-import multiprocessing
 import os
 import random
 import sys
@@ -23,6 +22,7 @@ from torch.utils.data import DataLoader, Sampler
 from connectomics.utils.transforms import CacheDataset, Compose, Dataset, set_rnd, worker_init_fn
 
 from ...data.datasets.base import derive_sample_seed
+from ...data.datasets.epoch_state import SharedEpochMixin
 
 
 def _pin_worker_threads() -> None:
@@ -276,7 +276,7 @@ class SimpleDataModule(pl.LightningDataModule):
         return self._test if self._test is not None else []
 
 
-class _IterNumDataset(torch.utils.data.Dataset):
+class _IterNumDataset(SharedEpochMixin, torch.utils.data.Dataset):
     """Wraps a dataset to override __len__ with iter_num.
 
     Uses modulo indexing: when iter_num > len(dataset), indices wrap around
@@ -291,35 +291,9 @@ class _IterNumDataset(torch.utils.data.Dataset):
         self.current_epoch = 0
         self._init_shared_epoch_state(base_seed=0, epoch=0, active=False)
 
-    def _init_shared_epoch_state(self, *, base_seed: int, epoch: int, active: bool) -> None:
-        self._shared_base_seed = multiprocessing.Value("q", int(base_seed), lock=False)
-        self._shared_epoch = multiprocessing.Value("q", int(epoch), lock=False)
-        self._shared_reseed_active = multiprocessing.Value("b", 1 if active else 0, lock=False)
-
-    def __getstate__(self) -> Dict[str, Any]:
-        state = self.__dict__.copy()
-        state["_shared_base_seed_val"] = int(self._shared_base_seed.value)
-        state["_shared_epoch_val"] = int(self._shared_epoch.value)
-        state["_shared_reseed_active_val"] = bool(self._shared_reseed_active.value)
-        state.pop("_shared_base_seed", None)
-        state.pop("_shared_epoch", None)
-        state.pop("_shared_reseed_active", None)
-        return state
-
-    def __setstate__(self, state: Dict[str, Any]) -> None:
-        base_seed = int(state.pop("_shared_base_seed_val", state.get("base_seed", 0)))
-        epoch = int(state.pop("_shared_epoch_val", state.get("current_epoch", 0)))
-        active = bool(state.pop("_shared_reseed_active_val", False))
-        self.__dict__.update(state)
-        self._init_shared_epoch_state(base_seed=base_seed, epoch=epoch, active=active)
-
     def set_epoch(self, epoch: int, base_seed: int = 0) -> None:
         """Set epoch for deterministic validation reseeding (safe with persistent workers)."""
-        self.base_seed = int(base_seed)
-        self.current_epoch = int(epoch)
-        self._shared_base_seed.value = self.base_seed
-        self._shared_epoch.value = self.current_epoch
-        self._shared_reseed_active.value = 1
+        self._set_shared_epoch(epoch, base_seed)
         if hasattr(self.dataset, "set_epoch"):
             self.dataset.set_epoch(self.current_epoch, self.base_seed)
 

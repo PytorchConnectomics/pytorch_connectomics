@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import hashlib
 import logging
-import multiprocessing
 import random
 from abc import abstractmethod
 from typing import Any, Dict, List, Optional, Tuple
@@ -14,6 +13,7 @@ import torch.utils.data
 from connectomics.utils.transforms import Compose, ensure_tuple_rep, set_rnd
 
 from .crop_sampling import center_crop_position, random_crop_position
+from .epoch_state import SharedEpochMixin
 
 logger = logging.getLogger(__name__)
 
@@ -25,7 +25,7 @@ def derive_sample_seed(base_seed: int, epoch: int, index: int) -> int:
     return int.from_bytes(digest, byteorder="little", signed=False)
 
 
-class PatchDataset(torch.utils.data.Dataset):
+class PatchDataset(SharedEpochMixin, torch.utils.data.Dataset):
     """
     Abstract base for datasets that sample random patches from volumes.
 
@@ -66,35 +66,13 @@ class PatchDataset(torch.utils.data.Dataset):
         self.max_attempts = max_attempts
         self.foreground_threshold = foreground_threshold
 
-        # Validation reseeding support (shared across forked/persistent DataLoader workers).
+        # Validation reseeding support (shared with persistent DataLoader workers).
         self.base_seed = 0
         self.current_epoch = 0
         self._init_shared_epoch_state(base_seed=0, epoch=0, active=False)
 
         # Subclass must populate this during __init__
         self.volume_sizes: List[Tuple[int, ...]] = []
-
-    def _init_shared_epoch_state(self, *, base_seed: int, epoch: int, active: bool) -> None:
-        self._shared_base_seed = multiprocessing.Value("q", int(base_seed), lock=False)
-        self._shared_epoch = multiprocessing.Value("q", int(epoch), lock=False)
-        self._shared_reseed_active = multiprocessing.Value("b", 1 if active else 0, lock=False)
-
-    def __getstate__(self) -> Dict[str, Any]:
-        state = self.__dict__.copy()
-        state["_shared_base_seed_val"] = int(self._shared_base_seed.value)
-        state["_shared_epoch_val"] = int(self._shared_epoch.value)
-        state["_shared_reseed_active_val"] = bool(self._shared_reseed_active.value)
-        state.pop("_shared_base_seed", None)
-        state.pop("_shared_epoch", None)
-        state.pop("_shared_reseed_active", None)
-        return state
-
-    def __setstate__(self, state: Dict[str, Any]) -> None:
-        base_seed = int(state.pop("_shared_base_seed_val", state.get("base_seed", 0)))
-        epoch = int(state.pop("_shared_epoch_val", state.get("current_epoch", 0)))
-        active = bool(state.pop("_shared_reseed_active_val", False))
-        self.__dict__.update(state)
-        self._init_shared_epoch_state(base_seed=base_seed, epoch=epoch, active=active)
 
     @property
     def num_volumes(self) -> int:
@@ -194,11 +172,7 @@ class PatchDataset(torch.utils.data.Dataset):
 
     def set_epoch(self, epoch: int, base_seed: int = 0) -> None:
         """Set epoch for deterministic validation reseeding (safe with persistent workers)."""
-        self.base_seed = int(base_seed)
-        self.current_epoch = int(epoch)
-        self._shared_base_seed.value = self.base_seed
-        self._shared_epoch.value = self.current_epoch
-        self._shared_reseed_active.value = 1
+        self._set_shared_epoch(epoch, base_seed)
 
     def get_sampling_fingerprint(self, num_samples: int = 5) -> str:
         """Generate fingerprint of validation sampling for verification."""

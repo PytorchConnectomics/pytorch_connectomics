@@ -101,7 +101,7 @@ def _build_eval_context(
 
 
 def _gloo_eval_worker(rank: int, world_size: int, store_path: str, result_dir: str) -> None:
-    os.environ["GLOO_SOCKET_IFNAME"] = "lo"
+    os.environ["GLOO_SOCKET_IFNAME"] = "lo0" if sys.platform == "darwin" else "lo"
     dist.init_process_group(
         backend="gloo",
         init_method=f"file://{store_path}",
