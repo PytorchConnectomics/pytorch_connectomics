@@ -1,9 +1,8 @@
 #!/usr/bin/env python3
 """Evaluate a native j0126 precomputed segmentation at test-50 skeleton nodes.
 
-Restored from tutorials/neuron_j0126/reproduction/evaluate.py (deleted upstream when the
-tutorial was restructured); it is what produced the README results table, so it is what
-step 5 of scripts/run_j0126.py calls.
+It produced the results table in tutorials/neuron_j0126/README.md, and step 5 of
+scripts/run_j0126.py calls it.
 
   python scripts/evaluate_j0126.py --segmentation <output_root>/error_correction_v7/precomputed/seg \
       --skeletons <dataset_root>/test_50_skeletons.h5 --output <output_root>/eval/nerl.json

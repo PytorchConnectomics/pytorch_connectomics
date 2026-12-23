@@ -340,7 +340,7 @@ MedNeXt Configuration
       loss:
         deep_supervision: true
 
-See `.claude/MEDNEXT.md <https://github.com/PytorchConnectomics/pytorch_connectomics/blob/master/.claude/MEDNEXT.md>`_ for details.
+See the `MedNeXt repository <https://github.com/PytorchConnectomics/MedNeXt>`_ for details.
 
 2D Configuration
 ----------------
@@ -553,4 +553,4 @@ For more information:
 
 - `Hydra Documentation <https://hydra.cc/>`_
 - `OmegaConf Documentation <https://omegaconf.readthedocs.io/>`_
-- `.claude/CLAUDE.md <https://github.com/PytorchConnectomics/pytorch_connectomics/blob/master/.claude/CLAUDE.md>`_
+- `Tutorial configs <https://github.com/PytorchConnectomics/pytorch_connectomics/tree/master/tutorials>`_

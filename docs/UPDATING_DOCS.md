@@ -19,10 +19,10 @@ docs/
     │   ├── dataloading.rst    # Data loading guide
     │   └── faq.rst            # FAQ
     ├── tutorials/              # Tutorial pages
-    │   ├── neuron.rst         # Neuron segmentation
-    │   ├── mito.rst           # Mitochondria segmentation
-    │   ├── synapse.rst        # Synapse detection
-    │   └── artifact.rst       # Artifact detection
+    │   ├── running.rst        # How to run a tutorial
+    │   ├── neuron/            # Neuron segmentation
+    │   ├── mito/              # Mitochondria segmentation
+    │   └── synapse/           # Synapse detection
     ├── modules/                # API reference (auto-generated)
     │   ├── data.rst           # Data module
     │   ├── engine.rst         # Engine module (legacy)

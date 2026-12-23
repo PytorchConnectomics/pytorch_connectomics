@@ -4,7 +4,7 @@ _base_:
 - dataset.yaml
 
 experiment_name: nisb_base_banis
-description: BANIS train_base_long reproduction target (9nm, 6-channel affinity, MedNeXt-S/k3, 128-cube,
+description: BANIS train_base_long reproduction target (9nm, 6-channel affinity, MedNeXt-L/k3, 128-cube,
   50k steps)
 
 save_path: outputs/nisb_base_banis

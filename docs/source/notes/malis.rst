@@ -3,8 +3,8 @@ MALIS Loss
 
 The ``MalisLoss`` (`connectomics.models.losses.malis.MalisLoss`) is a
 constrained structured loss for 3D affinity prediction, used as a
-companion term to per-channel BCE in neuron-segmentation configs such
-as ``tutorials/neuron_nisb/base_banis+_malis.yaml``.
+companion term to per-channel BCE in neuron-segmentation configs. No
+released tutorial config enables it; add it with the YAML below.
 
 This page documents two knobs that significantly affect performance
 and correctness:
@@ -179,10 +179,5 @@ The correctness fix is the primary motivation for
 See Also
 --------
 
-- ``tutorials/neuron_nisb/base_banis+_malis.yaml`` — production
-  config with both knobs enabled.
-- ``lib/malis/INVESTIGATION.md`` — internal notes on GPU MALIS
-  candidates and algorithm-level speedups beyond what this PR
-  ships.
 - The MalisLoss reference: Turaga *et al.*, *Maximin learning of
   image segmentation*, NIPS 2009.
