@@ -9,6 +9,7 @@ Adapted Rand error on the SNEMI3D test volume. Lower is better.
 | Lee et al. [1] | 16 | **0.02576** |
 | **This tutorial**, MedNeXt-S + ABISS + R6 | 16 | [0.02730](https://github.com/PytorchConnectomics/pytc-bench/blob/5648fc9a6130a7373943ee6ee894ea44840d46c4/README.md#recorded-snemi3d-result-2026-12-19) |
 | Lee et al. [1] | 1 | 0.03332 |
+| **This tutorial**, MedNeXt-S + ABISS + R6 | 1 | 0.03778 |
 | Human estimate, reported in [1] | – | 0.05998 |
 | DeepEM3D (DIVE) [2], reported in [1] | 16 × 3 models | 0.06015 |
 
@@ -19,7 +20,7 @@ are leaderboard scores published in [1].
 ## Overview
 
 Use [neuron_snemi.yaml](neuron_snemi.yaml) to train MedNeXt-S XY E1 or
-test the [released EMA checkpoint](https://huggingface.co/pytc/tutorial/tree/d30a3e9b212a59fc219bf2a72e727f0c48365a7c/neuron_snemi).
+test the [released EMA checkpoint and ONNX model](https://huggingface.co/pytc/tutorial/tree/0172b92c42cefcc5519ca9b67abc2c2f4420b68b/neuron_snemi).
 The model predicts which voxels belong to the same neuron. ABISS groups
 them into segments, then two R6 passes reconnect fragments.
 
@@ -61,7 +62,7 @@ For testing without training, download the checkpoint and confirm the checksum p
 
 ```bash
 mkdir -p outputs/pretrained
-curl -fL 'https://huggingface.co/pytc/tutorial/resolve/d30a3e9b212a59fc219bf2a72e727f0c48365a7c/neuron_snemi/neuron_snemi.ckpt' \
+curl -fL 'https://huggingface.co/pytc/tutorial/resolve/0172b92c42cefcc5519ca9b67abc2c2f4420b68b/neuron_snemi/neuron_snemi.ckpt' \
   -o outputs/pretrained/neuron_snemi.ckpt
 echo 'd39b20cb7867d6bd3c3c00d757bd063c784bfb618ba47036d13cec36dc49d903  outputs/pretrained/neuron_snemi.ckpt' | sha256sum -c -
 ```
@@ -118,14 +119,21 @@ To [use a coding agent](../README.md#print-a-command-or-an-agent-prompt), print 
   decoding, pass `--affinities outputs/snemi-xy/affinities.h5` in place of
   `--config` and `--checkpoint` and choose a fresh output directory.
 - `outputs/snemi-xy/test-input.h5` stores the final segmentation in `main`
-  (ZYX). The reference run produced 1,976 nonzero segments.
+  (ZYX). The 16-view reference run produced 1,976 nonzero segments (0.027302
+  adapted Rand error); passing `--views 1` produced 1,734 nonzero segments
+  (0.037776 adapted Rand error, 0.957542 precision, 0.966953 recall).
 - `outputs/snemi-xy/metrics.json` records the comparison on the
   `[25:75, 97:928, 97:928]` crop. Keep the reference out of model selection.
   For an official challenge submission, follow the
   [pytc-bench submission instructions](https://github.com/PytorchConnectomics/pytc-bench#snemi).
+- Pass `--views 1` to `scripts/reproduce_snemi.py` for single-view inference,
+  or `--tta-activation {before_tta,after_tta,none}` (matching
+  `inference.test_time_augmentation.activation_mode`) to control whether
+  sigmoid runs per view before TTA (default), once after TTA logit averaging,
+  or is skipped when a network already applies sigmoid.
 
 See the [method and ONNX notes](https://pytorchconnectomics.github.io/pytorch_connectomics/tutorials/neuron/snemi3d.html)
-for the window normalization, affinity stitching and network input format.
+for the window normalization, affinity stitching and sigmoid ONNX format.
 
 ## References
 

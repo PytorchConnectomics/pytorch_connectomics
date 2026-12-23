@@ -182,6 +182,7 @@ TUTORIALS = {
         "neuron_snemi.ckpt",
         "d39b20cb7867d6bd3c3c00d757bd063c784bfb618ba47036d13cec36dc49d903",
         snemi_test,
+        models=f"{HUB}/0172b92c42cefcc5519ca9b67abc2c2f4420b68b",
     ),
     "emneuron": Tutorial(
         "EMNeuron",

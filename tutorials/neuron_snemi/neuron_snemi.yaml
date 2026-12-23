@@ -1,6 +1,6 @@
 # SNEMI3D XY E1. Trained for 16,000 steps on the full labeled training volume.
-# EMA checkpoint and ONNX network (12 logits, N x 1 x 32 x 160 x 160 input)
-# https://huggingface.co/pytc/tutorial/tree/d30a3e9b212a59fc219bf2a72e727f0c48365a7c/neuron_snemi
+# EMA checkpoint and ONNX network (12 sigmoid probabilities, N x 1 x 32 x 160 x 160 input)
+# https://huggingface.co/pytc/tutorial/tree/0172b92c42cefcc5519ca9b67abc2c2f4420b68b/neuron_snemi
 # For per-window normalization, endpoint-aware stitching, ABISS and R6 merging,
 # run scripts/reproduce_snemi.py with this config and the EMA checkpoint.
 experiment_name: snemi-e1-xy2
