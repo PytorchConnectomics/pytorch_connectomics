@@ -150,7 +150,7 @@ Documentation
    modules/model
    modules/data
    modules/utils
-   modules/engine
+   modules/metrics
 
 .. toctree::
    :glob:
