@@ -1,0 +1,655 @@
+
+
+
+
+<!DOCTYPE html>
+<!--[if IE 8]><html class="no-js lt-ie9" lang="en" > <![endif]-->
+<!--[if gt IE 8]><!-->
+<html class="no-js" lang="en">
+<!--<![endif]-->
+
+<head>
+  <meta charset="utf-8">
+  <meta name="generator" content="Docutils 0.17.1: http://docutils.sourceforge.net/" />
+
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  
+  <title>Lucchi++ (Semantic Segmentation) &mdash; connectomics latest documentation</title>
+  
+
+  
+  
+  <link rel="shortcut icon" href="../../_static/favicon.svg" />
+  
+  
+  
+
+  
+
+  
+  
+  
+
+  
+
+  
+  <link rel="stylesheet" href="../../_static/css/theme.css" type="text/css" />
+  <!-- <link rel="stylesheet" href="../../_static/pygments.css" type="text/css" /> -->
+  <link rel="stylesheet" href="../../_static/css/pytc-theme.css" type="text/css" />
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@docsearch/js@alpha" type="text/css" />
+  <link rel="stylesheet" href="../../_static/css/readthedocs-doc-embed.css" type="text/css" />
+  <link rel="index" title="Index" href="../../genindex.html" />
+  <link rel="search" title="Search" href="../../search.html" />
+  <link rel="next" title="MitoEM (Instance Segmentation)" href="mitoem.html" />
+  <link rel="prev" title="Mitochondria Segmentation" href="index.html" /> 
+
+    <!-- Preload the theme fonts -->
+
+<link rel="preload" href="_static/fonts/FreightSans/freight-sans-book.woff2" as="font" type="font/woff2" crossorigin="anonymous">
+<link rel="preload" href="_static/fonts/FreightSans/freight-sans-medium.woff2" as="font" type="font/woff2" crossorigin="anonymous">
+<link rel="preload" href="_static/fonts/IBMPlexMono/IBMPlexMono-Medium.woff2" as="font" type="font/woff2" crossorigin="anonymous">
+<link rel="preload" href="_static/fonts/FreightSans/freight-sans-bold.woff2" as="font" type="font/woff2" crossorigin="anonymous">
+<link rel="preload" href="_static/fonts/FreightSans/freight-sans-medium-italic.woff2" as="font" type="font/woff2" crossorigin="anonymous">
+<link rel="preload" href="_static/fonts/IBMPlexMono/IBMPlexMono-SemiBold.woff2" as="font" type="font/woff2" crossorigin="anonymous">
+
+<!-- Preload the katex fonts -->
+
+<link rel="preload" href="https://cdn.jsdelivr.net/npm/katex@0.10.0/dist/fonts/KaTeX_Math-Italic.woff2" as="font" type="font/woff2" crossorigin="anonymous">
+<link rel="preload" href="https://cdn.jsdelivr.net/npm/katex@0.10.0/dist/fonts/KaTeX_Main-Regular.woff2" as="font" type="font/woff2" crossorigin="anonymous">
+<link rel="preload" href="https://cdn.jsdelivr.net/npm/katex@0.10.0/dist/fonts/KaTeX_Main-Bold.woff2" as="font" type="font/woff2" crossorigin="anonymous">
+<link rel="preload" href="https://cdn.jsdelivr.net/npm/katex@0.10.0/dist/fonts/KaTeX_Size1-Regular.woff2" as="font" type="font/woff2" crossorigin="anonymous">
+<link rel="preload" href="https://cdn.jsdelivr.net/npm/katex@0.10.0/dist/fonts/KaTeX_Size4-Regular.woff2" as="font" type="font/woff2" crossorigin="anonymous">
+<link rel="preload" href="https://cdn.jsdelivr.net/npm/katex@0.10.0/dist/fonts/KaTeX_Size2-Regular.woff2" as="font" type="font/woff2" crossorigin="anonymous">
+<link rel="preload" href="https://cdn.jsdelivr.net/npm/katex@0.10.0/dist/fonts/KaTeX_Size3-Regular.woff2" as="font" type="font/woff2" crossorigin="anonymous">
+<link rel="preload" href="https://cdn.jsdelivr.net/npm/katex@0.10.0/dist/fonts/KaTeX_Caligraphic-Regular.woff2" as="font" type="font/woff2" crossorigin="anonymous">
+
+  <link rel="stylesheet" href="text.css" type="text/css" />
+
+  <!-- at the end of the HEAD -->
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@docsearch/css@alpha" />
+</head>
+
+<div class="container-fluid header-holder tutorials-header" id="header-holder">
+  <div class="container">
+
+    <a class="header-logo" href="../../index.html" aria-label="PyTC"></a>
+
+    <div class="header-container">
+
+      <div class="main-menu">
+        <ul>
+          <li>
+            <a href="../../notes/installation.html">Get Started</a>
+          </li>
+          <li>
+            <a href="../neuron.html">Tutorials</a>
+          </li>
+          <li>
+            <a href="../../index.html">Docs</a>
+          </li>
+          <li>
+            <a href="https://github.com/PytorchConnectomics/pytorch_connectomics/tree/master">GitHub</a>
+          </li>
+          <li>
+            <a href="../../about/team.html">About Us</a>
+          </li>
+
+        </ul>
+      </div>
+
+      <!-- <a class="main-menu-open-button" href="#" data-behavior="open-mobile-menu"></a> -->
+    </div>
+
+  </div>
+</div>
+
+
+<body class="pytorch-body">
+
+   
+
+  
+
+  <div class="table-of-contents-link-wrapper">
+    <span>Table of Contents</span>
+    <a href="#" class="toggle-table-of-contents" data-behavior="toggle-table-of-contents"></a>
+  </div>
+
+  <nav data-toggle="wy-nav-shift" class="pytorch-left-menu" id="pytorch-left-menu">
+    <div class="pytorch-side-scroll">
+      <div class="pytorch-menu pytorch-menu-vertical" data-spy="affix" role="navigation" aria-label="main navigation">
+        <div class="pytorch-left-menu-search">
+          
+
+          
+          
+          
+          <div class="version">
+            latest
+          </div>
+          
+          
+
+          <div id="docsearch"></div>
+
+          
+        </div>
+
+        
+        
+        
+        
+        
+        
+        <p class="caption" role="heading"><span class="caption-text">Get Started</span></p>
+<ul>
+<li class="toctree-l1"><a class="reference internal" href="../../notes/installation.html">Installation</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../../notes/config.html">Configuration System</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../../notes/dataloading.html">Data Loading</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../../notes/axis_order.html">Axis and Channel Order</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../../notes/malis.html">MALIS Loss</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../../notes/faq.html">FAQ</a></li>
+</ul>
+<p class="caption" role="heading"><span class="caption-text">Tutorials</span></p>
+<ul class="current">
+<li class="toctree-l1"><a class="reference internal" href="../running.html">Run a tutorial</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../neuron/index.html">Neuron Segmentation</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="../neuron/snemi3d.html">SNEMI3D neuron segmentation</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../neuron/emneuron.html">EMNeuron neuron segmentation</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../neuron/nisb.html">NISB</a></li>
+</ul>
+</li>
+<li class="toctree-l1 current"><a class="reference internal" href="index.html">Mitochondria Segmentation</a><ul class="current">
+<li class="toctree-l2 current"><a class="current reference internal" href="#">Lucchi++ (Semantic Segmentation)</a></li>
+<li class="toctree-l2"><a class="reference internal" href="mitoem.html">MitoEM (Instance Segmentation)</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="../synapse/index.html">Synapse Detection</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="../synapse/cremi.html">CREMI (Synaptic Cleft Detection)</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../synapse/em_r50.html">EM-R50 (Synaptic Polarity Detection)</a></li>
+</ul>
+</li>
+</ul>
+<p class="caption" role="heading"><span class="caption-text">External Tools</span></p>
+<ul>
+<li class="toctree-l1"><a class="reference internal" href="../../external/neuroglancer.html">Neuroglancer</a></li>
+</ul>
+<p class="caption" role="heading"><span class="caption-text">Package Reference</span></p>
+<ul>
+<li class="toctree-l1"><a class="reference internal" href="../../modules/lightning.html">Lightning Module API</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../../modules/model.html">connectomics.models</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../../modules/data.html">connectomics.data</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../../modules/utils.html">connectomics.utils</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../../modules/metrics.html">connectomics.metrics</a></li>
+</ul>
+<p class="caption" role="heading"><span class="caption-text">About</span></p>
+<ul>
+<li class="toctree-l1"><a class="reference internal" href="../../about/team.html">About Us</a></li>
+</ul>
+
+        
+        
+      </div>
+    </div>
+
+    
+
+
+    
+
+    <!-- 
+    
+    <div class="rst-versions" data-toggle="rst-versions" role="note" aria-label="versions">
+      <span class="rst-current-version" data-toggle="rst-current-version">
+        <span class="fa fa-book"> Read the Docs</span>
+        v: latest
+        <span class="fa fa-caret-down"></span>
+      </span>
+      <div class="rst-other-versions">
+        <dl>
+          <dt>Versions</dt>
+          
+          <dd><a href="#">latest</a></dd>
+          
+        </dl>
+        <dl>
+          <dt>Downloads</dt>
+          <dd><a href="https://github.com/PytorchConnectomics/pytorch_connectomics/">PDF</a>
+          </dd>
+          <dd><a href="https://github.com/PytorchConnectomics/pytorch_connectomics/">HTML</a></dd>
+        </dl>
+        <dl>
+          <dt>On Github</dt>
+          <dd><a href="https://github.com/PytorchConnectomics/pytorch_connectomics">Home</a></dd>
+          <dd><a href="https://github.com/PytorchConnectomics/pytorch_connectomics/">Docs</a></dd>
+        </dl>
+      </div>
+    </div>
+    
+     -->
+
+  </nav>
+
+
+  <div class="pytorch-container">
+    <div class="pytorch-page-level-bar" id="pytorch-page-level-bar">
+      <div class="pytorch-breadcrumbs-wrapper">
+        
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div role="navigation" aria-label="breadcrumbs navigation">
+
+  <ul class="pytorch-breadcrumbs">
+    
+      <li>
+        <a href="../../index.html">
+          
+            Docs
+          
+        </a> &gt;
+      </li>
+
+        
+          <li><a href="index.html">Mitochondria Segmentation</a> &gt;</li>
+        
+      <li>Lucchi++ (Semantic Segmentation)</li>
+    
+    
+      <li class="pytorch-breadcrumbs-aside">
+        
+            
+            <a href="../../_sources/tutorials/mito/lucchi.rst.txt" rel="nofollow"><img src="../../_static/images/view-page-source-icon.svg"></a>
+          
+        
+      </li>
+    
+  </ul>
+
+  
+</div>
+      </div>
+
+      <div class="pytorch-shortcuts-wrapper" id="pytorch-shortcuts-wrapper">
+        Shortcuts
+      </div>
+    </div>
+
+    <section data-toggle="wy-nav-shift" id="pytorch-content-wrap" class="pytorch-content-wrap">
+      <div class="pytorch-content-left">
+
+        
+        
+          <div class="rst-content">
+            
+            <div role="main" class="main-content" itemscope="itemscope" itemtype="http://schema.org/Article">
+              <article itemprop="articleBody" id="pytorch-article" class="pytorch-article">
+                
+  <section id="lucchi-semantic-segmentation">
+<h1>Lucchi++ (Semantic Segmentation)<a class="headerlink" href="#lucchi-semantic-segmentation" title="Permalink to this heading">¶</a></h1>
+<p>Use <code class="docutils literal notranslate"><span class="pre">tutorials/mito_lucchi++/mito_lucchi++.yaml</span></code> to predict a binary
+mitochondria mask in the Lucchi++ EM volume. PyTC measures the overlap
+with the reference mask using Jaccard (intersection over union).</p>
+<p>The dataset was released by Lucchi et al. and is isotropic at 5 nm
+across all three axes, so the recipe uses a fully-3D MedNeXt with
+isotropic 112³ patches.</p>
+<p>Start from a PyTC checkout with Git, Conda, curl and a CUDA GPU.
+See the <a class="reference external" href="https://github.com/PytorchConnectomics/pytorch_connectomics/tree/master/tutorials/mito_lucchi%2B%2B">YAML and quick start</a>.
+Choose <strong>A</strong> for a quick test with the step 49,000 checkpoint or <strong>B</strong> to
+train a new model for 150,000 steps using all visible GPUs.</p>
+<section id="set-up-lucchi-on-a-gpu">
+<h2>Set up Lucchi++ on a GPU<a class="headerlink" href="#set-up-lucchi-on-a-gpu" title="Permalink to this heading">¶</a></h2>
+<p>Run from the repository root. If you already have PyTC with MedNeXt, activate that environment and run the last two commands to install pytc-bench 0.2.0 and check the GPU.</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>python<span class="w"> </span>install.py<span class="w"> </span>--install-type<span class="w"> </span>gpu<span class="w"> </span>--env-name<span class="w"> </span>pytc-gpu
+conda<span class="w"> </span>activate<span class="w"> </span>pytc-gpu
+python<span class="w"> </span>-m<span class="w"> </span>pip<span class="w"> </span>install<span class="w"> </span>--upgrade<span class="w"> </span><span class="s2">"pytc-bench @ git+https://github.com/PytorchConnectomics/pytc-bench@6785119ec38d8ee652c443af9da96ea822eff1aa"</span>
+python<span class="w"> </span>scripts/check_install.py<span class="w"> </span>--gpu
+</pre></div>
+</div>
+</section>
+<section id="get-the-lucchi-data">
+<h2>Get the Lucchi++ data<a class="headerlink" href="#get-the-lucchi-data" title="Permalink to this heading">¶</a></h2>
+<p>The downloader extracts the public archive under <code class="docutils literal notranslate"><span class="pre">datasets/</span></code>.</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>python<span class="w"> </span>scripts/validate_tutorial_configs.py<span class="w"> </span>--glob<span class="w"> </span><span class="s1">'tutorials/mito_lucchi++/mito_lucchi++.yaml'</span>
+python<span class="w"> </span>scripts/download_data.py<span class="w"> </span>lucchi++
+</pre></div>
+</div>
+</section>
+<section id="option-a-download-the-lucchi-checkpoint">
+<h2>Option A — download the Lucchi++ checkpoint<a class="headerlink" href="#option-a-download-the-lucchi-checkpoint" title="Permalink to this heading">¶</a></h2>
+<p>For testing without training, download the checkpoint and confirm the checksum prints <code class="docutils literal notranslate"><span class="pre">OK</span></code>.</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>mkdir<span class="w"> </span>-p<span class="w"> </span>outputs/pretrained
+curl<span class="w"> </span>-fL<span class="w"> </span><span class="s1">'https://huggingface.co/pytc/tutorial/resolve/d30a3e9b212a59fc219bf2a72e727f0c48365a7c/mito_lucchi%2B%2B/mednext-S_jaccard0.935.ckpt'</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>-o<span class="w"> </span>outputs/pretrained/mito_lucchi++.ckpt
+<span class="nb">echo</span><span class="w"> </span><span class="s1">'1bcaf85ed79e9becf21bfba255d1777e74513c3ee08eac6ea30eae7aa7d9a2dd  outputs/pretrained/mito_lucchi++.ckpt'</span><span class="w"> </span><span class="p">|</span><span class="w"> </span>sha256sum<span class="w"> </span>-c<span class="w"> </span>-
+</pre></div>
+</div>
+</section>
+<section id="option-b-train-on-lucchi-from-scratch">
+<h2>Option B — train on Lucchi++ from scratch<a class="headerlink" href="#option-b-train-on-lucchi-from-scratch" title="Permalink to this heading">¶</a></h2>
+<p>Training saves <code class="docutils literal notranslate"><span class="pre">outputs/mito_lucchi++/&lt;timestamp&gt;/checkpoints/last.ckpt</span></code>. To test your model, use that file as <code class="docutils literal notranslate"><span class="pre">--checkpoint</span></code> in the test command.</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>python<span class="w"> </span>scripts/main.py<span class="w"> </span>--config<span class="w"> </span>tutorials/mito_lucchi++/mito_lucchi++.yaml<span class="w"> </span>--mode<span class="w"> </span>train
+</pre></div>
+</div>
+</section>
+<section id="test-the-model">
+<h2>Test the model<a class="headerlink" href="#test-the-model" title="Permalink to this heading">¶</a></h2>
+<p>PyTC runs the configured inference and evaluation stages. See the printed output directory for results.</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>python<span class="w"> </span>scripts/main.py<span class="w"> </span>--config<span class="w"> </span>tutorials/mito_lucchi++/mito_lucchi++.yaml<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--mode<span class="w"> </span><span class="nb">test</span><span class="w"> </span>--checkpoint<span class="w"> </span>outputs/pretrained/mito_lucchi++.ckpt
+</pre></div>
+</div>
+<p>To <a class="reference internal" href="../running.html"><span class="doc">use a coding agent</span></a>, print a prompt with <code class="docutils literal notranslate"><span class="pre">python</span> <span class="pre">scripts/tutorial.py</span> <span class="pre">lucchi++</span> <span class="pre">test</span> <span class="pre">--prompt</span></code>.</p>
+</section>
+<section id="read-the-results">
+<h2>Read the results<a class="headerlink" href="#read-the-results" title="Permalink to this heading">¶</a></h2>
+<p>Each 112³ window overlaps its neighbors by 50%. PyTC averages eight
+flipped views, blends the predictions, then computes foreground Jaccard
+against <code class="docutils literal notranslate"><span class="pre">datasets/lucchi++/test_mito.h5</span></code>. Look for <code class="docutils literal notranslate"><span class="pre">test_jaccard</span></code> in the
+terminal and <code class="docutils literal notranslate"><span class="pre">test_im/eval_prediction_x8.txt</span></code> in the printed test directory.
+For a local <code class="docutils literal notranslate"><span class="pre">last.ckpt</span></code>, that directory is <code class="docutils literal notranslate"><span class="pre">test_last/</span></code> in the training run.</p>
+</section>
+<section id="training-and-inference-settings">
+<h2>Training and inference settings<a class="headerlink" href="#training-and-inference-settings" title="Permalink to this heading">¶</a></h2>
+<ul class="simple">
+<li><p><strong>Input</strong> <code class="docutils literal notranslate"><span class="pre">[112,</span> <span class="pre">112,</span> <span class="pre">112]</span></code> patches, isotropic 5 × 5 × 5 nm.</p></li>
+<li><p><strong>Model</strong> MedNeXt-S, kernel size 3, 3D, no deep supervision.</p></li>
+<li><p><strong>Pipeline</strong> <code class="docutils literal notranslate"><span class="pre">pipeline_profile:</span> <span class="pre">binary</span></code> (single foreground channel).</p></li>
+<li><p><strong>Dataloader</strong> cached profile, batch size 4, <code class="docutils literal notranslate"><span class="pre">aug_strong</span></code>
+augmentation profile.</p></li>
+<li><p><strong>Optimization</strong> <code class="docutils literal notranslate"><span class="pre">warmup_cosine_lr</span></code> profile, AdamW &#64;
+<code class="docutils literal notranslate"><span class="pre">lr=1e-3</span></code>, <code class="docutils literal notranslate"><span class="pre">weight_decay=0.01</span></code>, 150 epochs × 1000 steps,
+<code class="docutils literal notranslate"><span class="pre">precision=16-mixed</span></code>, gradient clip 1.0.</p></li>
+<li><p><strong>Inference</strong> sliding window 112³ with 50 % overlap, bump blending,
+<code class="docutils literal notranslate"><span class="pre">sw_batch_size=8</span></code>, TTA enabled with all-axis flips.</p></li>
+<li><p><strong>Metric</strong> <code class="docutils literal notranslate"><span class="pre">jaccard</span></code>.</p></li>
+</ul>
+<p>For example, append <code class="docutils literal notranslate"><span class="pre">system.num_gpus=4</span> <span class="pre">data.dataloader.batch_size=4</span></code>
+to the training command to set the device count and per-GPU batch size.
+To examine prediction without flip averaging, append
+<code class="docutils literal notranslate"><span class="pre">inference.test_time_augmentation.enabled=false</span></code> to the test command.</p>
+<p>To monitor loss and image previews, start TensorBoard from the repository root.</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>just<span class="w"> </span>tensorboard<span class="w"> </span>mito_lucchi++
+</pre></div>
+</div>
+</section>
+<section id="data-and-manual-download">
+<h2>Data and manual download<a class="headerlink" href="#data-and-manual-download" title="Permalink to this heading">¶</a></h2>
+<p>Casser et al. relabeled the Lucchi 2012 dataset to produce Lucchi++.
+You can also download the 211 MiB archive from the
+<a class="reference external" href="https://huggingface.co/pytc/tutorial/tree/main/mito_lucchi%2B%2B">PyTC model repository</a>.</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>mkdir<span class="w"> </span>-p<span class="w"> </span>datasets/lucchi++
+curl<span class="w"> </span>-fL<span class="w"> </span><span class="s1">'https://huggingface.co/pytc/tutorial/resolve/main/mito_lucchi%2B%2B/lucchi%2B%2B.zip'</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>-o<span class="w"> </span>datasets/lucchi++/lucchi++.zip
+unzip<span class="w"> </span>datasets/lucchi++/lucchi++.zip<span class="w"> </span>-d<span class="w"> </span>datasets/lucchi++
+</pre></div>
+</div>
+<p>The archive SHA-256 is
+<code class="docutils literal notranslate"><span class="pre">d6c29c25db29780f068b40edf27918ad4af8a1ce7d699f043ed91c6b012a0637</span></code>.
+After extraction, check for these four files.</p>
+<div class="highlight-text notranslate"><div class="highlight"><pre><span></span>datasets/lucchi++/
+    train_im.h5
+    train_mito.h5
+    test_im.h5
+    test_mito.h5
+</pre></div>
+</div>
+<p>The config reads from <code class="docutils literal notranslate"><span class="pre">datasets/lucchi++/</span></code> relative to the repo
+root. Edit the <code class="docutils literal notranslate"><span class="pre">train.data.train</span></code> and <code class="docutils literal notranslate"><span class="pre">test.data.test</span></code> blocks in
+<code class="docutils literal notranslate"><span class="pre">tutorials/mito_lucchi++/mito_lucchi++.yaml</span></code> if you stage data
+elsewhere.</p>
+<p>For the upstream description see the
+<a class="reference external" href="https://www.epfl.ch/labs/cvlab/data/data-em/">EPFL CVLab page</a>.</p>
+</section>
+<section id="reference-behavior">
+<h2>Reference behavior<a class="headerlink" href="#reference-behavior" title="Permalink to this heading">¶</a></h2>
+<ul class="simple">
+<li><p><strong>Training loss</strong> drops sharply through the warmup (~5 epochs), then
+descends slowly through cosine decay. With MedNeXt-S on 112³
+isotropic patches the loss usually plateaus after epoch ~80.</p></li>
+<li><p><strong>Inference</strong> is fast on Lucchi++ (165 × 1024 × 768 test volume)
+with TTA: tens of seconds on an A100/H100, low single-digit minutes
+on an L40S.</p></li>
+<li><p><strong>Jaccard / IoU</strong> depends on the checkpoint and the use of test-time
+augmentation. Record both when comparing results.</p></li>
+</ul>
+<p>For a multi-task variant that adds a signed distance transform head,
+see <code class="docutils literal notranslate"><span class="pre">tutorials/mito_betaseg.yaml</span></code> for an example on another dataset.</p>
+</section>
+</section>
+
+
+              </article>
+              
+            </div>
+            <footer>
+  
+  <div class="rst-footer-buttons" role="navigation" aria-label="footer navigation">
+    
+    <a href="mitoem.html" class="btn btn-neutral float-right" title="MitoEM (Instance Segmentation)" accesskey="n"
+      rel="next">Next <img src="../../_static/images/chevron-right-orange.svg"
+        class="next-page"></a>
+    
+    
+    <a href="index.html" class="btn btn-neutral" title="Mitochondria Segmentation" accesskey="p"
+      rel="prev"><img src="../../_static/images/chevron-right-orange.svg" class="previous-page"> Previous</a>
+    
+  </div>
+  
+
+  
+
+  <hr>
+
+  
+
+  <div role="contentinfo">
+    <p>
+      &copy; Copyright 2019-2026, PyTorch Connectomics Contributors.
+
+    </p>
+  </div>
+  
+  <div style="margin-bottom:1cm">
+    Built with <a href="http://sphinx-doc.org/">Sphinx</a> using a <a
+      href="https://github.com/rtfd/sphinx_rtd_theme">theme</a> provided by <a href="https://readthedocs.org">Read the
+      Docs</a>.
+  </div>
+   
+
+</footer>
+          </div>
+        </div>
+
+        <div class="pytorch-content-right" id="pytorch-content-right">
+          <div class="pytorch-right-menu" id="pytorch-right-menu">
+            <div class="pytorch-side-scroll" id="pytorch-side-scroll-right">
+              <ul>
+<li><a class="reference internal" href="#">Lucchi++ (Semantic Segmentation)</a><ul>
+<li><a class="reference internal" href="#set-up-lucchi-on-a-gpu">Set up Lucchi++ on a GPU</a></li>
+<li><a class="reference internal" href="#get-the-lucchi-data">Get the Lucchi++ data</a></li>
+<li><a class="reference internal" href="#option-a-download-the-lucchi-checkpoint">Option A — download the Lucchi++ checkpoint</a></li>
+<li><a class="reference internal" href="#option-b-train-on-lucchi-from-scratch">Option B — train on Lucchi++ from scratch</a></li>
+<li><a class="reference internal" href="#test-the-model">Test the model</a></li>
+<li><a class="reference internal" href="#read-the-results">Read the results</a></li>
+<li><a class="reference internal" href="#training-and-inference-settings">Training and inference settings</a></li>
+<li><a class="reference internal" href="#data-and-manual-download">Data and manual download</a></li>
+<li><a class="reference internal" href="#reference-behavior">Reference behavior</a></li>
+</ul>
+</li>
+</ul>
+
+            </div>
+          </div>
+        </div>
+    </section>
+  </div>
+
+  
+
+  
+  <script type="text/javascript" id="documentation_options" data-url_root="../../"
+    src="../../_static/documentation_options.js"></script>
+  <script data-url_root="../../" id="documentation_options" src="../../_static/documentation_options.js"></script>
+  <script src="../../_static/jquery.js"></script>
+  <script src="../../_static/underscore.js"></script>
+  <script src="../../_static/_sphinx_javascript_frameworks_compat.js"></script>
+  <script src="../../_static/doctools.js"></script>
+  <script src="../../_static/sphinx_highlight.js"></script>
+  
+
+  
+
+  <script type="text/javascript" src="../../_static/js/vendor/popper.min.js"></script>
+  <script type="text/javascript" src="../../_static/js/vendor/bootstrap.min.js"></script>
+  <script type="text/javascript" src="../../_static/js/theme.js"></script>
+
+  <script type="text/javascript">
+    jQuery(function () {
+      SphinxRtdTheme.Navigation.enable(true);
+      });
+  </script>
+
+  <!-- Begin Footer -->
+
+  <div class="container-fluid docs-tutorials-resources" id="docs-tutorials-resources">
+    <!-- <div class="container">
+      <div class="row">
+        <div class="col-md-4 text-center">
+          <h2>Visual Computing Group</h2>
+          <p>Visual computing group (VCG) led by Prof. Hanspeter Pfister at Harvard University</p>
+          <a class="with-right-arrow" href="https://vcg.seas.harvard.edu/">View VCG</a>
+        </div>
+        <div class="col-md-4 text-center">
+          <h2>Lichtman Lab</h2>
+          <p>Neuroscience research lab led by Prof. Jeff Lichtman at Harvard University</p>
+          <a class="with-right-arrow" href="https://lichtmanlab.fas.harvard.edu">View Lichtman Lab</a>
+        </div>
+        <div class="col-md-4 text-center">
+          <h2>PyTorch</h2>
+          <p>An open source machine learning framework</p>
+          <a class="with-right-arrow" href="https://pytorch.org/">View PyTorch</a>
+        </div>
+      </div>
+    </div> -->
+  </div>
+
+  <div class="cookie-banner-wrapper">
+  <div class="container">
+    <p class="gdpr-notice">To analyze traffic and optimize your experience, we serve cookies on this site. By clicking or navigating, you agree to allow our usage of cookies. As the current maintainers of this site, Facebook’s Cookies Policy applies. Learn more, including about available controls: <a href="https://www.facebook.com/policies/cookies/">Cookies Policy</a>.</p>
+    <img class="close-button" src="_static/images/pytorch-x.svg">
+  </div>
+</div>
+
+  <!-- End Footer -->
+
+  <!-- Begin Mobile Menu -->
+  <!--
+  <div class="mobile-main-menu">
+    <div class="container-fluid">
+      <div class="container">
+        <div class="mobile-main-menu-header-container">
+          <a class="header-logo" href="https://zudi-lin.github.io/pytorch_connectomics/build/html/index.html" aria-label="PyTorch"></a>
+          <a class="main-menu-close-button" href="#" data-behavior="close-mobile-menu"></a>
+        </div>
+      </div>
+    </div>
+    <div class="mobile-main-menu-links-container">
+      <div class="main-menu">
+        <ul>
+          <li>
+            <a href="#">Get Started</a>
+          </li>
+          <li>
+            <a href="#">Features</a>
+          </li>
+          <li>
+            <a href="#">Ecosystem</a>
+          </li>
+          <li>
+            <a href="">Blog</a>
+          </li>
+          <li>
+            <a href="https://zudi-lin.github.io/pytorch_connectomics/build/html/tutorials/snemi.html">Tutorials</a>
+          </li>
+          <li>
+            <a href="https://zudi-lin.github.io/pytorch_connectomics/build/html/index.html">Docs</a>
+          </li>
+          <li>
+            <a href="">Resources</a>
+          </li>
+          <li>
+            <a href="https://github.com/PytorchConnectomics/pytorch_connectomics/tree/master">Github</a>
+          </li>
+        </ul>
+      </div>
+    </div>
+  </div>
+  -->
+  <!-- End Mobile Menu -->
+
+  <script type="text/javascript" src="../../_static/js/vendor/anchor.min.js"></script>
+
+  <script type="text/javascript">
+    var collapsedSections = ['Notes']
+    $(document).ready(function () {
+      mobileMenu.bind();
+      mobileTOC.bind();
+      pytorchAnchors.bind();
+      sideMenus.bind();
+      scrollToAnchor.bind();
+      highlightNavigation.bind();
+
+      // Add class to links that have code blocks, since we cannot create links in code blocks
+      $("article.pytorch-article a span.pre").each(function (e) {
+        $(this).closest("a").addClass("has-code");
+      });
+
+      // Sidebar accordion: click an L1 parent (that has children) to toggle
+      // .expanded / .collapsed instead of navigating. .current is set by
+      // Sphinx on the active section so it starts open by default; the
+      // explicit .collapsed class lets the user fold even the active one.
+      $('.pytorch-menu-vertical .toctree-l1 > a').each(function () {
+        var $a = $(this);
+        var $li = $a.parent();
+        var $ul = $li.children('ul');
+        if ($ul.length === 0) return;
+        $a.on('click', function (e) {
+          e.preventDefault();
+          if ($ul.is(':visible')) {
+            $li.addClass('collapsed').removeClass('expanded');
+          } else {
+            $li.addClass('expanded').removeClass('collapsed');
+          }
+        });
+      });
+    })
+  </script>
+
+  <!-- at the end of the BODY -->
+  <script src="https://cdn.jsdelivr.net/npm/@docsearch/js@alpha"></script>
+  <script>
+    /* global docsearch */
+    docsearch({
+      container: "#docsearch",
+      apiKey: "f072ddc06d4d2d86f6b26fb6f12a4699",
+      indexName: "readthedocs",
+      placeholder: "Search PyTorch Connectomics",
+    });
+  </script>
+
+</body>
+
+</html>

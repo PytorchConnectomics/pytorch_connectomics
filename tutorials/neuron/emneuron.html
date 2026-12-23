@@ -1,0 +1,613 @@
+
+
+
+
+<!DOCTYPE html>
+<!--[if IE 8]><html class="no-js lt-ie9" lang="en" > <![endif]-->
+<!--[if gt IE 8]><!-->
+<html class="no-js" lang="en">
+<!--<![endif]-->
+
+<head>
+  <meta charset="utf-8">
+  <meta name="generator" content="Docutils 0.17.1: http://docutils.sourceforge.net/" />
+
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  
+  <title>EMNeuron neuron segmentation &mdash; connectomics latest documentation</title>
+  
+
+  
+  
+  <link rel="shortcut icon" href="../../_static/favicon.svg" />
+  
+  
+  
+
+  
+
+  
+  
+  
+
+  
+
+  
+  <link rel="stylesheet" href="../../_static/css/theme.css" type="text/css" />
+  <!-- <link rel="stylesheet" href="../../_static/pygments.css" type="text/css" /> -->
+  <link rel="stylesheet" href="../../_static/css/pytc-theme.css" type="text/css" />
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@docsearch/js@alpha" type="text/css" />
+  <link rel="stylesheet" href="../../_static/css/readthedocs-doc-embed.css" type="text/css" />
+  <link rel="index" title="Index" href="../../genindex.html" />
+  <link rel="search" title="Search" href="../../search.html" />
+  <link rel="next" title="NISB" href="nisb.html" />
+  <link rel="prev" title="SNEMI3D neuron segmentation" href="snemi3d.html" /> 
+
+    <!-- Preload the theme fonts -->
+
+<link rel="preload" href="_static/fonts/FreightSans/freight-sans-book.woff2" as="font" type="font/woff2" crossorigin="anonymous">
+<link rel="preload" href="_static/fonts/FreightSans/freight-sans-medium.woff2" as="font" type="font/woff2" crossorigin="anonymous">
+<link rel="preload" href="_static/fonts/IBMPlexMono/IBMPlexMono-Medium.woff2" as="font" type="font/woff2" crossorigin="anonymous">
+<link rel="preload" href="_static/fonts/FreightSans/freight-sans-bold.woff2" as="font" type="font/woff2" crossorigin="anonymous">
+<link rel="preload" href="_static/fonts/FreightSans/freight-sans-medium-italic.woff2" as="font" type="font/woff2" crossorigin="anonymous">
+<link rel="preload" href="_static/fonts/IBMPlexMono/IBMPlexMono-SemiBold.woff2" as="font" type="font/woff2" crossorigin="anonymous">
+
+<!-- Preload the katex fonts -->
+
+<link rel="preload" href="https://cdn.jsdelivr.net/npm/katex@0.10.0/dist/fonts/KaTeX_Math-Italic.woff2" as="font" type="font/woff2" crossorigin="anonymous">
+<link rel="preload" href="https://cdn.jsdelivr.net/npm/katex@0.10.0/dist/fonts/KaTeX_Main-Regular.woff2" as="font" type="font/woff2" crossorigin="anonymous">
+<link rel="preload" href="https://cdn.jsdelivr.net/npm/katex@0.10.0/dist/fonts/KaTeX_Main-Bold.woff2" as="font" type="font/woff2" crossorigin="anonymous">
+<link rel="preload" href="https://cdn.jsdelivr.net/npm/katex@0.10.0/dist/fonts/KaTeX_Size1-Regular.woff2" as="font" type="font/woff2" crossorigin="anonymous">
+<link rel="preload" href="https://cdn.jsdelivr.net/npm/katex@0.10.0/dist/fonts/KaTeX_Size4-Regular.woff2" as="font" type="font/woff2" crossorigin="anonymous">
+<link rel="preload" href="https://cdn.jsdelivr.net/npm/katex@0.10.0/dist/fonts/KaTeX_Size2-Regular.woff2" as="font" type="font/woff2" crossorigin="anonymous">
+<link rel="preload" href="https://cdn.jsdelivr.net/npm/katex@0.10.0/dist/fonts/KaTeX_Size3-Regular.woff2" as="font" type="font/woff2" crossorigin="anonymous">
+<link rel="preload" href="https://cdn.jsdelivr.net/npm/katex@0.10.0/dist/fonts/KaTeX_Caligraphic-Regular.woff2" as="font" type="font/woff2" crossorigin="anonymous">
+
+  <link rel="stylesheet" href="text.css" type="text/css" />
+
+  <!-- at the end of the HEAD -->
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@docsearch/css@alpha" />
+</head>
+
+<div class="container-fluid header-holder tutorials-header" id="header-holder">
+  <div class="container">
+
+    <a class="header-logo" href="../../index.html" aria-label="PyTC"></a>
+
+    <div class="header-container">
+
+      <div class="main-menu">
+        <ul>
+          <li>
+            <a href="../../notes/installation.html">Get Started</a>
+          </li>
+          <li>
+            <a href="../neuron.html">Tutorials</a>
+          </li>
+          <li>
+            <a href="../../index.html">Docs</a>
+          </li>
+          <li>
+            <a href="https://github.com/PytorchConnectomics/pytorch_connectomics/tree/master">GitHub</a>
+          </li>
+          <li>
+            <a href="../../about/team.html">About Us</a>
+          </li>
+
+        </ul>
+      </div>
+
+      <!-- <a class="main-menu-open-button" href="#" data-behavior="open-mobile-menu"></a> -->
+    </div>
+
+  </div>
+</div>
+
+
+<body class="pytorch-body">
+
+   
+
+  
+
+  <div class="table-of-contents-link-wrapper">
+    <span>Table of Contents</span>
+    <a href="#" class="toggle-table-of-contents" data-behavior="toggle-table-of-contents"></a>
+  </div>
+
+  <nav data-toggle="wy-nav-shift" class="pytorch-left-menu" id="pytorch-left-menu">
+    <div class="pytorch-side-scroll">
+      <div class="pytorch-menu pytorch-menu-vertical" data-spy="affix" role="navigation" aria-label="main navigation">
+        <div class="pytorch-left-menu-search">
+          
+
+          
+          
+          
+          <div class="version">
+            latest
+          </div>
+          
+          
+
+          <div id="docsearch"></div>
+
+          
+        </div>
+
+        
+        
+        
+        
+        
+        
+        <p class="caption" role="heading"><span class="caption-text">Get Started</span></p>
+<ul>
+<li class="toctree-l1"><a class="reference internal" href="../../notes/installation.html">Installation</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../../notes/config.html">Configuration System</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../../notes/dataloading.html">Data Loading</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../../notes/axis_order.html">Axis and Channel Order</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../../notes/malis.html">MALIS Loss</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../../notes/faq.html">FAQ</a></li>
+</ul>
+<p class="caption" role="heading"><span class="caption-text">Tutorials</span></p>
+<ul class="current">
+<li class="toctree-l1"><a class="reference internal" href="../running.html">Run a tutorial</a></li>
+<li class="toctree-l1 current"><a class="reference internal" href="index.html">Neuron Segmentation</a><ul class="current">
+<li class="toctree-l2"><a class="reference internal" href="snemi3d.html">SNEMI3D neuron segmentation</a></li>
+<li class="toctree-l2 current"><a class="current reference internal" href="#">EMNeuron neuron segmentation</a></li>
+<li class="toctree-l2"><a class="reference internal" href="nisb.html">NISB</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="../mito/index.html">Mitochondria Segmentation</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="../mito/lucchi.html">Lucchi++ (Semantic Segmentation)</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../mito/mitoem.html">MitoEM (Instance Segmentation)</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="../synapse/index.html">Synapse Detection</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="../synapse/cremi.html">CREMI (Synaptic Cleft Detection)</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../synapse/em_r50.html">EM-R50 (Synaptic Polarity Detection)</a></li>
+</ul>
+</li>
+</ul>
+<p class="caption" role="heading"><span class="caption-text">External Tools</span></p>
+<ul>
+<li class="toctree-l1"><a class="reference internal" href="../../external/neuroglancer.html">Neuroglancer</a></li>
+</ul>
+<p class="caption" role="heading"><span class="caption-text">Package Reference</span></p>
+<ul>
+<li class="toctree-l1"><a class="reference internal" href="../../modules/lightning.html">Lightning Module API</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../../modules/model.html">connectomics.models</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../../modules/data.html">connectomics.data</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../../modules/utils.html">connectomics.utils</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../../modules/metrics.html">connectomics.metrics</a></li>
+</ul>
+<p class="caption" role="heading"><span class="caption-text">About</span></p>
+<ul>
+<li class="toctree-l1"><a class="reference internal" href="../../about/team.html">About Us</a></li>
+</ul>
+
+        
+        
+      </div>
+    </div>
+
+    
+
+
+    
+
+    <!-- 
+    
+    <div class="rst-versions" data-toggle="rst-versions" role="note" aria-label="versions">
+      <span class="rst-current-version" data-toggle="rst-current-version">
+        <span class="fa fa-book"> Read the Docs</span>
+        v: latest
+        <span class="fa fa-caret-down"></span>
+      </span>
+      <div class="rst-other-versions">
+        <dl>
+          <dt>Versions</dt>
+          
+          <dd><a href="#">latest</a></dd>
+          
+        </dl>
+        <dl>
+          <dt>Downloads</dt>
+          <dd><a href="https://github.com/PytorchConnectomics/pytorch_connectomics/">PDF</a>
+          </dd>
+          <dd><a href="https://github.com/PytorchConnectomics/pytorch_connectomics/">HTML</a></dd>
+        </dl>
+        <dl>
+          <dt>On Github</dt>
+          <dd><a href="https://github.com/PytorchConnectomics/pytorch_connectomics">Home</a></dd>
+          <dd><a href="https://github.com/PytorchConnectomics/pytorch_connectomics/">Docs</a></dd>
+        </dl>
+      </div>
+    </div>
+    
+     -->
+
+  </nav>
+
+
+  <div class="pytorch-container">
+    <div class="pytorch-page-level-bar" id="pytorch-page-level-bar">
+      <div class="pytorch-breadcrumbs-wrapper">
+        
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div role="navigation" aria-label="breadcrumbs navigation">
+
+  <ul class="pytorch-breadcrumbs">
+    
+      <li>
+        <a href="../../index.html">
+          
+            Docs
+          
+        </a> &gt;
+      </li>
+
+        
+          <li><a href="index.html">Neuron Segmentation</a> &gt;</li>
+        
+      <li>EMNeuron neuron segmentation</li>
+    
+    
+      <li class="pytorch-breadcrumbs-aside">
+        
+            
+            <a href="../../_sources/tutorials/neuron/emneuron.rst.txt" rel="nofollow"><img src="../../_static/images/view-page-source-icon.svg"></a>
+          
+        
+      </li>
+    
+  </ul>
+
+  
+</div>
+      </div>
+
+      <div class="pytorch-shortcuts-wrapper" id="pytorch-shortcuts-wrapper">
+        Shortcuts
+      </div>
+    </div>
+
+    <section data-toggle="wy-nav-shift" id="pytorch-content-wrap" class="pytorch-content-wrap">
+      <div class="pytorch-content-left">
+
+        
+        
+          <div class="rst-content">
+            
+            <div role="main" class="main-content" itemscope="itemscope" itemtype="http://schema.org/Article">
+              <article itemprop="articleBody" id="pytorch-article" class="pytorch-article">
+                
+  <section id="emneuron-neuron-segmentation">
+<h1>EMNeuron neuron segmentation<a class="headerlink" href="#emneuron-neuron-segmentation" title="Permalink to this heading">¶</a></h1>
+<p>This model segments neurons in EM volumes from new sources. It learned from
+<a class="reference external" href="https://huggingface.co/datasets/yanchaoz/EMNeuron">EMNeuron</a>, the ten labeled
+sources of <a class="reference external" href="https://github.com/yanchaoz/SegNeuron">SegNeuron</a>, at 6–9 nm in
+plane and 8–50 nm between sections.</p>
+<p>Retino2D-MedNeXt-L normalizes the contrast of each section with local divisive
+normalization and two 2D convolutions, then applies a 3D MedNeXt-L. ABISS turns the
+affinities into segments. PyTC then attaches enclosed and small fragments and joins
+segments by mean affinity. Two large segments join only when each is the other’s
+clear best match.</p>
+<p>On the three evaluation volumes from sources outside the training data, the mean
+adapted Rand error is <strong>0.1001</strong> with ABISS alone, fixed before scoring, and
+<strong>0.0949</strong> with the full decoder, against 0.1241 for SegNeuron. The full decoder was
+designed after examining errors on those volumes, so its result is retrospective.
+See the <a class="reference external" href="https://github.com/PytorchConnectomics/pytorch_connectomics/tree/master/tutorials/neuron_segneuron#results">results by volume</a>.</p>
+<p>Start in a PyTC checkout with Git, Conda, curl and a CUDA GPU.
+Choose <strong>A</strong> for the released model or <strong>B</strong> for training. Both paths
+use the same decoder.</p>
+<section id="set-up-emneuron-on-a-gpu">
+<h2>Set up EMNeuron on a GPU<a class="headerlink" href="#set-up-emneuron-on-a-gpu" title="Permalink to this heading">¶</a></h2>
+<p>Run from the repository root. If you already have PyTC with MedNeXt, activate that environment and run the last two commands to install pytc-bench 0.2.0 and check the GPU.</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>python<span class="w"> </span>install.py<span class="w"> </span>--install-type<span class="w"> </span>gpu<span class="w"> </span>--env-name<span class="w"> </span>pytc-gpu
+conda<span class="w"> </span>activate<span class="w"> </span>pytc-gpu
+python<span class="w"> </span>-m<span class="w"> </span>pip<span class="w"> </span>install<span class="w"> </span>--upgrade<span class="w"> </span><span class="s2">"pytc-bench @ git+https://github.com/PytorchConnectomics/pytc-bench@6785119ec38d8ee652c443af9da96ea822eff1aa"</span>
+python<span class="w"> </span>scripts/check_install.py<span class="w"> </span>--gpu
+</pre></div>
+</div>
+</section>
+<section id="get-the-emneuron-data">
+<h2>Get the EMNeuron data<a class="headerlink" href="#get-the-emneuron-data" title="Permalink to this heading">¶</a></h2>
+<p>The download has two RAR archives, about 11 GB extracted, so install <code class="docutils literal notranslate"><span class="pre">unrar</span></code> first. The converter writes <code class="docutils literal notranslate"><span class="pre">train/</span></code>, <code class="docutils literal notranslate"><span class="pre">tune/</span></code> and <code class="docutils literal notranslate"><span class="pre">val/</span></code> under <code class="docutils literal notranslate"><span class="pre">datasets/EMNeuron/</span></code>. Skip this step to segment your own volume.</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>hf<span class="w"> </span>download<span class="w"> </span>yanchaoz/EMNeuron<span class="w"> </span>--repo-type<span class="w"> </span>dataset<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--revision<span class="w"> </span>62df92b933550cc2a5d3849fe8543191c356f2d4<span class="w"> </span>--local-dir<span class="w"> </span>datasets/EMNeuron_raw
+<span class="o">(</span><span class="nb">cd</span><span class="w"> </span>datasets/EMNeuron_raw<span class="w"> </span><span class="o">&amp;&amp;</span><span class="w"> </span>unrar<span class="w"> </span>x<span class="w"> </span>labeled.rar<span class="w"> </span><span class="o">&amp;&amp;</span><span class="w"> </span>unrar<span class="w"> </span>x<span class="w"> </span>valid.rar<span class="o">)</span>
+python<span class="w"> </span>scripts/prepare_emneuron.py<span class="w"> </span>--src<span class="w"> </span>datasets/EMNeuron_raw<span class="w"> </span>--out<span class="w"> </span>datasets/EMNeuron
+</pre></div>
+</div>
+</section>
+<section id="option-a-download-the-emneuron-checkpoint">
+<h2>Option A — download the EMNeuron checkpoint<a class="headerlink" href="#option-a-download-the-emneuron-checkpoint" title="Permalink to this heading">¶</a></h2>
+<p>For testing without training, download the checkpoint and confirm the checksum prints <code class="docutils literal notranslate"><span class="pre">OK</span></code>.</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>mkdir<span class="w"> </span>-p<span class="w"> </span>outputs/pretrained
+curl<span class="w"> </span>-fL<span class="w"> </span><span class="s1">'https://huggingface.co/pytc/tutorial/resolve/fdd1539749ab4f68da2e78382d5c5ad4971b2638/neuron_segneuron/neuron_segneuron.ckpt'</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>-o<span class="w"> </span>outputs/pretrained/neuron_segneuron.ckpt
+<span class="nb">echo</span><span class="w"> </span><span class="s1">'fedaf36f77921eabc266c039bbf26f00ffde8fde42e4efe7bc1e495701c9ffda  outputs/pretrained/neuron_segneuron.ckpt'</span><span class="w"> </span><span class="p">|</span><span class="w"> </span>sha256sum<span class="w"> </span>-c<span class="w"> </span>-
+</pre></div>
+</div>
+</section>
+<section id="option-b-train-on-emneuron-from-scratch">
+<h2>Option B — train on EMNeuron from scratch<a class="headerlink" href="#option-b-train-on-emneuron-from-scratch" title="Permalink to this heading">¶</a></h2>
+<p>Training saves <code class="docutils literal notranslate"><span class="pre">outputs/neuron_segneuron/&lt;timestamp&gt;/checkpoints/step=00200000.ckpt</span></code>. To test your model, use that file as <code class="docutils literal notranslate"><span class="pre">--checkpoint</span></code> in the test command.</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>python<span class="w"> </span>scripts/main.py<span class="w"> </span>--config<span class="w"> </span>tutorials/neuron_segneuron/neuron_segneuron.yaml<span class="w"> </span>--mode<span class="w"> </span>train
+</pre></div>
+</div>
+</section>
+<section id="build-abiss-once">
+<h2>Build ABISS once<a class="headerlink" href="#build-abiss-once" title="Permalink to this heading">¶</a></h2>
+<p>Install CMake, a C++20 compiler, OpenMP, TBB and the Boost iostreams and system libraries first.</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>git<span class="w"> </span>clone<span class="w"> </span>https://github.com/PytorchConnectomics/abiss.git
+git<span class="w"> </span>-C<span class="w"> </span>abiss<span class="w"> </span>checkout<span class="w"> </span>4f484fce8698735b5b7ffb0c64cc7b65baa8f3c4
+cmake<span class="w"> </span>-S<span class="w"> </span>abiss<span class="w"> </span>-B<span class="w"> </span>abiss/build<span class="w"> </span>-DCMAKE_BUILD_TYPE<span class="o">=</span>Release<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>-DEXTRACT_SIZE<span class="o">=</span>ON<span class="w"> </span>-DCMAKE_DISABLE_FIND_PACKAGE_absl<span class="o">=</span>TRUE
+cmake<span class="w"> </span>--build<span class="w"> </span>abiss/build<span class="w"> </span>--target<span class="w"> </span>ws<span class="w"> </span>acme<span class="w"> </span>agg<span class="w"> </span>-j<span class="w"> </span><span class="m">3</span>
+</pre></div>
+</div>
+</section>
+<section id="predict-and-segment">
+<h2>Predict and segment<a class="headerlink" href="#predict-and-segment" title="Permalink to this heading">¶</a></h2>
+<p>Use a fresh output directory. Pass one or more uint8 ZYX volumes with dark membranes, at about 6–9 nm in x and y and 8–50 nm in z. The runner averages 16 views, then runs ABISS and PyTC agglomeration. It reads only the images.</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>python<span class="w"> </span>scripts/segment_emneuron.py<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>datasets/EMNeuron/val/<span class="o">{</span>Harris,Ionsem,MicronsB<span class="o">}</span>_img.h5<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--config<span class="w"> </span>tutorials/neuron_segneuron/neuron_segneuron.yaml<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--checkpoint<span class="w"> </span>outputs/pretrained/neuron_segneuron.ckpt<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--abiss-home<span class="w"> </span>abiss<span class="w"> </span>--output-dir<span class="w"> </span>outputs/emneuron
+</pre></div>
+</div>
+</section>
+<section id="score-the-fixed-segmentation">
+<h2>Score the fixed segmentation<a class="headerlink" href="#score-the-fixed-segmentation" title="Permalink to this heading">¶</a></h2>
+<p>The scorer reports adapted Rand error and variation of information as SegNeuron computes them (<code class="docutils literal notranslate"><span class="pre">vi_old</span></code> uses the paper’s normalization).</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span><span class="k">for</span><span class="w"> </span>v<span class="w"> </span><span class="k">in</span><span class="w"> </span>Harris<span class="w"> </span>Ionsem<span class="w"> </span>MicronsB<span class="p">;</span><span class="w"> </span><span class="k">do</span>
+<span class="w">  </span>python<span class="w"> </span>scripts/evaluate_emneuron.py<span class="w"> </span>--volume<span class="w"> </span><span class="nv">$v</span><span class="w"> </span><span class="se">\</span>
+<span class="w">    </span>--seg<span class="w"> </span>outputs/emneuron/<span class="si">${</span><span class="nv">v</span><span class="si">}</span>_seg.h5<span class="w"> </span><span class="se">\</span>
+<span class="w">    </span>--gt<span class="w"> </span>datasets/EMNeuron_raw/valid/OutofDistribution/<span class="nv">$v</span>/label.tif<span class="w"> </span><span class="se">\</span>
+<span class="w">    </span>--out<span class="w"> </span>outputs/emneuron/scores.tsv
+<span class="k">done</span>
+</pre></div>
+</div>
+<p>To <a class="reference internal" href="../running.html"><span class="doc">use a coding agent</span></a>, print a prompt with <code class="docutils literal notranslate"><span class="pre">python</span> <span class="pre">scripts/tutorial.py</span> <span class="pre">emneuron</span> <span class="pre">test</span> <span class="pre">--prompt</span></code>.</p>
+</section>
+</section>
+
+
+              </article>
+              
+            </div>
+            <footer>
+  
+  <div class="rst-footer-buttons" role="navigation" aria-label="footer navigation">
+    
+    <a href="nisb.html" class="btn btn-neutral float-right" title="NISB" accesskey="n"
+      rel="next">Next <img src="../../_static/images/chevron-right-orange.svg"
+        class="next-page"></a>
+    
+    
+    <a href="snemi3d.html" class="btn btn-neutral" title="SNEMI3D neuron segmentation" accesskey="p"
+      rel="prev"><img src="../../_static/images/chevron-right-orange.svg" class="previous-page"> Previous</a>
+    
+  </div>
+  
+
+  
+
+  <hr>
+
+  
+
+  <div role="contentinfo">
+    <p>
+      &copy; Copyright 2019-2026, PyTorch Connectomics Contributors.
+
+    </p>
+  </div>
+  
+  <div style="margin-bottom:1cm">
+    Built with <a href="http://sphinx-doc.org/">Sphinx</a> using a <a
+      href="https://github.com/rtfd/sphinx_rtd_theme">theme</a> provided by <a href="https://readthedocs.org">Read the
+      Docs</a>.
+  </div>
+   
+
+</footer>
+          </div>
+        </div>
+
+        <div class="pytorch-content-right" id="pytorch-content-right">
+          <div class="pytorch-right-menu" id="pytorch-right-menu">
+            <div class="pytorch-side-scroll" id="pytorch-side-scroll-right">
+              <ul>
+<li><a class="reference internal" href="#">EMNeuron neuron segmentation</a><ul>
+<li><a class="reference internal" href="#set-up-emneuron-on-a-gpu">Set up EMNeuron on a GPU</a></li>
+<li><a class="reference internal" href="#get-the-emneuron-data">Get the EMNeuron data</a></li>
+<li><a class="reference internal" href="#option-a-download-the-emneuron-checkpoint">Option A — download the EMNeuron checkpoint</a></li>
+<li><a class="reference internal" href="#option-b-train-on-emneuron-from-scratch">Option B — train on EMNeuron from scratch</a></li>
+<li><a class="reference internal" href="#build-abiss-once">Build ABISS once</a></li>
+<li><a class="reference internal" href="#predict-and-segment">Predict and segment</a></li>
+<li><a class="reference internal" href="#score-the-fixed-segmentation">Score the fixed segmentation</a></li>
+</ul>
+</li>
+</ul>
+
+            </div>
+          </div>
+        </div>
+    </section>
+  </div>
+
+  
+
+  
+  <script type="text/javascript" id="documentation_options" data-url_root="../../"
+    src="../../_static/documentation_options.js"></script>
+  <script data-url_root="../../" id="documentation_options" src="../../_static/documentation_options.js"></script>
+  <script src="../../_static/jquery.js"></script>
+  <script src="../../_static/underscore.js"></script>
+  <script src="../../_static/_sphinx_javascript_frameworks_compat.js"></script>
+  <script src="../../_static/doctools.js"></script>
+  <script src="../../_static/sphinx_highlight.js"></script>
+  
+
+  
+
+  <script type="text/javascript" src="../../_static/js/vendor/popper.min.js"></script>
+  <script type="text/javascript" src="../../_static/js/vendor/bootstrap.min.js"></script>
+  <script type="text/javascript" src="../../_static/js/theme.js"></script>
+
+  <script type="text/javascript">
+    jQuery(function () {
+      SphinxRtdTheme.Navigation.enable(true);
+      });
+  </script>
+
+  <!-- Begin Footer -->
+
+  <div class="container-fluid docs-tutorials-resources" id="docs-tutorials-resources">
+    <!-- <div class="container">
+      <div class="row">
+        <div class="col-md-4 text-center">
+          <h2>Visual Computing Group</h2>
+          <p>Visual computing group (VCG) led by Prof. Hanspeter Pfister at Harvard University</p>
+          <a class="with-right-arrow" href="https://vcg.seas.harvard.edu/">View VCG</a>
+        </div>
+        <div class="col-md-4 text-center">
+          <h2>Lichtman Lab</h2>
+          <p>Neuroscience research lab led by Prof. Jeff Lichtman at Harvard University</p>
+          <a class="with-right-arrow" href="https://lichtmanlab.fas.harvard.edu">View Lichtman Lab</a>
+        </div>
+        <div class="col-md-4 text-center">
+          <h2>PyTorch</h2>
+          <p>An open source machine learning framework</p>
+          <a class="with-right-arrow" href="https://pytorch.org/">View PyTorch</a>
+        </div>
+      </div>
+    </div> -->
+  </div>
+
+  <div class="cookie-banner-wrapper">
+  <div class="container">
+    <p class="gdpr-notice">To analyze traffic and optimize your experience, we serve cookies on this site. By clicking or navigating, you agree to allow our usage of cookies. As the current maintainers of this site, Facebook’s Cookies Policy applies. Learn more, including about available controls: <a href="https://www.facebook.com/policies/cookies/">Cookies Policy</a>.</p>
+    <img class="close-button" src="_static/images/pytorch-x.svg">
+  </div>
+</div>
+
+  <!-- End Footer -->
+
+  <!-- Begin Mobile Menu -->
+  <!--
+  <div class="mobile-main-menu">
+    <div class="container-fluid">
+      <div class="container">
+        <div class="mobile-main-menu-header-container">
+          <a class="header-logo" href="https://zudi-lin.github.io/pytorch_connectomics/build/html/index.html" aria-label="PyTorch"></a>
+          <a class="main-menu-close-button" href="#" data-behavior="close-mobile-menu"></a>
+        </div>
+      </div>
+    </div>
+    <div class="mobile-main-menu-links-container">
+      <div class="main-menu">
+        <ul>
+          <li>
+            <a href="#">Get Started</a>
+          </li>
+          <li>
+            <a href="#">Features</a>
+          </li>
+          <li>
+            <a href="#">Ecosystem</a>
+          </li>
+          <li>
+            <a href="">Blog</a>
+          </li>
+          <li>
+            <a href="https://zudi-lin.github.io/pytorch_connectomics/build/html/tutorials/snemi.html">Tutorials</a>
+          </li>
+          <li>
+            <a href="https://zudi-lin.github.io/pytorch_connectomics/build/html/index.html">Docs</a>
+          </li>
+          <li>
+            <a href="">Resources</a>
+          </li>
+          <li>
+            <a href="https://github.com/PytorchConnectomics/pytorch_connectomics/tree/master">Github</a>
+          </li>
+        </ul>
+      </div>
+    </div>
+  </div>
+  -->
+  <!-- End Mobile Menu -->
+
+  <script type="text/javascript" src="../../_static/js/vendor/anchor.min.js"></script>
+
+  <script type="text/javascript">
+    var collapsedSections = ['Notes']
+    $(document).ready(function () {
+      mobileMenu.bind();
+      mobileTOC.bind();
+      pytorchAnchors.bind();
+      sideMenus.bind();
+      scrollToAnchor.bind();
+      highlightNavigation.bind();
+
+      // Add class to links that have code blocks, since we cannot create links in code blocks
+      $("article.pytorch-article a span.pre").each(function (e) {
+        $(this).closest("a").addClass("has-code");
+      });
+
+      // Sidebar accordion: click an L1 parent (that has children) to toggle
+      // .expanded / .collapsed instead of navigating. .current is set by
+      // Sphinx on the active section so it starts open by default; the
+      // explicit .collapsed class lets the user fold even the active one.
+      $('.pytorch-menu-vertical .toctree-l1 > a').each(function () {
+        var $a = $(this);
+        var $li = $a.parent();
+        var $ul = $li.children('ul');
+        if ($ul.length === 0) return;
+        $a.on('click', function (e) {
+          e.preventDefault();
+          if ($ul.is(':visible')) {
+            $li.addClass('collapsed').removeClass('expanded');
+          } else {
+            $li.addClass('expanded').removeClass('collapsed');
+          }
+        });
+      });
+    })
+  </script>
+
+  <!-- at the end of the BODY -->
+  <script src="https://cdn.jsdelivr.net/npm/@docsearch/js@alpha"></script>
+  <script>
+    /* global docsearch */
+    docsearch({
+      container: "#docsearch",
+      apiKey: "f072ddc06d4d2d86f6b26fb6f12a4699",
+      indexName: "readthedocs",
+      placeholder: "Search PyTorch Connectomics",
+    });
+  </script>
+
+</body>
+
+</html>
