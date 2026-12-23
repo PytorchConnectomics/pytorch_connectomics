@@ -473,3 +473,78 @@ def test_patch_first_local_tta_reports_progress(monkeypatch):
     assert progress_instances[0].updated == 14
     assert progress_instances[0].closed is True
     assert progress_instances[0].desc == "Patch-first TTA x2"
+
+
+def _forward_view_sensitive_logits(x: torch.Tensor) -> torch.Tensor:
+    # Asymmetric response across flipped inputs so before_tta != after_tta.
+    pos = torch.linspace(-2.0, 2.0, x.shape[-1], device=x.device, dtype=x.dtype)
+    bias = pos.view(1, 1, 1, 1, -1)
+    return torch.cat([x + bias, x * 2.0 - bias, x - 0.5], dim=1)
+
+
+@pytest.mark.parametrize("patch_first", [False, True])
+def test_tta_activation_modes_before_after_and_none(patch_first):
+    base = Config()
+    base.model.out_channels = 3
+    base.inference.test_time_augmentation.enabled = True
+    base.inference.test_time_augmentation.patch_first_local = patch_first
+    base.inference.test_time_augmentation.flip_axes = [2]
+    base.inference.test_time_augmentation.rotation90_axes = None
+    base.inference.model.channel_activations = [{"channels": ":", "activation": "sigmoid"}]
+    base.inference.model.select_channel = [0, 2]
+    base.inference.window.window_size = [2, 2, 4]
+    base.inference.window.sw_batch_size = 2
+    base.inference.window.overlap = 0.0
+    base.inference.window.padding_mode = "constant"
+
+    images = torch.arange(1, 1 + 2 * 2 * 4, dtype=torch.float32).reshape(1, 1, 2, 2, 4) / 16.0
+
+    # Expected logits for the two views (identity and x-flip inverted back).
+    v0 = _forward_view_sensitive_logits(images)[:, [0, 2]]
+    v1 = torch.flip(
+        _forward_view_sensitive_logits(torch.flip(images, dims=[4])),
+        dims=[4],
+    )[:, [0, 2]]
+    expected_before = 0.5 * (torch.sigmoid(v0) + torch.sigmoid(v1))
+    expected_after = torch.sigmoid(0.5 * (v0 + v1))
+    expected_none = 0.5 * (v0 + v1)
+    assert not torch.allclose(expected_before, expected_after)
+
+    for mode, expected in (
+        ("before_tta", expected_before),
+        ("after_tta", expected_after),
+        ("none", expected_none),
+    ):
+        cfg = copy.deepcopy(base)
+        cfg.inference.test_time_augmentation.activation_mode = mode
+        predictor = TTAPredictor(
+            cfg=cfg,
+            sliding_inferer=build_sliding_inferer(cfg),
+            forward_fn=_forward_view_sensitive_logits,
+        )
+        pred = predictor.predict(images)
+        assert torch.allclose(pred, expected, atol=1e-6, rtol=1e-6), mode
+
+
+def test_tta_activation_mode_none_skips_activation_in_single_view_and_rejects_invalid():
+    cfg = Config()
+    cfg.model.out_channels = 3
+    cfg.inference.test_time_augmentation.enabled = False
+    cfg.inference.test_time_augmentation.activation_mode = "none"
+    cfg.inference.model.channel_activations = [{"channels": ":", "activation": "sigmoid"}]
+    cfg.inference.model.select_channel = [0, 2]
+
+    images = torch.zeros((1, 1, 2, 2, 2), dtype=torch.float32)
+    predictor = TTAPredictor(
+        cfg=cfg, sliding_inferer=None, forward_fn=_forward_three_channel_logits
+    )
+    pred = predictor.predict(images)
+    expected = _forward_three_channel_logits(images)[:, [0, 2]]
+    assert torch.allclose(pred, expected)
+
+    bad_cfg = copy.deepcopy(cfg)
+    bad_cfg.inference.test_time_augmentation.activation_mode = "bogus"
+    with pytest.raises(ValueError, match="activation_mode"):
+        TTAPredictor(
+            cfg=bad_cfg, sliding_inferer=None, forward_fn=_forward_three_channel_logits
+        ).predict(images)

@@ -14,13 +14,13 @@ from connectomics.data.processing.affinity import resolve_affinity_channel_group
 from connectomics.error_correction.affinity import banis_to_abiss, restore_sigmoid
 from connectomics.inference.affinity_tiles import predict_affinity_tiles
 
-CONFIG = Path(__file__).resolve().parents[2] / "tutorials/neuron_snemi/neuron_snemi_xy_fast.yaml"
+CONFIG = Path(__file__).resolve().parents[2] / "tutorials/neuron_snemi/neuron_snemi.yaml"
 
 
 @pytest.fixture
 def cfg():
     cfg = resolve_default_profiles(load_config(CONFIG), mode="test")
-    assert cfg.inference.window.overlap == 0.25
+    cfg.inference.window.overlap = 0.25
     cfg.inference.window.window_size = [8, 32, 32]
     cfg.data.data_transform.pad_size = [4, 16, 16]
     return cfg
@@ -113,3 +113,21 @@ def test_views_match_the_reference_predictor_on_an_asymmetric_grid(cfg, tmp_path
         result = banis_to_abiss(restore_sigmoid(f["main"][:]))
     # Blend weights are applied before or after the edge shift, so views agree closely, not exactly.
     assert np.abs(result - reference).mean() < 3e-3
+
+
+@pytest.mark.parametrize("mode", ["after_tta", "none"])
+def test_affinity_tiles_activation_modes(cfg, tmp_path, mode):
+    bits = np.random.default_rng(17).integers(0, 2, (11, 31, 34), dtype=np.uint8)
+    base_net = edge_net(cfg)
+    net = (lambda x: torch.sigmoid(base_net(x))) if mode == "none" else base_net
+    cfg.inference.test_time_augmentation.activation_mode = mode
+    predict_affinity_tiles(cfg, net, 42 + 80 * bits, tmp_path / mode, device="cpu")
+    with h5py.File(tmp_path / mode / "chunk_z0_y0_x0.h5") as f:
+        result = banis_to_abiss(restore_sigmoid(f["main"][:]))
+    expected = np.zeros_like(result)
+    for i, axis in enumerate((2, 1, 0)):
+        logits = bits.astype(np.float32) + np.roll(bits, 1, axis=axis) + (axis == 0)
+        region = [slice(None)] * 3
+        region[axis] = slice(1, None)
+        expected[i][tuple(region)] = 1 / (1 + np.exp(-logits[tuple(region)]))
+    np.testing.assert_allclose(result, expected, atol=2e-3, rtol=0)

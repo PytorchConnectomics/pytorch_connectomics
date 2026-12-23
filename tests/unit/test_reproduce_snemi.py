@@ -64,6 +64,30 @@ def test_tta_recovers_edges_at_window_seams_and_flips():
         expected[i][tuple(region)] = torch.from_numpy(logits[tuple(region)]).sigmoid().numpy()
     np.testing.assert_allclose(result, expected, atol=1e-6, rtol=0)
 
+    # Single-view and after_tta match exact analytic targets; activation_mode="none"
+    # skips sigmoid when the network already outputs probabilities.
+    cfg_1v = resolve_default_profiles(load_config(CONFIG), mode="test")
+    cfg_1v.inference.window.window_size = [8, 32, 32]
+    cfg_1v.inference.window.sw_device = "cpu"
+    cfg_1v.inference.window.output_device = "cpu"
+    cfg_1v.data.data_transform.pad_size = [4, 16, 16]
+    cfg_1v.inference.test_time_augmentation.enabled = False
+    np.testing.assert_allclose(
+        predict_snemi(cfg_1v, EdgeNet(), 42 + 80 * bits), expected, atol=1e-6
+    )
+
+    cfg.inference.test_time_augmentation.activation_mode = "after_tta"
+    np.testing.assert_allclose(predict_snemi(cfg, EdgeNet(), 42 + 80 * bits), expected, atol=1e-6)
+
+    class SigmoidEdgeNet(EdgeNet):
+        def forward(self, x):
+            return torch.sigmoid(super().forward(x))
+
+    cfg.inference.test_time_augmentation.activation_mode = "none"
+    np.testing.assert_allclose(
+        predict_snemi(cfg, SigmoidEdgeNet(), 42 + 80 * bits), expected, atol=1e-6
+    )
+
 
 def test_r6_two_pass_chain_and_border_protection():
     seg = np.ones((32, 80, 80), dtype=np.uint32)
