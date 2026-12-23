@@ -67,7 +67,7 @@ def test_sync_preserves_surrounding_text_and_catches_drift(tmp_path, monkeypatch
             copy = tmp_path / path
             copy.parent.mkdir(parents=True, exist_ok=True)
             expected[copy] = "personal note\n" + source + "\nend note\n"
-            copy.write_text(expected[copy].replace("--mode train", "--broken"))
+            copy.write_text(expected[copy].replace("--mode train", "--broken", 1))
     monkeypatch.setattr(tutorial, "ROOT", tmp_path)
     assert tutorial.sync_guides(write=False) == 1
     assert tutorial.sync_guides(write=True) == 0

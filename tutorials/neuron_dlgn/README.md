@@ -177,8 +177,8 @@ mkdir -p "$RUN/input"
 for c in t01 t02 t03 t04 t05 t06 t07 t08; do
   ln -s "$T/$c/em.h5" "$RUN/input/${c}_img.h5"
 done
-TTA=0 GPUS=1 DECODER=abiss MERGE=0.6 bash tutorials/neuron_segneuron/predict.sh \
-  "$T/models/snft_8nm_20k.ckpt" "$RUN/input" "$RUN/pred"
+(cd tutorials/neuron_segneuron && TTA=0 GPUS=1 DECODER=abiss MERGE=0.6 bash predict.sh \
+  "$T/models/snft_8nm_20k.ckpt" "$RUN/input" "$RUN/pred")
 
 for c in t01 t02 t03 t04 t05 t06 t07 t08; do
   read -r -a bbox <<< "$(python -c 'import json,sys; b=json.load(open(sys.argv[1]))["bbox_8nm"]; print(*(lo for lo,hi in b), *(hi for lo,hi in b))' "$T/$c/crop.json")"
@@ -191,7 +191,7 @@ done
 
 From the updated PyTC checkout, set `RUN` to that same output path and rerun the score command
 with `--decodes "$RUN/sweep"`. The sweep uses the XYZ destination-stored affinities emitted
-by `predict.sh`. Its `*_seg.h5` files are a separate ABISS decode.
+by that commit's `predict.sh`. Its `*_seg.h5` files are a separate ABISS decode.
 
 ## References
 

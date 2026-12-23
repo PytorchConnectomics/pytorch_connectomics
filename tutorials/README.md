@@ -38,7 +38,7 @@ python scripts/main.py --config tutorials/mito_lucchi++/mito_lucchi++.yaml
 | BetaSeg mitochondria | `tutorials/mito_betaseg.yaml` | `mito_betaseg/` (pending) |
 | [SNEMI3D neurons](neuron_snemi/README.md) | [`tutorials/neuron_snemi/neuron_snemi.yaml`](neuron_snemi/neuron_snemi.yaml) | [EMA checkpoint and ONNX](https://huggingface.co/pytc/tutorial/tree/d30a3e9b212a59fc219bf2a72e727f0c48365a7c/neuron_snemi) |
 | NISB neurons | `tutorials/neuron_nisb/base_banis.yaml`, `tutorials/neuron_nisb/base_banis+.yaml` | [`neuron_nisb/`](https://huggingface.co/pytc/tutorial/tree/main/neuron_nisb) (uploaded) |
-| [EMNeuron neurons](neuron_segneuron/README.md) | [`tutorials/neuron_segneuron/neuron_segneuron.yaml`](neuron_segneuron/neuron_segneuron.yaml) | [EMA checkpoint](https://huggingface.co/pytc/tutorial/tree/0379195c0584c49f0183371cb55167acb6c4cad0/neuron_segneuron) |
+| [EMNeuron neurons](neuron_segneuron/README.md) | [`tutorials/neuron_segneuron/neuron_segneuron.yaml`](neuron_segneuron/neuron_segneuron.yaml) | [EMA checkpoint and ONNX](https://huggingface.co/pytc/tutorial/tree/fdd1539749ab4f68da2e78382d5c5ad4971b2638/neuron_segneuron) |
 | Marmoset dLGN: decode and tune a precomputed affinity layer | `tutorials/neuron_dlgn/decode_aff.py` (script, see its README) | — (decode-only) |
 | NucMM nuclei | `tutorials/nuc_nucmm-z.yaml` | `nuc_nucmm-z/` (pending) |
 | CREMI synapses | `tutorials/syn_cremi.yaml` | `syn_cremi/` (pending) |

@@ -4,9 +4,14 @@
 #   infer:  python scripts/main.py --config tutorials/neuron_seg256nm/banis+.yaml --mode test \
 #               --checkpoint <run>/checkpoints/last.ckpt
 #
-# Recipe = ../neuron_segneuron/banis+.yaml (ABISS-layout 6-channel affinity: channels x, y, z,
-# edge (i-1, i) stored at i, `deepem` mode; class-balanced BCE; EMA; the MedNeXt speed knobs;
-# the test-stage pad/crop that keeps predictions on the input grid) with these changes:
+# Recipe = ../banis+.yaml (6-channel affinity, class-balanced BCE, EMA, 200k steps) with these
+# changes:
+#
+# AFFINITY LAYOUT -- ABISS's: channels x, y, z, each edge (i-1, i) stored at voxel i (`deepem`
+# mode), so predictions go to decode_abiss unchanged. The first voxel of every axis has no edge
+# inside the volume; the test-stage pad and crop keep the output on the input grid.
+#
+# SPEED -- torch.compile with the shift-sum depthwise conv, fused AdamW and bf16.
 #
 # MODEL -- MedNeXt-S instead of L: the targets at this grid are blobs tens of voxels wide, not
 # 100 nm neurites. Set `mednext.size: M` for the larger variant.
@@ -16,15 +21,15 @@
 #
 # LABELS -- the public automatic segmentation, block-downsampled. A neurite thinner than a
 # voxel is label noise at this grid, so what is learnable is the soma, the nucleus region and
-# the thick proximal dendrites. Erosion 1 (256-320 nm per side) instead of the recipe's 2:
+# the thick proximal dendrites. Erosion 1 (256-320 nm per side) instead of the shared recipe's 2:
 # erosion 2 would also delete the 1 um dendrite stumps that help tell cell types apart.
 #
-# AUGMENTATION -- aug_light (flips, xy quarter turns, mild intensity). The EMNeuron recipe's
-# section defects are sized for 4-8 nm pixels (a 17-voxel section shift is 4 um here, and a
-# downsampled volume has no such jumps), so they, the motion blur and the xy-scale jitter are off.
+# AUGMENTATION -- aug_light (flips, xy quarter turns, mild intensity). Section defects, motion blur
+# and scale jitter are off: they are sized for 4-8 nm pixels (a 17-voxel section shift is 4 um
+# here), and a downsampled volume has no such jumps.
 
 _base_:
-- ../neuron_segneuron/banis+.yaml
+- ../banis+.yaml
 - dataset.yaml
 
 experiment_name: seg256nm_banis+
@@ -33,13 +38,23 @@ description: >-
   MICrONS phase 1 and phase 2 at 256 x 256 x 320 nm, decoded with ABISS.
 
 default:
+  system:
+    num_workers: 8
   model:
     input_size: [128, 128, 128]
     output_size: [128, 128, 128]
+    compile: true
+    mednext_depthwise_impl: shift_sum
+    mednext_freeze_dummy_tensor: true
     mednext:
       size: S
   data:
     dataloader:
+      profile: cached
+      use_lazy_zarr: false
+      use_cache: false
+      use_preloaded_cache_train: true
+      use_preloaded_cache_val: true
       patch_size: [128, 128, 128]
       target_context: [10, 10, 10, 0, 0, 0]
       batch_size: 4
@@ -57,6 +72,43 @@ default:
       affine:
         enabled: false
   inference:
+    checkpoint_weights: ema
     window:
       window_size: [128, 128, 128]
       sw_batch_size: 8
+  decoding:
+    steps:
+    - template: decoding_abiss
+      kwargs:
+        abiss_home: /path/to/abiss
+        cli_args:
+          ws_high_threshold: 0.9
+          ws_low_threshold: 0.05
+          ws_size_threshold: 1000000000
+          ws_dust_threshold: 0
+          ws_merge_function: max
+          ws_merge_threshold: 0.6
+  evaluation:
+    enabled: false  # use scripts/evaluate_emneuron.py
+
+train:
+  optimization:
+    precision: "bf16-mixed"
+    optimizer:
+      fused: true
+      merge_param_groups: true
+    ddp_find_unused_parameters: false
+    val_check_interval: 10000
+    val_steps_per_epoch: 50
+  monitor:
+    checkpoint:
+      save_top_k: 1
+      save_every_n_steps: 25000
+
+test:
+  data:
+    data_transform:
+      pad_size: [1, 1, 1]
+  inference:
+    model:
+      crop_pad: [0, 1, 0, 1, 0, 1]

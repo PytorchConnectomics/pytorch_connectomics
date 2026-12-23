@@ -21,7 +21,7 @@ All columns use the paper's metric convention.
 ## Overview
 
 Use [neuron_segneuron.yaml](neuron_segneuron.yaml) to segment neurons in a new EM
-volume with the [released EMA checkpoint](https://huggingface.co/pytc/tutorial/tree/0379195c0584c49f0183371cb55167acb6c4cad0/neuron_segneuron)
+volume with the [released EMA checkpoint](https://huggingface.co/pytc/tutorial/tree/fdd1539749ab4f68da2e78382d5c5ad4971b2638/neuron_segneuron)
 or to train the model. It learned from [EMNeuron](https://huggingface.co/datasets/yanchaoz/EMNeuron),
 the ten labeled EM sources of [SegNeuron](https://github.com/yanchaoz/SegNeuron) (MICCAI 2024).
 Retino2D-MedNeXt-L normalizes the contrast of each section, then predicts which voxels
@@ -67,7 +67,7 @@ For testing without training, download the checkpoint and confirm the checksum p
 
 ```bash
 mkdir -p outputs/pretrained
-curl -fL 'https://huggingface.co/pytc/tutorial/resolve/0379195c0584c49f0183371cb55167acb6c4cad0/neuron_segneuron/neuron_segneuron.ckpt' \
+curl -fL 'https://huggingface.co/pytc/tutorial/resolve/fdd1539749ab4f68da2e78382d5c5ad4971b2638/neuron_segneuron/neuron_segneuron.ckpt' \
   -o outputs/pretrained/neuron_segneuron.ckpt
 echo 'fedaf36f77921eabc266c039bbf26f00ffde8fde42e4efe7bc1e495701c9ffda  outputs/pretrained/neuron_segneuron.ckpt' | sha256sum -c -
 ```
@@ -132,12 +132,29 @@ To [use a coding agent](../README.md#print-a-command-or-an-agent-prompt), print 
 - If neurons merge on your volume, raise the `threshold` of `agglomerate_guarded`
   in the YAML (0.4). Lower it if they split.
 
-## Earlier BANIS+ model
+## Fine-tune on your own volumes
 
-`banis_emneuron_200k.ckpt` stays available, and [predict.sh](predict.sh) and
-[finetune.sh](finetune.sh) still use it with [banis+.yaml](banis+.yaml). See the
-[earlier guide](https://github.com/PytorchConnectomics/pytorch_connectomics/blob/414d28c2/tutorials/neuron_segneuron/README.md)
-for its commands and results.
+[finetune.yaml](finetune.yaml) starts from the released weights. Download them with option A,
+then put pairs of `<name>_img.h5` (uint8 EM, ZYX, dark membranes) and `<name>_seg.h5` (one ID
+per neuron, 0 for background, -1 to ignore) in a training and a validation folder.
+
+```bash
+python scripts/main.py --config tutorials/neuron_segneuron/finetune.yaml --mode train \
+  train.data.train.path=/path/to/train train.data.val.path=/path/to/val
+```
+
+Training stops at once if the weights do not match the network. The learning rate and the
+20,000 steps are starting points, not tuned values. To segment with the result, pass
+`outputs/neuron_segneuron_finetune/<timestamp>/checkpoints/last.ckpt` as `--checkpoint` in
+[Predict and segment](#predict-and-segment).
+
+## ONNX network
+
+`neuron_segneuron.onnx` in the same Hugging Face folder holds the network only. It takes
+uint8 EM divided by 255, as float32 `image` patches of shape `[N, 1, 32, 128, 128]`, and
+returns raw `logits` of shape `[N, 6, 32, 128, 128]`. Apply sigmoid. Channels 0–2 are the
+X, Y and Z affinities that the decoder uses. Window stitching, view averaging and decoding
+run outside the graph.
 
 ## References
 
