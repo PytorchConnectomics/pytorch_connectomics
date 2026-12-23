@@ -9,7 +9,7 @@
 _base_:
 - ../connectomics/config/all_profiles.yaml
 
-description: BANIS train_base_long reproduction target (6-channel affinity, MedNeXt-S/k3, 128-cube,
+description: BANIS train_base_long reproduction target (6-channel affinity, MedNeXt-L/k3, 128-cube,
   50k steps)
 
 default:

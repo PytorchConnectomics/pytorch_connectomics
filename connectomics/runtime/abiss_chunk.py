@@ -1,6 +1,6 @@
 """Prepare and run vendored ABISS decoding workflows.
 
-This module bridges the tutorial config in ``tutorials/decoding/decoding_abiss.yaml``
+This module bridges the tutorial config in ``tutorials/basics/decoding_abiss.yaml``
 to the vendored ABISS shell pipeline. That basic config uses one logical chunk;
 other configs can provide a hierarchy whose composite layers stitch multiple
 chunks. The runner handles both cases by:

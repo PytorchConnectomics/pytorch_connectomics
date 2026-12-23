@@ -19,13 +19,14 @@ docs/
     │   ├── dataloading.rst    # Data loading guide
     │   └── faq.rst            # FAQ
     ├── tutorials/              # Tutorial pages
-    │   ├── neuron.rst         # Neuron segmentation
-    │   ├── mito.rst           # Mitochondria segmentation
-    │   ├── synapse.rst        # Synapse detection
-    │   └── artifact.rst       # Artifact detection
+    │   ├── running.rst        # How to run a tutorial
+    │   ├── neuron/            # Neuron segmentation
+    │   ├── mito/              # Mitochondria segmentation
+    │   └── synapse/           # Synapse detection
     ├── modules/                # API reference (auto-generated)
     │   ├── data.rst           # Data module
-    │   ├── engine.rst         # Engine module (legacy)
+    │   ├── lightning.rst      # Lightning module
+    │   ├── metrics.rst        # Metrics
     │   ├── model.rst          # Model module
     │   └── utils.rst          # Utilities module
     ├── external/               # External tools
@@ -118,7 +119,6 @@ Then open http://127.0.0.1:8000 in your browser.
      - `connectomics.training.lightning` (LightningModule, LightningDataModule, Trainer)
      - `connectomics.config` (Hydra configs)
      - `connectomics.models.architectures` (Architecture registry)
-   - Mark legacy modules (engine) as deprecated
 
 ### New Documentation Needed
 

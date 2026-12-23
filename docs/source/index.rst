@@ -133,8 +133,6 @@ Documentation
    tutorials/neuron/index
    tutorials/mito/index
    tutorials/synapse/index
-   tutorials/wrinkle
-   tutorials/artifact
 
 .. toctree::
    :glob:
@@ -152,7 +150,7 @@ Documentation
    modules/model
    modules/data
    modules/utils
-   modules/engine
+   modules/metrics
 
 .. toctree::
    :glob:

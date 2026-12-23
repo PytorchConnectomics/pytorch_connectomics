@@ -24,8 +24,7 @@ class MalisLoss(nn.Module):
 
     v0 supports PyTC's canonical 3D affinity layout ``[B, C, Z, Y, X]`` only.
     2D tensors are rejected explicitly because the vendored MALIS helpers operate
-    on 3D affinity graphs by default. See ``lib/malis/INVESTIGATION.md`` for
-    GPU MALIS candidates and algorithm-level speedup follow-ups.
+    on 3D affinity graphs by default.
 
     Performance knobs (see ``docs/source/notes/malis.rst``):
 
