@@ -34,7 +34,10 @@ Add `--fp16` for faster CUDA inference. The network then runs in half precision 
 float32 input and output. Check the segmentation against the FP32 graph first.
 
 The graph accepts float32 NCDHW input with dynamic batch and fixed spatial dimensions.
-The ABISS tag tells the worker to blend logits, then apply sigmoid. Channels 0, 1, 2
+By default (`--activation auto`), `export_onnx.py` bakes the model's activation
+(`sigmoid` for `--abiss`) into the ONNX graph and records `pytc.activation`, so
+`deploy/infer` skips double activation automatically under `--activation auto` (pass
+`--activation none` at export to emit raw logits instead). Channels 0, 1, 2
 compare the current voxel to X−1, Y−1, Z−1 respectively. Training masks each missing
 neighbor. Inference zeros those faces once per volume. ABISS reads the result directly.
 

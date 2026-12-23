@@ -117,12 +117,15 @@ def test_baked_sigmoid_skips_double_activation_and_rejects_override(tmp_path):
         3,
         output_name="probabilities",
         sigmoid=True,
-        meta={"pytc.activation": "sigmoid"},
+        meta={"pytc.affinity": "X-1,Y-1,Z-1", "pytc.activation": "sigmoid"},
     )
     x = np.full((3, 5, 6, 7), 2.0, dtype="f4")
     with h5py.File(tmp_path / "baked.h5", "w") as f:
         infer.predict(session, x, f, batch_size=2, overlap=0.5)
-        assert f["main"].attrs["activation"] == "sigmoid"
-        np.testing.assert_allclose(f["main"][:], 1 / (1 + np.exp(2.0)), atol=1e-6)
+        ds = f["main"]
+        assert ds.attrs["activation"] == "sigmoid" and ds.attrs["edge_storage"] == "destination"
+        expected = np.full_like(x, 1 / (1 + np.exp(2.0)))
+        expected[0, :, :, 0] = expected[1, :, 0, :] = expected[2, 0] = 0
+        np.testing.assert_allclose(ds[:], expected, atol=1e-6)
         with pytest.raises(ValueError, match="already applies sigmoid"):
             infer.predict(session, x, f, activation="sigmoid")
